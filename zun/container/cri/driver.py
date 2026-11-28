@@ -4462,11 +4462,31 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
             timeout=grace))
         container.status = consts.STOPPED
         container.status_reason = None
+        self._record_exit_code(container)
         # The owner asked for this. Without the mark, the next look at the
         # runtime sees EXITED with a code and the restart policy would bring
         # back a container that was just told to stop.
         container.status_detail = self.STOPPED_BY_OWNER
         return container
+
+    def _record_exit_code(self, container):
+        """The code the container exited with, read as soon as it stopped.
+
+        Without it the record keeps the code of the run before until the
+        next sync reads the runtime, so the stop's own notification and the
+        update saying it stopped carried a code the container never exited
+        with: 0 where it was killed with 137. Only the code: status_detail
+        stays the owner's mark, which kubezun reads. Never raises -- a code
+        that cannot be read is left for the sync.
+        """
+        try:
+            resp = self.runtime_stub.ContainerStatus(
+                api_pb2.ContainerStatusRequest(
+                    container_id=container.container_id))
+            container.exit_code = int(resp.status.exit_code)
+        except (grpc.RpcError, TypeError, ValueError) as e:
+            LOG.debug('No exit code for %(id)s yet: %(err)s',
+                      {'id': container.container_id, 'err': e})
 
     def show(self, context, container):
         """Refresh a container's state from the runtime."""

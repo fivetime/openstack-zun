@@ -105,6 +105,27 @@ class TestCriActionOptions(base.TestCase):
         self.assertEqual(
             9, self.drv.runtime_stub.StopContainer.call_args[0][0].timeout)
 
+    def test_the_exit_code_is_read_as_soon_as_it_stopped(self):
+        """Not at the next sync: the stop's own notification carries it."""
+        self.container.exit_code = 0
+        status = mock.Mock()
+        status.status.exit_code = 137
+        self.drv.runtime_stub.ContainerStatus.return_value = status
+
+        self.drv.stop(mock.Mock(), self.container, 9)
+
+        self.assertEqual(137, self.container.exit_code)
+        self.assertEqual(cri_driver.CriDriver.STOPPED_BY_OWNER,
+                         self.container.status_detail)
+
+    def test_an_unreadable_exit_code_does_not_fail_the_stop(self):
+        self.container.exit_code = 0
+        self.drv.runtime_stub.ContainerStatus.side_effect = grpc.RpcError()
+
+        self.drv.stop(mock.Mock(), self.container, 9)
+
+        self.assertEqual(0, self.container.exit_code)
+
     def test_exec_detached_is_refused(self):
         self.assertRaises(exception.Invalid, self.drv.execute_detached, 'e')
 

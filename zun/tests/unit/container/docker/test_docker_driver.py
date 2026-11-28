@@ -724,6 +724,16 @@ class TestDockerDriver(base.DriverTestCase):
         self.assertEqual(result_container.status,
                          consts.STOPPED)
 
+    def test_stop_reads_the_exit_code_at_once(self):
+        self.mock_docker.stop = mock.Mock()
+        self.mock_docker.inspect_container = mock.Mock(
+            return_value={'State': {'ExitCode': 137}})
+        mock_container = mock.MagicMock(exit_code=0)
+
+        self.driver.stop(self.context, mock_container, '30')
+
+        self.assertEqual(137, mock_container.exit_code)
+
     def test_start(self):
         self.mock_docker.start = mock.Mock()
         mock_container = mock.MagicMock()

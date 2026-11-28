@@ -1714,6 +1714,15 @@ class DockerDriver(driver.BaseDriver, driver.ContainerDriver,
                 docker.stop(container.container_id)
             container.status = consts.STOPPED
             container.status_reason = None
+            # Read now, as the CRI driver does: otherwise the record keeps
+            # the code of the run before until the next sync.
+            try:
+                state = docker.inspect_container(
+                    container.container_id).get('State') or {}
+                container.exit_code = int(state['ExitCode'])
+            except Exception as e:                          # noqa: BLE001
+                LOG.debug('No exit code for %(id)s yet: %(err)s',
+                          {'id': container.container_id, 'err': e})
             network_driver = zun_network.driver(context=context,
                                                 docker_api=docker)
             try:
