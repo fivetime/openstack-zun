@@ -45,7 +45,7 @@ CONF = zun.conf.CONF
 _CONTEXT = threading.local()
 
 #: What update_container reports a container held before the write.
-_PREVIOUS_FIELDS = ('status', 'task_state', 'container_id')
+_PREVIOUS_FIELDS = ('status', 'task_state', 'container_id', 'exit_code')
 
 
 def get_backend():

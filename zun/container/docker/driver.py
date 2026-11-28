@@ -1485,6 +1485,14 @@ class DockerDriver(driver.BaseDriver, driver.ContainerDriver,
             if container.status != local_container.status:
                 old_status = container.status
                 container.status = local_container.status
+                if container.status not in (consts.RUNNING, consts.PAUSED,
+                                            consts.RESTARTING):
+                    # The listing gives the state as a word and no exit
+                    # code: without asking, the record -- and the update
+                    # this save sends -- would carry the code of the run
+                    # before, and a delete in the next minute would mean
+                    # the real one is never told at all.
+                    self._record_exit_code(container)
                 container.save(context)
                 LOG.info('Status of container %s changed from %s to %s',
                          container.uuid, old_status, container.status)
@@ -1505,6 +1513,26 @@ class DockerDriver(driver.BaseDriver, driver.ContainerDriver,
                 else:
                     self.heal_with_rebuilding_container(context, container,
                                                         manager)
+
+    def _record_exit_code(self, container, docker=None):
+        """Set exit_code to what the runtime says the process ended with.
+
+        Best effort: a container already gone, or a daemon that does not
+        answer, leaves the record as it was.
+        """
+        try:
+            if docker is None:
+                with docker_utils.docker_client() as client:
+                    response = client.inspect_container(
+                        container.container_id)
+            else:
+                response = docker.inspect_container(container.container_id)
+            state = response.get('State') or {}
+            if not state.get('Running'):
+                container.exit_code = int(state['ExitCode'])
+        except Exception as e:                              # noqa: BLE001
+            LOG.debug('No exit code for %(id)s yet: %(err)s',
+                      {'id': container.container_id, 'err': e})
 
     def show(self, context, container):
         with docker_utils.docker_client() as docker:
@@ -1716,13 +1744,7 @@ class DockerDriver(driver.BaseDriver, driver.ContainerDriver,
             container.status_reason = None
             # Read now, as the CRI driver does: otherwise the record keeps
             # the code of the run before until the next sync.
-            try:
-                state = docker.inspect_container(
-                    container.container_id).get('State') or {}
-                container.exit_code = int(state['ExitCode'])
-            except Exception as e:                          # noqa: BLE001
-                LOG.debug('No exit code for %(id)s yet: %(err)s',
-                          {'id': container.container_id, 'err': e})
+            self._record_exit_code(container, docker)
             network_driver = zun_network.driver(context=context,
                                                 docker_api=docker)
             try:

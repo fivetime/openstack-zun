@@ -250,7 +250,8 @@ def notify_state_change(context, container, changes, before=None):
     """
     changed = [k for k in ('status', 'task_state', 'cpu', 'memory', 'disk')
                if k in changes]
-    if changed:
+    if (changed or 'exit_code' in changes) and \
+            _moved(container, changes, before):
         _versioned_update(context, container, before)
     if 'container_id' in changes:
         _versioned_restart(context, container, before)
@@ -501,6 +502,27 @@ def _versioned_action(context, container, event, phase, host=None,
         LOG.warning('could not send versioned %s for %s: %s',
                     _event_type(container, event, phase), container.uuid,
                     send_error)
+
+
+def _moved(container, changes, before):
+    """Whether a save changed anything a versioned update reports.
+
+    A field that was set counts as changed even when it was set to what
+    it already held, and a show writes back every status it reads: a
+    tenant polling a running container would send a running -> running
+    update on every poll. The row as it was is the judge of that; without
+    it, every change is taken at its word. A resize always counts -- the
+    row's sizes are not kept from before the write -- and so does a new
+    exit code, which a consumer tells a crash from a clean exit by.
+    """
+    if before is None:
+        return True
+    if any(k in changes for k in ('cpu', 'memory', 'disk')):
+        return True
+    return (container.status != before.get('status') or
+            container.task_state != before.get('task_state') or
+            ('exit_code' in changes and
+             container.exit_code != before.get('exit_code')))
 
 
 def _versioned_update(context, container, before):

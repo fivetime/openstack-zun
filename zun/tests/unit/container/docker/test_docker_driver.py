@@ -570,6 +570,26 @@ class TestDockerDriver(base.DriverTestCase):
             self.assertEqual(mock_container.host, 'host2')
             self.assertEqual(mock_container.status, 'Stopped')
 
+    @mock.patch('zun.objects.container.Container.save')
+    def test_a_container_found_exited_has_its_exit_code(self, mock_save):
+        # The listing says "exited" and nothing more; the update the save
+        # sends must carry the code this run ended with, not the last.
+        container = obj_utils.get_test_container(
+            self.context, status='Running', host='host1', exit_code=0)
+        listed = obj_utils.get_test_container(
+            self.context, status='Stopped', host='host1')
+        conf.CONF.set_override('host', 'host1')
+        self.mock_docker.inspect_container = mock.Mock(
+            return_value={'State': {'Running': False, 'ExitCode': 3}})
+        with mock.patch.object(self.driver, 'list') as mock_list:
+            mock_list.return_value = ([listed], [])
+            self.driver.update_containers_states(
+                self.context, [container], mock.Mock())
+
+        self.assertEqual('Stopped', container.status)
+        self.assertEqual(3, container.exit_code)
+        mock_save.assert_called_once_with(self.context)
+
     def test_heal_with_rebuilding_container(self):
         mock_compute_manager = mock.Mock()
         mock_container = obj_utils.get_test_container(

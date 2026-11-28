@@ -1,0 +1,13 @@
+---
+fixes:
+  - |
+    When the periodic sync of the docker driver finds that a container
+    exited on its own, it now reads the exit code from the runtime before
+    saving. Before, the update notification for the exit carried the exit
+    code of the previous run, and a container deleted before the next sync
+    never had its real exit code recorded or notified.
+  - |
+    A versioned ``container.update`` is no longer sent when a save sets the
+    status, task state and exit code to the values the record already had,
+    as a container show does on every call. Unversioned notifications are
+    unchanged.

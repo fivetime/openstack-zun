@@ -305,6 +305,30 @@ class TestUpdate(VersionedTestCase):
         self.assertIsNone(
             data['state_update']['zun_object.data']['old_state'])
 
+    def test_a_status_set_to_what_it_was_sends_nothing(self):
+        # A show writes back every status it reads; a tenant polling a
+        # running container is not a state change.
+        container = self._container(status=consts.RUNNING, exit_code=None)
+
+        notifications.notify_state_change(
+            self.context, container, {'status': consts.RUNNING},
+            before={'status': consts.RUNNING, 'task_state': None,
+                    'container_id': 'ddcb39a3fcec', 'exit_code': None})
+
+        self.versioned.info.assert_not_called()
+
+    def test_a_new_exit_code_alone_is_sent(self):
+        container = self._container(status=consts.STOPPED, exit_code=1)
+
+        notifications.notify_state_change(
+            self.context, container,
+            {'status': consts.STOPPED, 'exit_code': 1},
+            before={'status': consts.STOPPED, 'task_state': None,
+                    'container_id': 'ddcb39a3fcec', 'exit_code': 0})
+
+        _name, data = _data(self.versioned.info.call_args)
+        self.assertEqual(1, data['exit_code'])
+
     def test_a_change_nothing_reads_sends_nothing(self):
         notifications.notify_state_change(
             self.context, self._container(), {'image': 'busybox'},
@@ -396,7 +420,8 @@ class TestSaveReportsThePreviousRow(base.DbTestCase):
              'task_state': consts.CONTAINER_STOPPING})
 
         self.assertEqual({'status': consts.RUNNING, 'task_state': None,
-                          'container_id': record.container_id},
+                          'container_id': record.container_id,
+                          'exit_code': record.exit_code},
                          row.zun_previous)
 
     def test_save_hands_it_to_the_notification(self):
