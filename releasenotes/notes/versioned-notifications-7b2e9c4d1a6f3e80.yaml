@@ -1,0 +1,20 @@
+---
+features:
+  - |
+    zun can send versioned notifications, as nova does. The new
+    ``[notifications] notification_format`` option chooses ``unversioned``
+    (the default, unchanged), ``versioned`` or ``both``; versioned
+    notifications go to ``[notifications] versioned_notifications_topics``
+    (default ``versioned_notifications``) with an oslo.versionedobjects
+    payload (``zun_object.name``, ``zun_object.version``,
+    ``zun_object.data``) and a publisher of ``<binary>:<host>``. The events
+    are ``container.*``, ``capsule.*`` and ``capsule.container.*``: the
+    start, end and error of create, start, stop, reboot, pause, unpause,
+    resize, rebuild, kill and delete; ``update`` with the state it moved
+    from and to; and ``restart`` when the runtime replaced a container
+    outside any operation.
+upgrade:
+  - |
+    Nothing changes unless ``notification_format`` is set. The unversioned
+    notifications are the same with ``both`` as before; reboot, rebuild and
+    kill are announced in the versioned format only.

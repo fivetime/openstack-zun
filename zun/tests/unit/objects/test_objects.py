@@ -19,6 +19,9 @@ from oslo_versionedobjects import fields
 from oslo_versionedobjects import fixture
 
 from zun.common import context as zun_context
+# Imported for its registrations: the notification payloads are versioned
+# objects too, and their fingerprints are held here like any other.
+from zun.notifications import objects as notification_objects  # noqa: F401
 from zun.objects import base
 from zun.tests import base as test_base
 
@@ -363,6 +366,13 @@ object_data = {
     'ExecInstance': '1.0-59464e7b96db847c0abb1e96d3cec30a',
     'Registry': '1.0-9fddfae03f3ca052cc26c924642b9268',
     'RequestGroup': '1.0-5e08d68d0a63b729778340d608ec4eae',
+    # zun/notifications/objects.py: what a versioned notification carries.
+    'ContainerActionPayload': '1.0-7431e24eaaed85f3af534bb21100c1b6',
+    'ContainerStateUpdatePayload': '1.0-a934d04e1b314318e42e8062647edd11',
+    'ContainerUpdatePayload': '1.0-307480374271b04cb80b04ff897d4986',
+    'ExceptionPayload': '1.0-f588e6166977aa92e065a2ff1b94d24c',
+    'HeldPayload': '1.0-32b3c64e651529012734ff91562d81db',
+    'IpPayload': '1.0-1dcd7e48ab1c5631fde1963159d6981d',
 }
 
 

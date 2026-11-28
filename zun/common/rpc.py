@@ -38,6 +38,11 @@ profiler = importutils.try_import("osprofiler.profiler")
 TRANSPORT = None
 NOTIFICATION_TRANSPORT = None
 NOTIFIER = None
+VERSIONED_NOTIFIER = None
+#: The service a versioned notification says it came from, as nova's
+#: publisher_id does (``nova-compute:<host>``). Set by the RPC service a
+#: binary starts; the API runs under a WSGI server and never starts one.
+BINARY = 'zun-api'
 ALLOWED_EXMODS = [
     exception.__name__,
 ]
@@ -45,7 +50,7 @@ EXTRA_EXMODS = []
 
 
 def init(conf):
-    global TRANSPORT, NOTIFICATION_TRANSPORT, NOTIFIER
+    global TRANSPORT, NOTIFICATION_TRANSPORT, NOTIFIER, VERSIONED_NOTIFIER
     exmods = get_allowed_exmods()
     TRANSPORT = messaging.get_rpc_transport(
         conf, allowed_remote_exmods=exmods)
@@ -55,8 +60,24 @@ def init(conf):
     NOTIFICATION_TRANSPORT = messaging.get_notification_transport(
         conf, allowed_remote_exmods=exmods)
     serializer = RequestContextSerializer(messaging.JsonPayloadSerializer())
-    NOTIFIER = messaging.Notifier(NOTIFICATION_TRANSPORT,
-                                  serializer=serializer)
+    # As nova does it: each format has a notifier of its own, and the one a
+    # deployment did not ask for is the noop driver, so is_enabled() says
+    # no and nothing is built for it. The versioned one shares the driver
+    # and transport and differs only in its topics.
+    fmt = conf.notifications.notification_format
+    if fmt == 'versioned':
+        NOTIFIER = messaging.Notifier(NOTIFICATION_TRANSPORT,
+                                      serializer=serializer, driver='noop')
+    else:
+        NOTIFIER = messaging.Notifier(NOTIFICATION_TRANSPORT,
+                                      serializer=serializer)
+    if fmt == 'unversioned':
+        VERSIONED_NOTIFIER = messaging.Notifier(
+            NOTIFICATION_TRANSPORT, serializer=serializer, driver='noop')
+    else:
+        VERSIONED_NOTIFIER = messaging.Notifier(
+            NOTIFICATION_TRANSPORT, serializer=serializer,
+            topics=conf.notifications.versioned_notifications_topics)
 
 
 def get_notifier(service=None, host=None, publisher_id=None):
@@ -73,6 +94,18 @@ def get_notifier(service=None, host=None, publisher_id=None):
     if publisher_id is None:
         publisher_id = '%s.%s' % (service or 'zun', host or CONF.host)
     return NOTIFIER.prepare(publisher_id=publisher_id)
+
+
+def get_versioned_notifier(host=None):
+    """The versioned notifier, or None when nothing would be sent.
+
+    The publisher is ``<binary>:<host>``, the shape nova's versioned
+    notifications have, so one consumer can parse both.
+    """
+    if VERSIONED_NOTIFIER is None or not VERSIONED_NOTIFIER.is_enabled():
+        return None
+    return VERSIONED_NOTIFIER.prepare(
+        publisher_id='%s:%s' % (BINARY, host or CONF.host))
 
 
 def set_defaults(control_exchange):

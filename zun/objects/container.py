@@ -314,8 +314,14 @@ class ContainerBase(base.ZunPersistentObject, base.ZunObject):
         if cni_metadata is not None:
             updates['cni_metadata'] = self.fields['cni_metadata'].to_primitive(
                 self, 'cni_metadata', self.cni_metadata)
-        dbapi.update_container(context, self.container_type, self.uuid,
-                               updates)
+        row = dbapi.update_container(context, self.container_type,
+                                     self.uuid, updates)
+        # The row as it was before this write, read under the same lock the
+        # write took: a versioned update says what the state was, and only
+        # the database knows that -- this copy may have come over RPC.
+        before = getattr(row, 'zun_previous', None)
+        if not isinstance(before, dict):
+            before = None
 
         # After the row is written, not before: a state change announced
         # and then not persisted would be a lie a consumer cannot take
@@ -326,7 +332,7 @@ class ContainerBase(base.ZunPersistentObject, base.ZunObject):
         changes = self.obj_get_changes()
         from zun.compute import notifications
         notifications.notify_state_change(context or self._context, self,
-                                          changes)
+                                          changes, before=before)
 
         self.obj_reset_changes()
 

@@ -59,6 +59,7 @@ class Service(service.Service):
                                                 serializer=serializer,
                                                 access_policy=access_policy)
         self.binary = binary
+        rpc.BINARY = binary
         profiler.setup(binary, CONF.host)
 
     def start(self):

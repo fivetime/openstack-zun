@@ -44,6 +44,9 @@ CONF = zun.conf.CONF
 
 _CONTEXT = threading.local()
 
+#: What update_container reports a container held before the write.
+_PREVIOUS_FIELDS = ('status', 'task_state', 'container_id')
+
 
 def get_backend():
     """The backend is this module itself."""
@@ -293,7 +296,12 @@ class Connection(object):
             except NoResultFound:
                 raise exception.ContainerNotFound(container=container_id)
 
+            # Read under the row lock, so no other write lands between
+            # these and the update: a versioned notification reports the
+            # state a container moved from.
+            previous = {k: ref[k] for k in _PREVIOUS_FIELDS}
             ref.update(values)
+        ref.zun_previous = previous
         return ref
 
     def _add_volume_mappings_filters(self, query, filters):

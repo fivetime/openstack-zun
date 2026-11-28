@@ -1149,8 +1149,12 @@ class Manager(periodic_task.PeriodicTasks):
                           finish_action=container_actions.REBOOT)
     def _do_container_reboot(self, context, container, timeout):
         LOG.debug('Rebooting container: %s', container.uuid)
-        with self._update_task_state(context, container,
-                                     consts.CONTAINER_REBOOTING):
+        # Versioned only: the unversioned notifications never had a reboot,
+        # and ceilometer reads those as they are.
+        with notifications.lifecycle(context, container, 'reboot',
+                                     host=self.host, legacy=False), \
+                self._update_task_state(context, container,
+                                        consts.CONTAINER_REBOOTING):
             # NOTE(hongbin): capsule shouldn't reach here
             container = self.driver.reboot(context, container, timeout)
             return container
@@ -1244,8 +1248,10 @@ class Manager(periodic_task.PeriodicTasks):
                           finish_action=container_actions.REBUILD)
     def _do_container_rebuild(self, context, container, run):
         LOG.info("start to rebuild container: %s", container.uuid)
-        with self._update_task_state(context, container,
-                                     consts.CONTAINER_REBUILDING):
+        with notifications.lifecycle(context, container, 'rebuild',
+                                     host=self.host, legacy=False), \
+                self._update_task_state(context, container,
+                                        consts.CONTAINER_REBUILDING):
             vol_info = {container.uuid: self._get_vol_info(context, container)}
             try:
                 network_info = self._get_network_info(context, container)
@@ -1534,8 +1540,10 @@ class Manager(periodic_task.PeriodicTasks):
                           finish_action=container_actions.KILL)
     def _do_container_kill(self, context, container, signal):
         LOG.debug('Killing a container: %s', container.uuid)
-        with self._update_task_state(context, container,
-                                     consts.CONTAINER_KILLING):
+        with notifications.lifecycle(context, container, 'kill',
+                                     host=self.host, legacy=False), \
+                self._update_task_state(context, container,
+                                        consts.CONTAINER_KILLING):
             # NOTE(hongbin): capsule shouldn't reach here
             container = self.driver.kill(context, container, signal)
             return container

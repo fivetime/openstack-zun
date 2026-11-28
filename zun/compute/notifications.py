@@ -40,6 +40,13 @@ and delete carry the last reading taken before the work, so a container
 gone between two polls still accounts for what it used.
 
 Nothing here is built when no notification driver is configured.
+
+Two formats, as nova has, chosen by [notifications] notification_format:
+the unversioned dicts above, on [oslo_messaging_notifications] topics, and
+versioned ones (zun/notifications/objects.py) on
+[notifications] versioned_notifications_topics. Each call here sends
+whichever the deployment asked for; the unversioned ones are unchanged by
+the versioned ones existing, because ceilometer bills from them.
 """
 
 import contextlib
@@ -49,7 +56,9 @@ from oslo_log import log as logging
 from oslo_utils import timeutils
 
 from zun.common import consts
+from zun.common.i18n import _
 from zun.common import rpc
+from zun.compute import reasons
 
 LOG = logging.getLogger(__name__)
 
@@ -190,7 +199,7 @@ def _payload(container, capsule_uuid=None, context=None):
 
 @contextlib.contextmanager
 def lifecycle(context, container, event, host=None, extra=None,
-              end_extra=None):
+              end_extra=None, legacy=True):
     """Wrap an operation so its notification is a start/end/error whole.
 
     Entering sends `.start`, leaving cleanly sends `.end`, and leaving by
@@ -202,18 +211,24 @@ def lifecycle(context, container, event, host=None, extra=None,
     a Capsule, and neither this nor the caller knows or cares which
     runtime is underneath. The place to describe what happened to a
     container is above the driver, not inside each one.
+
+    `legacy` False sends the versioned notifications alone: an action the
+    unversioned ones never covered stays out of them, so what ceilometer
+    reads is what it was written against.
     """
-    notify(context, container, event, 'start', host=host, extra=extra)
+    notify(context, container, event, 'start', host=host, extra=extra,
+           legacy=legacy)
     try:
         yield
     except Exception as exc:
-        notify_error(context, container, event, exc, host=host)
+        notify_error(context, container, event, exc, host=host,
+                     legacy=legacy)
         raise
     notify(context, container, event, 'end', host=host,
-           extra=dict(extra or {}, **(end_extra or {})))
+           extra=dict(extra or {}, **(end_extra or {})), legacy=legacy)
 
 
-def notify_state_change(context, container, changes):
+def notify_state_change(context, container, changes, before=None):
     """A container's state changed, whoever changed it.
 
     Sent from save(), so it fires for a status a compute node synced back
@@ -228,9 +243,17 @@ def notify_state_change(context, container, changes):
     because a resize changes what it costs. A container that exited by
     itself, or was resized, both come through here without any operation
     having sent a lifecycle pair.
+
+    `before` is the row's status, task_state and container_id as they were
+    just before this save wrote it, or None when they could not be had;
+    only the versioned update carries them.
     """
     changed = [k for k in ('status', 'task_state', 'cpu', 'memory', 'disk')
                if k in changes]
+    if changed:
+        _versioned_update(context, container, before)
+    if 'container_id' in changes:
+        _versioned_restart(context, container, before)
     if not changed:
         return
     notifier = rpc.get_notifier(service=SERVICE, host=container.host)
@@ -250,7 +273,7 @@ def notify_state_change(context, container, changes):
 
 
 def notify(context, container, event, phase=None, host=None, extra=None,
-           children_extra=None):
+           children_extra=None, legacy=True):
     """Send one lifecycle notification.
 
     Never raises. A container that was created must not be reported as
@@ -262,6 +285,10 @@ def notify(context, container, event, phase=None, host=None, extra=None,
     with it and never on their own; `children_extra` carries per-child
     additions by uuid (their last readings, on delete).
     """
+    if phase is not None:
+        _versioned_action(context, container, event, phase, host=host)
+    if not legacy:
+        return
     notifier = rpc.get_notifier(service=SERVICE, host=host)
     if notifier is None:
         return
@@ -288,12 +315,16 @@ def _send(context, notifier, container, event_type, extra=None,
                     event_type, container.uuid, exc)
 
 
-def notify_error(context, container, event, exc, host=None):
+def notify_error(context, container, event, exc, host=None, legacy=True):
     """The error half of a start/end pair.
 
     Sent as an error so a consumer can tell a container that failed from
     one that was never attempted, which a missing `.end` alone does not.
     """
+    _versioned_action(context, container, event, 'error', host=host,
+                      exc=exc)
+    if not legacy:
+        return
     notifier = rpc.get_notifier(service=SERVICE, host=host)
     if notifier is None:
         return
@@ -305,3 +336,218 @@ def notify_error(context, container, event, exc, host=None):
     except Exception as send_error:
         LOG.warning('could not send %s for %s: %s',
                     event_type, container.uuid, send_error)
+
+
+# --- versioned -------------------------------------------------------------
+#
+# Built only when a versioned notifier is enabled, and never raising, for
+# the same reasons as above. Every action with a phase is sent; the bare
+# unversioned `rebuilt` is not, because the start it happens in already
+# sends start.end, and a restart nobody asked for is found in save().
+
+#: nova's power states, as near as a container comes to one.
+_POWER_STATE = {
+    consts.RUNNING: 'running',
+    consts.PAUSED: 'paused',
+    consts.CREATING: 'pending',
+    consts.RESTARTING: 'pending',
+    consts.REBUILDING: 'pending',
+    consts.CREATED: 'shutdown',
+    consts.STOPPED: 'shutdown',
+    consts.DELETED: 'shutdown',
+}
+
+#: What a failed action is said to have been when the error has no
+#: sentence written for a tenant.
+_NOT_DONE = {
+    'create': reasons.NOT_CREATED,
+    'start': reasons.NOT_STARTED,
+    'delete': reasons.NOT_DELETED,
+    'rebuild': reasons.NOT_REBUILT,
+    'stop': _('The container could not be stopped'),
+    'reboot': _('The container could not be restarted'),
+    'kill': _('The container could not be killed'),
+    'pause': _('The container could not be paused'),
+    'unpause': _('The container could not be unpaused'),
+    'resize': _('The container could not be resized'),
+}
+
+
+def _lower(value):
+    return value.lower() if value else None
+
+
+def power_state(status):
+    """nova's power_state for a container in this status."""
+    return _POWER_STATE.get(status, 'nostate')
+
+
+def _when(value):
+    """A record's time as an aware UTC datetime, or None."""
+    if not value or not hasattr(value, 'tzinfo'):
+        return None
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=datetime.timezone.utc)
+    return value
+
+
+def _ip_addresses(container):
+    from zun.notifications import objects as payloads
+    found = []
+    for network, addrs in (getattr(container, 'addresses', None) or
+                           {}).items():
+        for addr in addrs or []:
+            found.append(payloads.IpPayload(
+                label=network, mac=addr.get('mac_addr'), meta={},
+                port_uuid=addr.get('port'), version=addr.get('version'),
+                address=addr.get('addr'), device_name=None))
+    return found
+
+
+def _versioned_fields(context, container, capsule_uuid=None):
+    from zun.notifications import objects as payloads
+    kind = _kind(container)
+    holding = held(container)
+    capsule = kind == 'capsule'
+    member = kind in ('capsule_container', 'capsule_init_container')
+    if member and capsule_uuid is None and context is not None:
+        capsule_uuid = _capsule_uuid_of(context, container)
+    return {
+        'uuid': container.uuid,
+        'display_name': container.name,
+        'tenant_id': container.project_id,
+        'user_id': container.user_id,
+        'host': container.host,
+        'container_type': kind,
+        'capsule_uuid': capsule_uuid if member else None,
+        'children': ([c.uuid for c in _children(container)]
+                     if capsule else None),
+        'image': container.image,
+        'state': _lower(container.status),
+        'task_state': container.task_state,
+        'power_state': power_state(container.status),
+        'cpu': container.cpu,
+        'memory': (str(container.memory)
+                   if container.memory is not None else None),
+        'disk': container.disk,
+        'held': (payloads.HeldPayload(
+            cpu=holding['cpu'],
+            memory=(str(holding['memory'])
+                    if holding['memory'] is not None else None),
+            disk=holding['disk']) if holding else None),
+        'runtime': getattr(container, 'runtime', None),
+        'restart_policy': getattr(container, 'restart_policy', None),
+        'labels': container.labels,
+        'ip_addresses': _ip_addresses(container),
+        'exit_code': getattr(container, 'exit_code', None),
+        # Already only sentences written for a tenant: see reasons.py.
+        'status_reason': getattr(container, 'status_reason', None),
+        'created_at': _when(container.created_at),
+        'launched_at': _when(container.started_at),
+        'terminated_at': None,
+        'updated_at': _when(getattr(container, 'updated_at', None)),
+    }
+
+
+def _gone():
+    """What a delete.end says, whatever the copy it was sent from holds.
+
+    That copy was read before the delete and still says Deleting; the row
+    is gone by the time the end is sent, and nothing is held any more.
+    """
+    return {'state': _lower(consts.DELETED), 'task_state': None,
+            'power_state': power_state(consts.DELETED), 'held': None,
+            'terminated_at': timeutils.utcnow(with_timezone=True)}
+
+
+def _emit(context, container, event_type, payload, priority='info'):
+    notifier = rpc.get_versioned_notifier()
+    if notifier is None:
+        return
+    payload.obj_reset_changes(recursive=True)
+    getattr(notifier, priority)(context, event_type,
+                                payload.obj_to_primitive())
+
+
+def _versioned_action(context, container, event, phase, host=None,
+                      exc=None):
+    if rpc.get_versioned_notifier() is None:
+        return
+    from zun.notifications import objects as payloads
+    try:
+        fault = None
+        if exc is not None:
+            fault = payloads.ExceptionPayload(
+                exception=exc.__class__.__name__,
+                exception_message=str(reasons.for_tenant(
+                    exc, _NOT_DONE.get(event, reasons.NOT_CREATED))))
+        found = _versioned_fields(context, container)
+        if event == 'delete' and phase == 'end':
+            found.update(_gone())
+        payload = payloads.ContainerActionPayload(fault=fault, **found)
+        _emit(context, container, _event_type(container, event, phase),
+              payload, priority='error' if phase == 'error' else 'info')
+        if (_kind(container) == 'capsule' and phase == 'end' and
+                event in ('create', 'delete')):
+            for child in _children(container):
+                found = _versioned_fields(context, child,
+                                          capsule_uuid=container.uuid)
+                if event == 'delete':
+                    found.update(_gone())
+                payload = payloads.ContainerActionPayload(fault=None, **found)
+                _emit(context, child, _event_type(child, event, phase),
+                      payload)
+    except Exception as send_error:                         # noqa: BLE001
+        LOG.warning('could not send versioned %s for %s: %s',
+                    _event_type(container, event, phase), container.uuid,
+                    send_error)
+
+
+def _versioned_update(context, container, before):
+    if rpc.get_versioned_notifier() is None:
+        return
+    from zun.notifications import objects as payloads
+    before = before or {}
+    try:
+        payload = payloads.ContainerUpdatePayload(
+            state_update=payloads.ContainerStateUpdatePayload(
+                old_state=_lower(before.get('status')),
+                state=_lower(container.status),
+                old_task_state=before.get('task_state'),
+                new_task_state=container.task_state),
+            **_versioned_fields(context, container))
+        _emit(context, container, _event_type(container, 'update'), payload)
+    except Exception as send_error:                         # noqa: BLE001
+        LOG.warning('could not send versioned %s for %s: %s',
+                    _event_type(container, 'update'), container.uuid,
+                    send_error)
+
+
+def _versioned_restart(context, container, before):
+    """A container the runtime replaced without anyone asking.
+
+    The record names one runtime container; when that changes from one to
+    another outside any operation, the restart policy or a liveness probe
+    replaced it -- in whichever driver, which is why this is decided here.
+    A create, a start, a reboot or a rebuild changes it too, but holds a
+    task state while it does, and sends its own action.
+    """
+    if not before or not before.get('container_id'):
+        return
+    if (not container.container_id or
+            container.container_id == before.get('container_id')):
+        return
+    if container.task_state is not None or before.get('task_state'):
+        return
+    if rpc.get_versioned_notifier() is None:
+        return
+    from zun.notifications import objects as payloads
+    try:
+        payload = payloads.ContainerActionPayload(
+            fault=None, **_versioned_fields(context, container))
+        _emit(context, container, _event_type(container, 'restart'),
+              payload)
+    except Exception as send_error:                         # noqa: BLE001
+        LOG.warning('could not send versioned %s for %s: %s',
+                    _event_type(container, 'restart'), container.uuid,
+                    send_error)
