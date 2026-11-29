@@ -192,6 +192,7 @@ class TestManager(base.TestCase):
                 mock.patch.object(mgr, 'container_delete', calls.delete), \
                 mock.patch.object(mgr, 'container_start', calls.start), \
                 mock.patch.object(mgr, '_resume_capsules'), \
+                mock.patch.object(mgr, '_backfill_mac_addresses'), \
                 mock.patch.object(manager.CONF.compute,
                                   'resume_container_state', True):
             mgr.init_containers(self.context)

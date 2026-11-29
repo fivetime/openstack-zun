@@ -427,7 +427,10 @@ def _ip_addresses(container):
             if names is None:
                 names = _device_names(container)
             found.append(payloads.IpPayload(
-                label=network, mac=addr.get('mac_addr'), meta={},
+                label=network, mac=addr.get('mac_addr'),
+                # Recorded from Neutron's answer when the port was made.
+                meta=({'subnet_id': addr['subnet_id']}
+                      if addr.get('subnet_id') else {}),
                 port_uuid=addr.get('port'), version=addr.get('version'),
                 address=addr.get('addr'),
                 device_name=names.get(addr.get('port'))))

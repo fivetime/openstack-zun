@@ -217,7 +217,8 @@ class AnAddressNamesItsInterface(VersionedTestCase):
         capsule, _member = self._capsule(
             host='zun-worker4',
             addresses={NET: [{'addr': '10.0.0.5', 'version': 4,
-                              'port': PORT, 'mac_addr': MAC}]})
+                              'port': PORT, 'mac_addr': MAC,
+                              'subnet_id': 's-4'}]})
         capsule.cni_metadata = {
             consts.CNI_METADATA_VIF: self._vif_state(PORT, 'tap2f9a1c7e-6b')}
 
@@ -227,6 +228,7 @@ class AnAddressNamesItsInterface(VersionedTestCase):
             'ip_addresses'][0]['zun_object.data']
         self.assertEqual(MAC, ip['mac'])
         self.assertEqual('tap2f9a1c7e-6b', ip['device_name'])
+        self.assertEqual({'subnet_id': 's-4'}, ip['meta'])
 
     def test_a_container_without_a_vif_has_no_interface_name(self):
         capsule, _member = self._capsule(
@@ -240,3 +242,5 @@ class AnAddressNamesItsInterface(VersionedTestCase):
             'ip_addresses'][0]['zun_object.data']
         self.assertEqual(MAC, ip['mac'])
         self.assertIsNone(ip['device_name'])
+        # An entry without one says nothing rather than a null.
+        self.assertEqual({}, ip['meta'])
