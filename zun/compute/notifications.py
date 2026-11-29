@@ -407,6 +407,12 @@ def _device_names(container):
     such record, so it has none to give.
     """
     try:
+        # The VIF nests os-vif's network, subnet and address objects, and
+        # reading it back needs their classes registered. zun-compute has
+        # them through the network driver; zun-api, which sends the update
+        # for a delete it accepts, imports none of them.
+        import os_vif.objects
+        os_vif.objects.register_all()
         from zun.cni import utils as cni_utils
         vifs = cni_utils.get_vifs(container) if getattr(
             container, 'cni_metadata', None) else {}

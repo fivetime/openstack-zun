@@ -18,8 +18,16 @@ and the runtime of every capsule and member. The MAC was read from a key
 nothing wrote; the rest had a source nobody consulted.
 """
 
+import json
+import os
+import subprocess
+import sys
 from unittest import mock
 
+from os_vif.objects import fixed_ip as osv_fixed_ip
+from os_vif.objects import network as osv_network
+from os_vif.objects import route as osv_route
+from os_vif.objects import subnet as osv_subnet
 from os_vif.objects import vif as osv_vif
 
 from zun.common import consts
@@ -244,3 +252,51 @@ class AnAddressNamesItsInterface(VersionedTestCase):
         self.assertIsNone(ip['device_name'])
         # An entry without one says nothing rather than a null.
         self.assertEqual({}, ip['meta'])
+
+
+#: Run where nothing has imported os-vif's network objects, as in zun-api.
+_READ_IN_API = """
+import json, sys
+from zun import objects  # noqa: F401 -- zun-api has its own objects
+from zun.compute import notifications
+class Record(object):
+    uuid = 'c-1'
+    cni_metadata = {'vif': json.loads(sys.stdin.read())}
+print(json.dumps(notifications._device_names(Record())))
+"""
+
+
+class TheApiReadsTheInterfaceNameToo(base.TestCase):
+    """zun-api sends the update for the delete it accepts.
+
+    On production that one update of a capsule had no interface name while
+    every event zun-compute sent had it: the VIF nests os-vif's network
+    objects, whose classes zun-api had never imported.
+    """
+
+    def test_a_process_with_no_network_driver_reads_it(self):
+        network = osv_network.Network(
+            id=NET, bridge='br-int', subnets=osv_subnet.SubnetList(objects=[
+                osv_subnet.Subnet(
+                    cidr='10.0.0.0/24',
+                    ips=osv_fixed_ip.FixedIPList(objects=[
+                        osv_fixed_ip.FixedIP(address='10.0.0.5')]),
+                    routes=osv_route.RouteList(objects=[]))]))
+        vif = osv_vif.VIFOpenVSwitch(id=PORT, address=MAC,
+                                     vif_name='tap2f9a1c7e-6b',
+                                     network=network)
+        state = vif_objects.VIFState(default_vif=vif).obj_to_primitive()
+        root = os.path.dirname(os.path.dirname(os.path.abspath(
+            notifications.__file__)))
+        env = dict(os.environ,
+                   PYTHONPATH=os.pathsep.join(
+                       [os.path.dirname(root)] + [p for p in os.environ.get(
+                           'PYTHONPATH', '').split(os.pathsep) if p]))
+
+        out = subprocess.run(
+            [sys.executable, '-c', _READ_IN_API],
+            input=json.dumps(state, default=str), capture_output=True,
+            text=True, env=env, timeout=120, check=True).stdout
+
+        self.assertEqual({PORT: 'tap2f9a1c7e-6b'},
+                         json.loads(out.strip().splitlines()[-1]))
