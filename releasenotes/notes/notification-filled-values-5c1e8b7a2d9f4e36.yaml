@@ -1,0 +1,15 @@
+---
+fixes:
+  - |
+    Versioned notifications now carry values that were always null: the
+    MAC address of each IP address (recorded from the Neutron port when it
+    is created, and backfilled for existing records when zun-compute
+    starts), the host-side interface name of a capsule's addresses, the
+    host of a capsule container (its capsule's), and the runtime of a
+    capsule and its containers. Payload versions are unchanged.
+upgrade:
+  - |
+    Each entry in a container's or capsule's ``addresses`` now has a
+    ``mac_addr`` key. A capsule created without a runtime now records the
+    runtime its sandbox runs under, the compute node's
+    ``[DEFAULT] container_runtime``, and its containers record the same.

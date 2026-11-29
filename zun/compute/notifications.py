@@ -115,8 +115,8 @@ def _children(capsule):
     return list(capsule.containers or []) + list(capsule.init_containers or [])
 
 
-def _capsule_uuid_of(context, child):
-    """The uuid of the capsule a capsule container belongs to, or None."""
+def _capsule_of(context, child):
+    """The capsule a capsule container belongs to, or None."""
     from zun import objects
     try:
         found = objects.Capsule.list(context, limit=1,
@@ -124,7 +124,13 @@ def _capsule_uuid_of(context, child):
     except Exception as exc:                                # noqa: BLE001
         LOG.debug('no capsule for %s: %s', child.uuid, exc)
         return None
-    return found[0].uuid if found else None
+    return found[0] if found else None
+
+
+def _capsule_uuid_of(context, child):
+    """The uuid of the capsule a capsule container belongs to, or None."""
+    found = _capsule_of(context, child)
+    return found.uuid if found is not None else None
 
 
 def allocation_counts(obj):
@@ -392,33 +398,63 @@ def _when(value):
     return value
 
 
+def _device_names(container):
+    """Port id -> the host-side interface the CNI plugin made for it.
+
+    Only a sandbox made through CNI has one on the record: the VIF it was
+    plugged with names the interface, and the plugin creates it by that
+    name. A container on the docker path is wired by kuryr, which keeps no
+    such record, so it has none to give.
+    """
+    try:
+        from zun.cni import utils as cni_utils
+        vifs = cni_utils.get_vifs(container) if getattr(
+            container, 'cni_metadata', None) else {}
+        return {vif.id: vif.vif_name for vif in vifs.values()
+                if getattr(vif, 'vif_name', None)}
+    except Exception as exc:                                # noqa: BLE001
+        LOG.debug('no interface names for %s: %s', container.uuid, exc)
+        return {}
+
+
 def _ip_addresses(container):
     from zun.notifications import objects as payloads
     found = []
+    names = None
     for network, addrs in (getattr(container, 'addresses', None) or
                            {}).items():
         for addr in addrs or []:
+            if names is None:
+                names = _device_names(container)
             found.append(payloads.IpPayload(
                 label=network, mac=addr.get('mac_addr'), meta={},
                 port_uuid=addr.get('port'), version=addr.get('version'),
-                address=addr.get('addr'), device_name=None))
+                address=addr.get('addr'),
+                device_name=names.get(addr.get('port'))))
     return found
 
 
-def _versioned_fields(context, container, capsule_uuid=None):
+def _versioned_fields(context, container, parent=None):
     from zun.notifications import objects as payloads
     kind = _kind(container)
     holding = held(container)
     capsule = kind == 'capsule'
     member = kind in ('capsule_container', 'capsule_init_container')
-    if member and capsule_uuid is None and context is not None:
-        capsule_uuid = _capsule_uuid_of(context, container)
+    if member and parent is None and context is not None:
+        parent = _capsule_of(context, container)
+    host = container.host
+    if member and not host and parent is not None:
+        # A member's record has no host of its own -- one with a host would
+        # be taken for a container of that node's and synced as one -- but
+        # it runs where its capsule's sandbox does.
+        host = parent.host
+    capsule_uuid = parent.uuid if parent is not None else None
     return {
         'uuid': container.uuid,
         'display_name': container.name,
         'tenant_id': container.project_id,
         'user_id': container.user_id,
-        'host': container.host,
+        'host': host,
         'container_type': kind,
         'capsule_uuid': capsule_uuid if member else None,
         'children': ([c.uuid for c in _children(container)]
@@ -491,8 +527,7 @@ def _versioned_action(context, container, event, phase, host=None,
         if (_kind(container) == 'capsule' and phase == 'end' and
                 event in ('create', 'delete')):
             for child in _children(container):
-                found = _versioned_fields(context, child,
-                                          capsule_uuid=container.uuid)
+                found = _versioned_fields(context, child, parent=container)
                 if event == 'delete':
                     found.update(_gone())
                 payload = payloads.ContainerActionPayload(fault=None, **found)

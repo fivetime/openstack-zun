@@ -163,6 +163,7 @@ class NeutronAPI(object):
                     'addr': ip_address,
                     'version': 4,
                     'port': neutron_port['id'],
+                    'mac_addr': neutron_port.get('mac_address'),
                     'subnet_id': fixed_ip['subnet_id'],
                     'preserve_on_delete': preserve_on_delete
                 })
@@ -171,6 +172,7 @@ class NeutronAPI(object):
                     'addr': ip_address,
                     'version': 6,
                     'port': neutron_port['id'],
+                    'mac_addr': neutron_port.get('mac_address'),
                     'subnet_id': fixed_ip['subnet_id'],
                     'preserve_on_delete': preserve_on_delete
                 })

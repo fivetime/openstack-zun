@@ -243,6 +243,54 @@ class Manager(periodic_task.PeriodicTasks):
             LOG.exception("Could not resume the delete of capsule %s",
                           capsule.uuid)
 
+    def _backfill_mac_addresses(self, context):
+        """Give the address records made before they had one their MAC.
+
+        Neutron gave the MAC with the port all along; the record kept
+        everything else from that answer. One list call for every port on
+        this host, and only when some address lacks it, so a host whose
+        records are all current asks nothing.
+        """
+        try:
+            records = list(objects.Capsule.list_by_host(context, self.host))
+            if isinstance(self.driver, driver_module.ContainerDriver):
+                records += objects.Container.list_by_host(context, self.host)
+            lacking = [r for r in records
+                       if any(a.get('port') and not a.get('mac_addr')
+                              for addrs in (r.addresses or {}).values()
+                              for a in addrs or [])]
+            if not lacking:
+                return
+            ports = sorted({a['port'] for r in lacking
+                            for addrs in r.addresses.values()
+                            for a in addrs or [] if a.get('port')})
+            api = neutron.NeutronAPI(context.elevated())
+            found = {p['id']: p.get('mac_address') for p in api.list_ports(
+                id=ports, fields=['id', 'mac_address'])['ports']}
+        except Exception as e:                              # noqa: BLE001
+            LOG.warning('Could not read the MAC of the ports on this host: '
+                        '%s', e)
+            return
+        for record in lacking:
+            addresses = dict(record.addresses)
+            changed = False
+            for network, addrs in addresses.items():
+                for addr in addrs or []:
+                    mac = found.get(addr.get('port'))
+                    if mac and not addr.get('mac_addr'):
+                        addr['mac_addr'] = mac
+                        changed = True
+            if not changed:
+                continue
+            # Assigned anew: changing the dict in place would not mark the
+            # field changed, and the save would write nothing.
+            record.addresses = addresses
+            try:
+                record.save(context)
+            except Exception as e:                          # noqa: BLE001
+                LOG.warning('Could not record the MAC of %(uuid)s: %(err)s',
+                            {'uuid': record.uuid, 'err': e})
+
     def _capsule_resumed(self, context, was_starting, capsule, error):
         if error is None:
             if was_starting:
@@ -254,6 +302,7 @@ class Manager(periodic_task.PeriodicTasks):
             unset_host=True)
 
     def init_containers(self, context):
+        self._backfill_mac_addresses(context)
         self._resume_capsules(context)
         if not isinstance(self.driver, driver_module.ContainerDriver):
             # Capsule-only host: no container was ever started through the

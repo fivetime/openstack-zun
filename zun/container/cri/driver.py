@@ -861,7 +861,12 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
 
     def _create_pod_sandbox(self, context, capsule, requested_networks,
                             labels=None):
-        runtime = capsule.runtime or CONF.container_runtime
+        # On the record: a capsule that named none runs under this node's
+        # default, and what it runs under is a fact about it, not a setting
+        # a reader should have to know the node's configuration to resolve.
+        # Saved with the network below.
+        capsule.runtime = capsule.runtime or CONF.container_runtime
+        runtime = capsule.runtime
         if runtime == "runc":
             # pass "" to specify the default runtime which is runc
             runtime = ""
@@ -1382,6 +1387,9 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
 
         LOG.debug("container is created: %s", response)
         container.container_id = response.container_id
+        if container is not capsule and not container.runtime:
+            # A member runs in its capsule's sandbox, so under its runtime.
+            container.runtime = capsule.runtime
         container.save(context)
 
         if not start:
