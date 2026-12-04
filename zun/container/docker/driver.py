@@ -57,6 +57,18 @@ ATTACH_FLAG = "/attach/ws?logs=0&stream=1&stdin=1&stdout=1&stderr=1"
 LOGS_FLAG = "/attach/ws?logs=0&stream=1&stdin=0&stdout=%d&stderr=%d"
 
 
+def _has_readings(res):
+    """Whether docker's stats answer carries the counters of a live container.
+
+    For a container that is not running docker still answers, but with the
+    system CPU counter and every memory figure missing.
+    """
+    cpu = (res or {}).get('cpu_stats') or {}
+    memory = (res or {}).get('memory_stats') or {}
+    return ('system_cpu_usage' in cpu and 'usage' in memory and
+            'limit' in memory)
+
+
 def is_not_found(e):
     return '404' in str(e)
 
@@ -2126,6 +2138,14 @@ class DockerDriver(driver.BaseDriver, driver.ContainerDriver,
         with docker_utils.docker_client() as docker:
             res = docker.stats(container.container_id, decode=False,
                                stream=False)
+            if not _has_readings(res):
+                # The record still says Running while a stop or a start is
+                # under way, but the container itself is not running; docker
+                # then answers with the counters left out. A state the
+                # caller can retry from, not a failure of the service.
+                raise exception.Conflict(_(
+                    'The container is not running, so it has no stats to '
+                    'show; try again once it is.'))
 
             cpu_usage = res['cpu_stats']['cpu_usage']['total_usage']
             system_cpu_usage = res['cpu_stats']['system_cpu_usage']

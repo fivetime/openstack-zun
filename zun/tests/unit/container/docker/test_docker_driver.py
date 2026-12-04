@@ -921,6 +921,23 @@ class TestDockerDriver(base.DriverTestCase):
         self.assertEqual('10000000/0', stats_info['BLOCK I/O(B)'])
         self.assertEqual('200/200', stats_info['NET I/O(B)'])
 
+    def test_stats_of_a_container_that_has_stopped_is_a_conflict(self):
+        # What docker answers for a container that is not running, which is
+        # what the record still calling it Running meets while a stop is
+        # under way: the system counter and the memory figures left out.
+        self.mock_docker.stats = mock.Mock(return_value={
+            'read': '0001-01-01T00:00:00Z',
+            'cpu_stats': {'cpu_usage': {'total_usage': 0},
+                          'throttling_data': {}},
+            'precpu_stats': {'cpu_usage': {'total_usage': 0},
+                             'throttling_data': {}},
+            'memory_stats': {},
+            'blkio_stats': {'io_service_bytes_recursive': None}})
+        e = self.assertRaises(exception.Conflict, self.driver.stats,
+                              self.context, mock.MagicMock())
+        self.assertEqual(409, e.code)
+        self.assertIn('not running', str(e))
+
     @mock.patch('zun.network.kuryr_network.KuryrNetwork'
                 '.disconnect_container_from_network')
     def test_network_detach(self, mock_detach):

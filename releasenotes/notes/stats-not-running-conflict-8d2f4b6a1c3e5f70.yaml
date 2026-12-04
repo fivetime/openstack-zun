@@ -1,0 +1,8 @@
+---
+fixes:
+  - |
+    Asking for a container's stats while a stop or a start is under way
+    answered 500: the record still read Running, docker answered for a
+    container that was no longer running with its counters left out, and
+    the docker driver failed on the missing key. It now answers 409, saying
+    the container is not running and the request can be retried.

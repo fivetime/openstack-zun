@@ -2054,6 +2054,10 @@ class Manager(periodic_task.PeriodicTasks):
         try:
             # NOTE(hongbin): capsule shouldn't reach here
             return self.driver.stats(context, container)
+        except exception.Conflict:
+            # Asked while a stop or start is under way; the caller is told
+            # to retry, and a traceback per poll would say nothing more.
+            raise
         except exception.DockerError as e:
             LOG.error("Error occurred while calling Docker stats API: %s",
                       str(e))
