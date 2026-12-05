@@ -578,14 +578,16 @@ class Cinder(VolumeDriver):
 
     def _pass_through(self, volmap, devpath, first_attach):
         device = passthrough.block_device(devpath)
-        # ⚠️ Only a volume Zun made for this mount, only on its first
-        # attach, and only while nothing is on it. A volume the tenant
-        # brought may hold anything, and a filesystem the VM cannot mount
-        # fails the start -- the safe way round, unlike the node mount's
-        # mkfs-when-mount-fails. Probing is skipped on a re-attach too: by
-        # then the device holds what the workload wrote, and the node has
-        # no business reading it.
-        if volmap.auto_remove and first_attach:
+        # A blank volume gets a filesystem on its first attach to this
+        # container, whoever made it: the node mount formats a volume it
+        # cannot mount, and a tenant attaching a new volume of their own
+        # expects the same. ⚠️ Only a blank one -- the node mount's
+        # mkfs-when-mount-fails also wipes a volume holding a filesystem
+        # it does not know; here a volume with any signature is left as
+        # it is, and a filesystem the VM cannot mount fails the start.
+        # Probing is skipped on a re-attach: by then the device holds what
+        # the workload wrote, and the node has no business reading it.
+        if first_attach:
             passthrough.format_if_blank(device, CONF.volume.fstype)
         passthrough.register(volmap.volume.uuid, volmap.cinder_volume_id,
                              devpath, bool(volmap.read_only),

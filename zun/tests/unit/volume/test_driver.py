@@ -241,9 +241,11 @@ class CinderVolumeDriverTestCase(base.TestCase):
     @mock.patch('zun.volume.passthrough.block_device',
                 return_value='/dev/rbd3')
     @mock.patch('zun.volume.cinder_workflow.CinderWorkflow')
-    def test_passthrough_never_formats_a_volume_it_did_not_make(
+    def test_passthrough_formats_a_blank_volume_the_tenant_brought(
             self, mock_cinder_workflow_cls, mock_block_device, mock_format,
             mock_register):
+        # As the node mount does: a new volume attached by its ID is
+        # usable. format_if_blank leaves anything with a signature alone.
         mock_cinder_workflow = mock_cinder_workflow_cls.return_value
         mock_cinder_workflow.attach_volume.return_value = self.fake_devpath
         self.volmap.connection_info = None
@@ -252,7 +254,8 @@ class CinderVolumeDriverTestCase(base.TestCase):
         driver.Cinder().attach(self.context, self.volmap,
                                block_passthrough=True)
 
-        mock_format.assert_not_called()
+        mock_format.assert_called_once_with('/dev/rbd3',
+                                            CONF.volume.fstype)
         mock_register.assert_called_once()
 
     @mock.patch('zun.volume.passthrough.register')
@@ -278,12 +281,13 @@ class CinderVolumeDriverTestCase(base.TestCase):
     @mock.patch('zun.volume.passthrough.unregister')
     @mock.patch('zun.volume.passthrough.register',
                 side_effect=exception.VolumeNotPrepared('no'))
+    @mock.patch('zun.volume.passthrough.format_if_blank')
     @mock.patch('zun.volume.passthrough.block_device',
                 return_value='/dev/rbd3')
     @mock.patch('zun.volume.cinder_workflow.CinderWorkflow')
     def test_passthrough_failure_unregisters_and_detaches(
-            self, mock_cinder_workflow_cls, mock_block_device, mock_register,
-            mock_unregister):
+            self, mock_cinder_workflow_cls, mock_block_device, mock_format,
+            mock_register, mock_unregister):
         mock_cinder_workflow = mock_cinder_workflow_cls.return_value
         mock_cinder_workflow.attach_volume.return_value = self.fake_devpath
         self.volmap.connection_info = None

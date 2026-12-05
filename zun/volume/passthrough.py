@@ -122,11 +122,11 @@ def has_signature(device):
 def format_if_blank(device, fstype):
     """Make a filesystem on a device that has nothing on it.
 
-    Only ever for a volume Zun made, empty, for this mount. The node writes
-    the filesystem and does not mount it, so nothing the tenant wrote is
-    parsed here. A device with any signature is left alone: a create retried
-    after a crash finds the filesystem it made the first time, or what the
-    workload has written since, and must not erase it.
+    Only on a volume's first attach to a container. The node writes the
+    filesystem and does not mount it, so nothing the tenant wrote is parsed
+    here. A device with any signature is left alone -- a filesystem of
+    another kind, an encrypted volume, a create retried after a crash that
+    finds the filesystem it made the first time -- and must not be erased.
     """
     if has_signature(device):
         return False

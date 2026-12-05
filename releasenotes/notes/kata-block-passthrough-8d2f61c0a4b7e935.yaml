@@ -16,6 +16,8 @@ upgrade:
     ``[volume] block_passthrough_source_dir`` must be on a filesystem the
     node empties at boot and visible to dockerd at the same path, and
     zun-compute must run in the host's PID namespace so that it can tell
-    when a VM has closed a volume. Only a volume Zun created for a mount is
-    formatted, on its first attach and only if nothing is written on it; a
-    volume given by ID must already hold a filesystem the VM can mount.
+    when a VM has closed a volume. A volume is formatted on its first
+    attach to a container only if nothing at all is written on it, whether
+    Zun created it or it was given by ID. Unlike the node mount, which
+    formats a volume it fails to mount, a volume holding a filesystem the
+    VM cannot mount is left as it is and the container does not start.
