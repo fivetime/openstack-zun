@@ -528,6 +528,56 @@ class TestManager(base.TestCase):
     @mock.patch.object(fake_driver, 'is_volume_available')
     @mock.patch.object(fake_driver, 'create')
     @mock.patch.object(fake_driver, 'start')
+    def test_attach_failure_deletes_made_volume_of_mount_not_reached(
+            self, mock_start, mock_create,
+            mock_is_volume_available, mock_attach_volume,
+            mock_detach_volume, mock_pull, mock_list_by_container,
+            mock_list_by_volume, mock_count, mock_save,
+            mock_spawn_n, mock_action_finish, mock_event_finish,
+            mock_event_start, mock_delete_volume):
+        # The tenant's own volume fails to attach first; the one Zun made
+        # from a size for the next mount is never attached, has no
+        # mapping, and must not outlive the container.
+        mock_is_volume_available.return_value = True, False
+        mock_attach_volume.side_effect = base.TestingException("fake")
+        container = Container(self.context, **utils.get_test_container())
+        own = FakeVolumeMapping()
+        own.cinder_volume_id = 'own-vid'
+        made = FakeVolumeMapping()
+        made.cinder_volume_id = 'made-vid'
+        made.auto_remove = True
+        mock_spawn_n.side_effect = lambda f, *x, **y: f(*x, **y)
+        self.compute_manager._resource_tracker = FakeResourceTracker()
+        self.assertRaises(
+            base.TestingException,
+            self.compute_manager.container_create,
+            self.context,
+            requested_networks=[],
+            requested_volumes={container.uuid: [own, made]},
+            container=container,
+            limits=None, run=True)
+        mock_attach_volume.assert_called_once_with(mock.ANY, own)
+        mock_delete_volume.assert_called_once_with(mock.ANY, made)
+        self.assertEqual(0, len(FakeVolumeMapping.volumes))
+
+    @mock.patch.object(fake_driver, 'delete_volume')
+    @mock.patch.object(ContainerActionEvent, 'event_start')
+    @mock.patch.object(ContainerActionEvent, 'event_finish')
+    @mock.patch.object(ContainerAction, 'action_finish')
+    @mock.patch('zun.common.utils.spawn_n')
+    @mock.patch.object(Container, 'save')
+    @mock.patch.object(VolumeMapping, 'count',
+                       side_effect=FakeVolumeMapping.count)
+    @mock.patch.object(VolumeMapping, 'list_by_cinder_volume',
+                       side_effect=FakeVolumeMapping.list_by_cinder_volume)
+    @mock.patch.object(VolumeMapping, 'list_by_container',
+                       side_effect=FakeVolumeMapping.list_by_container)
+    @mock.patch.object(fake_driver, 'pull_image')
+    @mock.patch.object(fake_driver, 'detach_volume')
+    @mock.patch.object(fake_driver, 'attach_volume')
+    @mock.patch.object(fake_driver, 'is_volume_available')
+    @mock.patch.object(fake_driver, 'create')
+    @mock.patch.object(fake_driver, 'start')
     def test_container_run_driver_attach_failed(
             self, mock_start, mock_create,
             mock_is_volume_available, mock_attach_volume,

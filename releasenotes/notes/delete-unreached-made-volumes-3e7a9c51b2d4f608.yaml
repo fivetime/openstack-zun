@@ -1,0 +1,8 @@
+---
+fixes:
+  - |
+    When attaching a container's volumes failed, a volume Zun had made from
+    a ``size`` for a mount after the failing one was left in Cinder after
+    the container was deleted: the mounts are attached in turn, the mounts
+    not reached had no mapping yet, and the delete finds volumes by their
+    mappings. Such volumes are now deleted when the attach fails.

@@ -1354,3 +1354,4 @@ containerd 不是生成一个,而是写节点自己的主机名(`internal/cri/se
   字段此前被静默忽略(`capsule_spec` 的 `additionalProperties: True`),所以没有加微版本:旧调用方不受影响。
 
 **没有做到的**:已经在跑的 capsule,其 sandbox 的 `/etc/hostname` 不变,要重建才生效。`/etc/hosts` 没有查。
+- **挂卷中途失败时删掉 Zun 自建、还没轮到挂的卷(2026-12-05,生产实测发现):** 挂卷按 mounts 顺序逐个进行，第一次失败就结束循环，排在后面的挂载点连 volume_mapping 都没写。删容器时按 mapping 找卷，看不到它们，于是按 `size` 自建的 Cinder 卷留在 Cinder 里，状态 available，继续占项目配额。现在 `_attach_volumes` 失败时，除了已经挂过和失败的那一个，其余 `auto_remove` 卷只要没有任何 mapping 就删掉。胶囊把所有成员的挂载点一起传进来，失败成员之后的成员也在覆盖范围内。还被前面成员挂着的卷不在这里删，由随后的 detach 处理。测试在旧代码上 `delete_volume` 调用 0 次。

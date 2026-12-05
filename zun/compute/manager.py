@@ -835,12 +835,14 @@ class Manager(periodic_task.PeriodicTasks):
                                              requested_volumes)
             return
 
+        reached = []
         try:
             volmaps = requested_volumes.get(container.uuid, [])
             for volmap in volmaps:
                 volmap.container_uuid = container.uuid
                 volmap.host = self.host
                 volmap.create(context)
+                reached.append(volmap)
                 if (volmap.connection_info and
                         (isinstance(container, objects.CapsuleContainer) or
                          isinstance(container, objects.CapsuleInitContainer))):
@@ -853,8 +855,44 @@ class Manager(periodic_task.PeriodicTasks):
                 self._refresh_attached_volumes(requested_volumes, volmap)
         except Exception as e:
             with excutils.save_and_reraise_exception():
+                self._delete_unreached_volumes(context, container,
+                                               requested_volumes, reached)
                 self._fail_container(context, container, self._reason_for(e),
                                      unset_host=True)
+
+    def _delete_unreached_volumes(self, context, container,
+                                  requested_volumes, reached):
+        """Delete the volumes Zun made for mounts it never got to.
+
+        The mounts are attached in turn and the first failure ends the
+        loop, so a mount after it has no mapping yet. The detach that
+        follows finds volumes by their mappings and never sees it: a
+        volume made from a size for such a mount was left in Cinder,
+        available and counted against the project, after the container
+        was deleted. A capsule hands every member's mounts in, so the
+        members after the one that failed are covered as well.
+        """
+        reached_ids = {id(v) for v in reached}
+        handled = {v.cinder_volume_id for v in reached}
+        driver = self._get_driver(container)
+        context = context.elevated()
+        for volmap in itertools.chain.from_iterable(
+                requested_volumes.values()):
+            volume_id = volmap.cinder_volume_id
+            if (id(volmap) in reached_ids or not volmap.auto_remove or
+                    not volume_id or volume_id in handled):
+                continue
+            handled.add(volume_id)
+            # A member before the one that failed may hold it; the detach
+            # takes it away with the last of its mappings.
+            if objects.VolumeMapping.list_by_cinder_volume(context,
+                                                           volume_id):
+                continue
+            try:
+                driver.delete_volume(context, volmap)
+            except Exception:
+                LOG.exception("Failed to delete volume %s, made for a "
+                              "mount the create did not reach.", volume_id)
 
     def _attach_volume(self, context, container, volmap):
         driver = self._get_driver(container)
