@@ -658,6 +658,11 @@ class ContainersController(base.Controller):
             # the same name was refused as a conflict with it. The record
             # goes with the request it belonged to.
             with excutils.save_and_reraise_exception():
+                # Made from sizes for this create, which nothing will
+                # attach now: the node that would delete them with the
+                # container never hears of it.
+                compute_api.delete_unused_volumes(
+                    context, kwargs.get('requested_volumes'))
                 try:
                     new_container.destroy(context)
                 except Exception as exc:                    # noqa: BLE001
@@ -799,6 +804,20 @@ class ContainersController(base.Controller):
 
     def _build_requested_volumes(self, context, container, mounts):
         cinder_api = cinder.CinderAPI(context)
+        made = []
+        try:
+            return self._build_requested_volumes_into(
+                context, container, mounts, cinder_api, made)
+        except Exception:
+            # A volume made from a size for a mount before the one that
+            # failed (the next size over quota, a volume given by ID in use)
+            # was left in Cinder: nothing refers to it once the request
+            # is refused.
+            with excutils.save_and_reraise_exception():
+                cinder_api.delete_unused_volumes(made)
+
+    def _build_requested_volumes_into(self, context, container, mounts,
+                                      cinder_api, made):
         requested_volumes = {container.uuid: []}
         for mount in mounts:
             volume_dict = {
@@ -817,6 +836,7 @@ class ContainersController(base.Controller):
                     volume_dict['volume_provider'] = 'cinder'
                 elif mount.get('size'):
                     volume = cinder_api.create_volume(mount['size'])
+                    made.append(volume.id)
                     cinder_api.ensure_volume_usable(volume)
                     volume_dict['cinder_volume_id'] = volume.id
                     volume_dict['volume_provider'] = 'cinder'

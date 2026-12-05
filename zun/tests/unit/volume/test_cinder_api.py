@@ -253,3 +253,59 @@ class CinderApiTestCase(base.TestCase):
 
         mock_cinderclient.assert_called_once_with()
         mock_volumes.delete.assert_called_once_with(volume_id)
+
+
+class DeleteUnusedVolumesTestCase(base.TestCase):
+
+    def setUp(self):
+        super(DeleteUnusedVolumesTestCase, self).setUp()
+        self.api = cinder_api.CinderAPI(self.context)
+        self.get = self._patch('get')
+        self.delete = self._patch('delete_volume')
+
+    def _patch(self, name):
+        patcher = mock.patch.object(cinder_api.CinderAPI, name)
+        self.addCleanup(patcher.stop)
+        return patcher.start()
+
+    @mock.patch('time.sleep')
+    def test_a_volume_still_being_created_is_waited_for(self, mock_sleep):
+        # Cinder refuses to delete a volume while it is being created.
+        creating, available = FakeVolume('v1'), FakeVolume('v1')
+        creating.status = 'creating'
+        self.get.side_effect = [creating, creating, available]
+
+        self.api.delete_unused_volumes(['v1'])
+
+        self.delete.assert_called_once_with('v1')
+        self.assertEqual(3, self.get.call_count)
+
+    def test_a_volume_already_gone_is_not_an_error(self):
+        self.get.side_effect = [cinder_exception.NotFound(404),
+                                FakeVolume('v2')]
+
+        self.api.delete_unused_volumes(['v1', 'v2'])
+
+        self.delete.assert_called_once_with('v2')
+
+    def test_a_failed_delete_does_not_stop_the_rest_or_raise(self):
+        self.get.side_effect = [FakeVolume('v1'), FakeVolume('v2')]
+        self.delete.side_effect = [TestingException(), None]
+
+        self.api.delete_unused_volumes(['v1', 'v2'])
+
+        self.assertEqual([mock.call('v1'), mock.call('v2')],
+                         self.delete.call_args_list)
+
+    @mock.patch('time.sleep')
+    @mock.patch('time.monotonic')
+    def test_a_volume_never_created_is_given_up_on(self, mock_monotonic,
+                                                   mock_sleep):
+        creating = FakeVolume('v1')
+        creating.status = 'creating'
+        self.get.return_value = creating
+        mock_monotonic.side_effect = [0, 10, 31]
+
+        self.api.delete_unused_volumes(['v1'], timeout=30)
+
+        self.delete.assert_not_called()

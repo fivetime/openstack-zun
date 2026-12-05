@@ -27,6 +27,7 @@ import zun.conf
 from zun.container import exec_output
 from zun import objects
 from zun.scheduler.client import query as scheduler_client
+from zun.volume import cinder_api
 from zun.websocket import channel
 from zun.websocket import console_token
 from zun.websocket import exec_token
@@ -77,6 +78,10 @@ class API(object):
             new_container.status_reason = _(
                 "There are not enough hosts available.")
             new_container.save(context)
+            # No node has the container, so its delete only drops the
+            # record (the API deletes on a node only a container with a
+            # host): what it made from sizes goes now or never.
+            self.delete_unused_volumes(context, requested_volumes)
             return
         except Exception:
             new_container.status = consts.ERROR
@@ -118,6 +123,20 @@ class API(object):
                                      new_container, host_state['limits'],
                                      requested_networks, requested_volumes,
                                      run, pci_requests)
+
+    @staticmethod
+    def delete_unused_volumes(context, requested_volumes):
+        """Delete the volumes made from sizes for a create that is over.
+
+        Only for a create no node was asked to do: a node that was deletes
+        them with the container, or when its own attach fails.
+        """
+        made = [volmap.cinder_volume_id
+                for volmaps in (requested_volumes or {}).values()
+                for volmap in volmaps
+                if volmap.auto_remove and volmap.cinder_volume_id]
+        if made:
+            cinder_api.CinderAPI(context).delete_unused_volumes(made)
 
     def _validate_host(self, context, container, host, requested_volumes):
         """Check whether compute nodes exist by validating the host.

@@ -739,6 +739,57 @@ class TestContainerController(api_base.FunctionalTest):
             fake_volume_id,
             requested_volumes[container.uuid][0].cinder_volume_id)
 
+    @patch('zun.volume.cinder_api.CinderAPI.delete_unused_volumes')
+    @patch('zun.network.neutron.NeutronAPI.get_available_network')
+    @patch('zun.compute.api.API.container_create')
+    @patch('zun.common.context.RequestContext.can')
+    @patch('zun.volume.cinder_api.CinderAPI.create_volume')
+    @patch('zun.volume.cinder_api.CinderAPI.ensure_volume_usable')
+    @patch('zun.compute.api.API.image_search')
+    def test_volumes_made_before_a_refused_size_are_deleted(
+            self, mock_search, mock_ensure_volume_usable, mock_create_volume,
+            mock_authorize, mock_container_create, mock_neutron_get_network,
+            mock_delete_unused):
+        # The second size is over the project's volume quota: the first
+        # one, made already, would stay in Cinder with nothing using it.
+        mock_neutron_get_network.return_value = {'id': 'foo'}
+        mock_create_volume.side_effect = [
+            mock.Mock(id='made-1'),
+            exception.VolumeCreateFailed(creation_failed='over quota')]
+        params = ('{"name": "MyDocker", "image": "ubuntu",'
+                  '"mounts": [{"destination": "/a", "size": "1"},'
+                  '           {"destination": "/b", "size": "1"}]}')
+        response = self.post('/v1/containers/', params=params,
+                             content_type='application/json',
+                             expect_errors=True)
+        self.assertEqual(400, response.status_int)
+        mock_delete_unused.assert_any_call(['made-1'])
+        mock_container_create.assert_not_called()
+        self.assertEqual([], objects.Container.list(self.context))
+
+    @patch('zun.volume.cinder_api.CinderAPI.delete_unused_volumes')
+    @patch('zun.network.neutron.NeutronAPI.get_available_network')
+    @patch('zun.compute.api.API.container_create')
+    @patch('zun.common.context.RequestContext.can')
+    @patch('zun.volume.cinder_api.CinderAPI.create_volume')
+    @patch('zun.volume.cinder_api.CinderAPI.ensure_volume_usable')
+    @patch('zun.compute.api.API.image_search')
+    def test_volumes_made_for_a_create_refused_later_are_deleted(
+            self, mock_search, mock_ensure_volume_usable, mock_create_volume,
+            mock_authorize, mock_container_create, mock_neutron_get_network,
+            mock_delete_unused):
+        mock_neutron_get_network.return_value = {'id': 'foo'}
+        mock_create_volume.return_value = mock.Mock(id='made-1')
+        mock_container_create.side_effect = exception.ImageNotFound(
+            image='ubuntu')
+        params = ('{"name": "MyDocker", "image": "ubuntu",'
+                  '"mounts": [{"destination": "/a", "size": "1"}]}')
+        response = self.post('/v1/containers/', params=params,
+                             content_type='application/json',
+                             expect_errors=True)
+        self.assertEqual(400, response.status_int)
+        mock_delete_unused.assert_called_once_with(['made-1'])
+
     @patch('zun.network.neutron.NeutronAPI.get_available_network')
     @patch('zun.compute.api.API.container_show')
     @patch('zun.compute.api.API.container_create')

@@ -1,0 +1,10 @@
+---
+fixes:
+  - |
+    Volumes made from a ``size`` mount are deleted when the create they were
+    made for is refused before it reaches a node, or no node can take the
+    container. They used to stay in Cinder, unused and counted against the
+    project's quota: made for the mounts before one that failed (a size over
+    the volume quota, a volume given by ID in use), for a create refused
+    later (an image not found), and for a container left in Error with no
+    host, whose delete only drops its record.

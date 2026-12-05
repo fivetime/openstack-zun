@@ -10,6 +10,8 @@
 #    License for the specific language governing permissions and limitations
 #    under the License.
 
+import time
+
 from cinderclient import exceptions as cinder_exception
 from oslo_log import log as logging
 from oslo_utils import excutils
@@ -145,6 +147,38 @@ class CinderAPI(object):
             raise exception.VolumeCreateFailed(creation_failed=ex)
 
         return volume
+
+    def delete_unused_volumes(self, volume_ids, timeout=30):
+        """Delete volumes made for a create that then gave up.
+
+        Best effort, never raises: the caller is already failing a request
+        and its error is the one to report. A volume made a moment ago is
+        still being created and Cinder refuses to delete it then, so each
+        is waited for first, for at most ``timeout`` seconds overall.
+        """
+        deadline = time.monotonic() + timeout
+        for volume_id in volume_ids:
+            try:
+                while True:
+                    try:
+                        status = self.get(volume_id).status
+                    except cinder_exception.NotFound:
+                        break
+                    if status != 'creating':
+                        self.delete_volume(volume_id)
+                        LOG.info('Deleted volume %s, made for a container '
+                                 'whose create was refused.', volume_id)
+                        break
+                    if time.monotonic() >= deadline:
+                        LOG.warning('Volume %s, made for a container whose '
+                                    'create was refused, is still being '
+                                    'created; left in Cinder.', volume_id)
+                        break
+                    time.sleep(1)
+            except Exception:
+                LOG.exception('Failed to delete volume %s, made for a '
+                              'container whose create was refused.',
+                              volume_id)
 
     def delete_volume(self, volume_id):
         try:

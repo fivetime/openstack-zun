@@ -100,6 +100,28 @@ class TestAPI(base.TestCase):
         self.assertTrue(mock_save.called)
         self.assertEqual(consts.ERROR, container.status)
 
+    @mock.patch('zun.volume.cinder_api.CinderAPI.delete_unused_volumes')
+    @mock.patch('zun.compute.api.API._schedule_container')
+    @mock.patch.object(objects.Container, 'save')
+    def test_no_host_deletes_the_volumes_made_for_the_create(
+            self, mock_save, mock_schedule_container, mock_delete_unused):
+        # A container no node took is deleted by dropping its record; the
+        # volumes made from sizes for it go now or stay in Cinder.
+        container = self.container
+        container.status = consts.CREATING
+        mock_schedule_container.side_effect = exception.NoValidHost(
+            reason='not enough host')
+        made = objects.VolumeMapping(self.context, cinder_volume_id='made-1',
+                                     auto_remove=True)
+        brought = objects.VolumeMapping(self.context,
+                                        cinder_volume_id='brought-1',
+                                        auto_remove=False)
+        self.compute_api.container_create(
+            self.context, container, {}, None,
+            {container.uuid: [made, brought]}, False)
+        self.assertEqual(consts.ERROR, container.status)
+        mock_delete_unused.assert_called_once_with(['made-1'])
+
     @mock.patch('zun.compute.rpcapi.API._cast')
     @mock.patch.object(objects.ContainerAction, 'action_start')
     @mock.patch('zun.compute.rpcapi.API.image_search')
