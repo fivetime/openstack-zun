@@ -1,0 +1,9 @@
+---
+features:
+  - |
+    A new option, ``[docker] cpu_hard_limit``, holds a docker container to
+    the CPUs it asked for. The cpu of a container is sent as CPU shares,
+    a weight that only bites when the host is contended; with the option
+    set it is also sent as a CFS quota over a 100ms period, on create and
+    on update, and a VM-based runtime such as Kata sizes the guest from
+    it. The default is unchanged: shares alone.

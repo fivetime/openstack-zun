@@ -24,6 +24,7 @@ from oslo_utils import uuidutils
 from zun.common import consts
 from zun.common import exception
 from zun import conf
+from zun.container.docker import driver as docker_driver
 from zun.container.docker.driver import DockerDriver
 from zun.container.docker import utils as docker_utils
 from zun.objects.container import Capsule
@@ -1055,6 +1056,77 @@ class TestDockerDriver(base.DriverTestCase):
         self.assertEqual({'dev.type': 'product'}, data['labels'])
         self.assertEqual(80, data['disk_total'])
         self.assertEqual(['runc'], data['runtimes'])
+
+    def test_cpu_is_shares_alone_by_default(self):
+        self.assertEqual({'cpu_shares': 512}, docker_driver._cpu_limits(0.5))
+
+    def test_cpu_hard_limit_adds_a_quota_over_the_cfs_period(self):
+        CONF.set_override('cpu_hard_limit', True, 'docker')
+        self.assertEqual(
+            {'cpu_shares': 512, 'cpu_quota': 50000, 'cpu_period': 100000},
+            docker_driver._cpu_limits(0.5))
+        self.assertEqual(
+            {'cpu_shares': 2048, 'cpu_quota': 200000, 'cpu_period': 100000},
+            docker_driver._cpu_limits(2))
+
+    def test_cpu_hard_limit_quota_is_never_below_what_docker_accepts(self):
+        # docker refuses a quota under 1ms; a create with one fails.
+        CONF.set_override('cpu_hard_limit', True, 'docker')
+        self.assertEqual(1000, docker_driver._cpu_limits(0.001)['cpu_quota'])
+
+    def _update_cpu(self, cpu):
+        container = self.mock_default_container
+        container.container_id = 'abc123'
+        container.obj_reset_changes()
+        container.cpu = cpu
+        self.mock_docker.update_container = mock.Mock()
+        self.driver.update(self.context, container)
+        return self.mock_docker.update_container.call_args
+
+    def test_update_cpu_sends_shares_alone_by_default(self):
+        call = self._update_cpu(2.0)
+        self.assertEqual(mock.call('abc123', cpu_shares=2048), call)
+
+    def test_update_cpu_with_hard_limit_moves_the_quota_too(self):
+        # A resize that sent shares alone would leave the old ceiling in
+        # place: the container would be billed for cpus it cannot use.
+        CONF.set_override('cpu_hard_limit', True, 'docker')
+        call = self._update_cpu(2.0)
+        self.assertEqual(
+            mock.call('abc123', cpu_shares=2048, cpu_quota=200000,
+                      cpu_period=100000), call)
+
+    @mock.patch('zun.network.kuryr_network.KuryrNetwork'
+                '.connect_container_to_network')
+    @mock.patch('zun.network.neutron.NeutronAPI.create_or_update_port')
+    @mock.patch('zun.common.utils.get_security_group_ids')
+    @mock.patch('zun.objects.container.Container.save')
+    def test_create_with_cpu_hard_limit_sends_the_quota(
+            self, mock_save, mock_get_security_group_ids,
+            mock_create_or_update_port, mock_connect):
+        CONF.set_override('cpu_hard_limit', True, 'docker')
+        self.mock_docker.create_host_config = mock.Mock(return_value={})
+        self.mock_docker.create_container = mock.Mock(
+            return_value={'Id': 'val1'})
+        self.mock_docker.create_networking_config = mock.Mock(
+            return_value={})
+        self.mock_docker.inspect_container = mock.Mock(
+            return_value={'State': 'created',
+                          'Config': {'Cmd': ['fake_command']}})
+        mock_create_or_update_port.return_value = ([], {'mac_address': 'm'})
+        container = self.mock_default_container
+        container.status = 'Creating'
+        container.healthcheck = {}
+        self.driver._host.sp_disk_quota = True
+        self.driver._host.storage_driver = 'overlay2'
+        self.driver.create(self.context, container,
+                           {'path': '', 'image': '', 'repo': 'test',
+                            'tag': 'test'},
+                           [{'network': 'fake-network'}], {})
+        kwargs = self.mock_docker.create_host_config.call_args.kwargs
+        self.assertEqual(1024, kwargs['cpu_shares'])
+        self.assertEqual(100000, kwargs['cpu_quota'])
+        self.assertEqual(100000, kwargs['cpu_period'])
 
 
 class TestResolvConfForAVmRuntime(base.DriverTestCase):

@@ -104,6 +104,17 @@ docker_opts = [
                     'container exhausts the host PID table and scheduler '
                     'with it, so a node serving untrusted tenants should '
                     'set this. -1 leaves the runtime default (unlimited).'),
+    cfg.BoolOpt('cpu_hard_limit',
+                default=False,
+                help='Hold a container to the CPUs it asked for. By default '
+                     'the cpu of a container is sent as CPU shares alone, a '
+                     'weight that only bites when the host is contended: on '
+                     'an idle host a container runs on every core whatever '
+                     'it asked for. When set, it is also sent as a CFS quota '
+                     'over a 100ms period, so a container never uses more '
+                     'than it asked for, and a VM-based runtime such as Kata '
+                     'sizes the guest from it. Leave it unset to let '
+                     'containers use spare CPU beyond their share.'),
     cfg.StrOpt('default_registry',
                help='The default registry from which docker images are '
                     'pulled. Its value can be the registry domain name '

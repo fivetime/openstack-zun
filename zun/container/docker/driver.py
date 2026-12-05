@@ -57,6 +57,30 @@ ATTACH_FLAG = "/attach/ws?logs=0&stream=1&stdin=1&stdout=1&stderr=1"
 LOGS_FLAG = "/attach/ws?logs=0&stream=1&stdin=0&stdout=%d&stderr=%d"
 
 
+#: The CFS period a quota is counted over: the kernel's default, and the
+#: one the kubelet and the CRI driver use, so one cpu reads the same on
+#: every path.
+_CPU_PERIOD_US = 100000
+#: The smallest quota docker accepts (1ms); below it the create fails.
+_CPU_QUOTA_MIN_US = 1000
+
+
+def _cpu_limits(cpu):
+    """What docker is told for a container's cpu.
+
+    Shares are always sent: they are what the host divides contended CPU
+    by. A quota is added only where the operator asked for a hard limit
+    ([docker] cpu_hard_limit). Create and update both go through here, so
+    a resize cannot quietly drop the ceiling a create set.
+    """
+    limits = {'cpu_shares': int(1024 * cpu)}
+    if CONF.docker.cpu_hard_limit:
+        limits['cpu_period'] = _CPU_PERIOD_US
+        limits['cpu_quota'] = max(_CPU_QUOTA_MIN_US,
+                                  int(round(cpu * _CPU_PERIOD_US)))
+    return limits
+
+
 def _has_readings(res):
     """Whether docker's stats answer carries the counters of a live container.
 
@@ -505,7 +529,7 @@ class DockerDriver(driver.BaseDriver, driver.ContainerDriver,
             if self._should_limit_memory(container):
                 host_config['mem_limit'] = str(container.memory) + 'M'
             if self._should_limit_cpu(container):
-                host_config['cpu_shares'] = int(1024 * container.cpu)
+                host_config.update(_cpu_limits(container.cpu))
             if isinstance(container, objects.Capsule):
                 host_config['ipc_mode'] = 'shareable'
             if container.restart_policy:
@@ -2010,7 +2034,7 @@ class DockerDriver(driver.BaseDriver, driver.ContainerDriver,
                                                         memory=memory)
         cpu = patch.get('cpu')
         if cpu is not None:
-            args['cpu_shares'] = int(1024 * cpu)
+            args.update(_cpu_limits(cpu))
 
         with docker_utils.docker_client() as docker:
             return docker.update_container(container.container_id, **args)
@@ -2489,7 +2513,7 @@ class DockerDriver(driver.BaseDriver, driver.ContainerDriver,
             if container.memory is not None:
                 host_config['mem_limit'] = str(container.memory) + 'M'
             if container.cpu is not None:
-                host_config['cpu_shares'] = int(1024 * container.cpu)
+                host_config.update(_cpu_limits(container.cpu))
             if container.restart_policy:
                 count = int(container.restart_policy['MaximumRetryCount'])
                 name = container.restart_policy['Name']
