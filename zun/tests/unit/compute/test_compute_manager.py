@@ -556,7 +556,8 @@ class TestManager(base.TestCase):
             requested_volumes={container.uuid: [own, made]},
             container=container,
             limits=None, run=True)
-        mock_attach_volume.assert_called_once_with(mock.ANY, own)
+        mock_attach_volume.assert_called_once_with(mock.ANY, own,
+                                                   container=mock.ANY)
         mock_delete_volume.assert_called_once_with(mock.ANY, made)
         self.assertEqual(0, len(FakeVolumeMapping.volumes))
 
@@ -613,7 +614,8 @@ class TestManager(base.TestCase):
         mock_create.assert_not_called()
         mock_start.assert_not_called()
         mock_attach_volume.assert_has_calls([
-            mock.call(mock.ANY, vol), mock.call(mock.ANY, vol2)])
+            mock.call(mock.ANY, vol, container=mock.ANY),
+            mock.call(mock.ANY, vol2, container=mock.ANY)])
         mock_detach_volume.assert_has_calls([
             mock.call(mock.ANY, vol)])
         self.assertEqual(0, len(FakeVolumeMapping.volumes))
@@ -873,7 +875,7 @@ class TestManager(base.TestCase):
         volumes = {container.uuid: [volmap1],
                    init_container.uuid: [volmap2]}
 
-        def attach_volume(context, volmap):
+        def attach_volume(context, volmap, container=None):
             volmap.connection_info = 'fake-info'
 
         mock_attach_volume.side_effect = attach_volume

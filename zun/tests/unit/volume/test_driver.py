@@ -158,12 +158,15 @@ class CinderVolumeDriverTestCase(base.TestCase):
         mock_cinder_workflow.detach_volume.assert_called_once_with(
             self.context, self.volmap)
 
+    @mock.patch('zun.volume.passthrough.wait_released')
+    @mock.patch('os.path.exists', return_value=True)
     @mock.patch('shutil.rmtree')
     @mock.patch('zun.common.mount.do_unmount')
     @mock.patch('zun.common.mount.get_mountpoint')
     @mock.patch('zun.volume.cinder_workflow.CinderWorkflow')
     def test_detach(self, mock_cinder_workflow_cls, mock_get_mountpoint,
-                    mock_do_unmount, mock_rmtree):
+                    mock_do_unmount, mock_rmtree, mock_exists,
+                    mock_wait_released):
         mock_cinder_workflow = mock.MagicMock()
         mock_cinder_workflow_cls.return_value = mock_cinder_workflow
         mock_get_mountpoint.return_value = self.fake_mountpoint
@@ -174,7 +177,9 @@ class CinderVolumeDriverTestCase(base.TestCase):
             assert_called_once_with(self.context, self.volmap)
         mock_get_mountpoint.assert_called_once_with(self.fake_uuid)
         mock_do_unmount.assert_called_once_with(self.fake_mountpoint)
-        mock_rmtree.assert_called_once_with(self.fake_mountpoint)
+        mock_rmtree.assert_any_call(self.fake_mountpoint)
+        mock_wait_released.assert_called_once_with(
+            self.fake_devpath, CONF.volume.block_passthrough_release_timeout)
 
     @mock.patch('zun.common.mount.get_mountpoint')
     @mock.patch('zun.volume.cinder_workflow.CinderWorkflow')
@@ -205,6 +210,168 @@ class CinderVolumeDriverTestCase(base.TestCase):
         volume_driver.delete(self.context, self.volmap)
 
         mock_cinder_workflow.delete_volume.assert_called_once_with(self.volmap)
+
+    @mock.patch('zun.volume.passthrough.register')
+    @mock.patch('zun.volume.passthrough.format_if_blank')
+    @mock.patch('zun.volume.passthrough.block_device',
+                return_value='/dev/rbd3')
+    @mock.patch('zun.common.mount.do_mount')
+    @mock.patch('zun.volume.cinder_workflow.CinderWorkflow')
+    def test_passthrough_attach_never_mounts_on_the_node(
+            self, mock_cinder_workflow_cls, mock_do_mount, mock_block_device,
+            mock_format, mock_register):
+        mock_cinder_workflow = mock_cinder_workflow_cls.return_value
+        mock_cinder_workflow.attach_volume.return_value = self.fake_devpath
+        self.volmap.connection_info = None
+        self.volmap.auto_remove = True
+        self.volmap.read_only = False
+
+        driver.Cinder().attach(self.context, self.volmap,
+                               block_passthrough=True)
+
+        mock_do_mount.assert_not_called()
+        mock_format.assert_called_once_with('/dev/rbd3', CONF.volume.fstype)
+        mock_register.assert_called_once_with(
+            self.fake_uuid, self.volmap.cinder_volume_id, self.fake_devpath,
+            False, CONF.volume.fstype)
+        mock_cinder_workflow.detach_volume.assert_not_called()
+
+    @mock.patch('zun.volume.passthrough.register')
+    @mock.patch('zun.volume.passthrough.format_if_blank')
+    @mock.patch('zun.volume.passthrough.block_device',
+                return_value='/dev/rbd3')
+    @mock.patch('zun.volume.cinder_workflow.CinderWorkflow')
+    def test_passthrough_never_formats_a_volume_it_did_not_make(
+            self, mock_cinder_workflow_cls, mock_block_device, mock_format,
+            mock_register):
+        mock_cinder_workflow = mock_cinder_workflow_cls.return_value
+        mock_cinder_workflow.attach_volume.return_value = self.fake_devpath
+        self.volmap.connection_info = None
+        self.volmap.auto_remove = False
+
+        driver.Cinder().attach(self.context, self.volmap,
+                               block_passthrough=True)
+
+        mock_format.assert_not_called()
+        mock_register.assert_called_once()
+
+    @mock.patch('zun.volume.passthrough.register')
+    @mock.patch('zun.volume.passthrough.format_if_blank')
+    @mock.patch('zun.volume.passthrough.block_device',
+                return_value='/dev/rbd3')
+    @mock.patch('zun.volume.cinder_workflow.CinderWorkflow')
+    def test_passthrough_reattach_neither_probes_nor_formats(
+            self, mock_cinder_workflow_cls, mock_block_device, mock_format,
+            mock_register):
+        mock_cinder_workflow = mock_cinder_workflow_cls.return_value
+        mock_cinder_workflow._connect_volume.return_value = {
+            'path': self.fake_devpath}
+        self.volmap.auto_remove = True      # made by Zun, attached before
+
+        driver.Cinder().attach(self.context, self.volmap,
+                               block_passthrough=True)
+
+        mock_cinder_workflow.attach_volume.assert_not_called()
+        mock_format.assert_not_called()
+        mock_register.assert_called_once()
+
+    @mock.patch('zun.volume.passthrough.unregister')
+    @mock.patch('zun.volume.passthrough.register',
+                side_effect=exception.VolumeNotPrepared('no'))
+    @mock.patch('zun.volume.passthrough.block_device',
+                return_value='/dev/rbd3')
+    @mock.patch('zun.volume.cinder_workflow.CinderWorkflow')
+    def test_passthrough_failure_unregisters_and_detaches(
+            self, mock_cinder_workflow_cls, mock_block_device, mock_register,
+            mock_unregister):
+        mock_cinder_workflow = mock_cinder_workflow_cls.return_value
+        mock_cinder_workflow.attach_volume.return_value = self.fake_devpath
+        self.volmap.connection_info = None
+        self.volmap.auto_remove = False
+
+        self.assertRaises(exception.VolumeNotPrepared,
+                          driver.Cinder().attach, self.context, self.volmap,
+                          block_passthrough=True)
+
+        mock_unregister.assert_called_once_with(self.fake_uuid)
+        mock_cinder_workflow.detach_volume.assert_called_once_with(
+            self.context, self.volmap)
+
+    @mock.patch('zun.volume.passthrough.register', return_value='/src')
+    @mock.patch('zun.volume.cinder_workflow.CinderWorkflow')
+    def test_prepare_passthrough_connects_and_registers_again(
+            self, mock_cinder_workflow_cls, mock_register):
+        mock_cinder_workflow = mock_cinder_workflow_cls.return_value
+        mock_cinder_workflow._connect_volume.return_value = {
+            'path': '/dev/rbd/pool/volume-x'}
+        self.volmap.read_only = True
+
+        self.assertEqual('/src', driver.Cinder().prepare_passthrough(
+            self.context, self.volmap))
+
+        mock_register.assert_called_once_with(
+            self.fake_uuid, self.volmap.cinder_volume_id,
+            '/dev/rbd/pool/volume-x', True, CONF.volume.fstype)
+        mock_cinder_workflow.detach_volume.assert_not_called()
+
+    @mock.patch('zun.common.mount.get_mountpoint')
+    def test_a_volume_with_a_mount_point_was_mounted_on_the_node(
+            self, mock_get_mountpoint):
+        mock_get_mountpoint.return_value = self.fake_mountpoint
+        with mock.patch('os.path.isdir', return_value=True):
+            self.assertTrue(driver.Cinder().is_node_mounted(
+                self.context, self.volmap))
+        with mock.patch('os.path.isdir', return_value=False):
+            self.assertFalse(driver.Cinder().is_node_mounted(
+                self.context, self.volmap))
+        mock_get_mountpoint.assert_called_with(self.fake_uuid)
+
+    def test_prepare_passthrough_of_a_volume_never_connected_fails(self):
+        self.volmap.connection_info = None
+        self.assertRaises(exception.VolumeNotPrepared,
+                          driver.Cinder().prepare_passthrough,
+                          self.context, self.volmap)
+
+    @mock.patch('zun.volume.passthrough.unregister')
+    @mock.patch('zun.volume.passthrough.wait_released',
+                side_effect=exception.ZunException('still open'))
+    @mock.patch('os.path.exists', return_value=True)
+    @mock.patch('zun.common.mount.do_unmount')
+    @mock.patch('zun.volume.cinder_workflow.CinderWorkflow')
+    def test_a_device_still_open_is_not_disconnected(
+            self, mock_cinder_workflow_cls, mock_do_unmount, mock_exists,
+            mock_wait_released, mock_unregister):
+        mock_cinder_workflow = mock_cinder_workflow_cls.return_value
+        with mock.patch('shutil.rmtree'):
+            self.assertRaises(exception.ZunException,
+                              driver.Cinder().detach, self.context,
+                              self.volmap)
+
+        mock_unregister.assert_not_called()
+        mock_cinder_workflow.detach_volume.assert_not_called()
+
+    @mock.patch('zun.volume.passthrough.unregister')
+    @mock.patch('zun.volume.passthrough.wait_released')
+    @mock.patch('zun.common.mount.do_unmount')
+    @mock.patch('zun.volume.cinder_workflow.CinderWorkflow')
+    def test_detach_of_a_passed_through_volume(
+            self, mock_cinder_workflow_cls, mock_do_unmount,
+            mock_wait_released, mock_unregister):
+        mock_cinder_workflow = mock_cinder_workflow_cls.return_value
+        order = mock.Mock()
+        order.attach_mock(mock_wait_released, 'wait_released')
+        order.attach_mock(mock_unregister, 'unregister')
+        order.attach_mock(mock_cinder_workflow.detach_volume, 'detach')
+        real = {self.fake_devpath: True}
+        with mock.patch('os.path.exists',
+                        side_effect=lambda p: real.get(p, False)), \
+                mock.patch('shutil.rmtree') as mock_rmtree:
+            driver.Cinder().detach(self.context, self.volmap)
+
+        # No mount point was ever made for it, so none is removed.
+        mock_rmtree.assert_not_called()
+        self.assertEqual(['wait_released', 'unregister', 'detach'],
+                         [c[0] for c in order.mock_calls])
 
 
 class LocalVolumeDriverTestCase(base.TestCase):

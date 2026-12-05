@@ -47,6 +47,48 @@ Interdependencies to other options:
     cfg.StrOpt('fstype',
                default='ext4',
                help='Default filesystem type for volume.'),
+    cfg.ListOpt('block_passthrough_runtimes',
+                default=[],
+                help="""
+Runtimes whose containers are given their Cinder volumes as block devices.
+
+A container under one of these runtimes never sees its Cinder volume
+mounted on the node. The node connects the volume and leaves it a raw
+device; the VM the runtime starts for the container plugs it in and its own
+kernel mounts the filesystem. So the node's kernel never reads a filesystem
+a tenant could have written, and the IO does not pass through a shared
+filesystem on its way.
+
+Only a Kata Containers runtime can do this (its direct volumes, which the
+runtime finds under ``kata_direct_volumes_dir``). A runtime not listed here
+keeps the node mount and bind mount. Empty, the default, keeps every
+runtime on the node mount.
+"""),
+    cfg.StrOpt('kata_direct_volumes_dir',
+               default='/run/kata-containers/shared/direct-volumes',
+               help='Where the Kata runtime looks up a direct volume by its '
+                    'mount source. Must be the path the runtime uses on the '
+                    'node.'),
+    cfg.StrOpt('block_passthrough_source_dir',
+               default='/run/zun/block-volumes',
+               help="""
+Where the mount sources of passed-through volumes are made.
+
+A source here is an empty directory the container runtime never shares: it
+only names the volume to the Kata runtime. It must be on a filesystem the
+node empties when it boots (tmpfs, as /run is), and dockerd must see it at
+the same path. After a reboot the source is gone until Zun connects the
+volume again, and dockerd refuses a container whose bind source is missing
+-- rather than starting it with an empty shared directory where the volume
+should be.
+"""),
+    cfg.IntOpt('block_passthrough_release_timeout',
+               default=30,
+               min=0,
+               help='Seconds to wait, after a container is gone, for its VM '
+                    'to close a passed-through volume before the node '
+                    'disconnects it. A volume still open after that is left '
+                    'connected and the detach fails.'),
     cfg.BoolOpt('use_multipath',
                 default=False,
                 help="""

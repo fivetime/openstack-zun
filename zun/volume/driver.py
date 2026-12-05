@@ -31,6 +31,7 @@ from zun.volume import manila
 import zun.conf
 from zun.volume import cinder_api
 from zun.volume import cinder_workflow
+from zun.volume import passthrough
 
 LOG = logging.getLogger(__name__)
 
@@ -535,8 +536,32 @@ class Cinder(VolumeDriver):
     ]
 
     @validate_volume_provider(supported_providers)
-    def attach(self, context, volmap):
+    def attach(self, context, volmap, block_passthrough=False):
+        """Connect the volume, and mount it here or hand it on as a device.
+
+        block_passthrough: the container is a Kata VM that takes the volume
+        as a block device (see zun.volume.passthrough); the node connects it
+        and never mounts it.
+        """
         cinder = cinder_workflow.CinderWorkflow(context)
+        first_attach = not volmap.connection_info
+        devpath = self._connect(context, volmap, cinder)
+
+        try:
+            if block_passthrough:
+                self._pass_through(volmap, devpath, first_attach)
+            else:
+                self._mount_device(volmap, devpath)
+        except Exception:
+            with excutils.save_and_reraise_exception():
+                LOG.exception("Failed to prepare the volume device")
+                passthrough.unregister(volmap.volume.uuid)
+                try:
+                    cinder.detach_volume(context, volmap)
+                except Exception:
+                    LOG.exception("Failed to detach volume")
+
+    def _connect(self, context, volmap, cinder):
         if volmap.connection_info:
             # this is a re-attach of the volume
             connection_info = jsonutils.loads(volmap.connection_info)
@@ -547,20 +572,60 @@ class Cinder(VolumeDriver):
             except TypeError:
                 pass
             volmap.save(context)
-            devpath = connection_info['data']['device_path']
-        else:
-            # this is the first time to attach the volume
-            devpath = cinder.attach_volume(volmap)
+            return connection_info['data']['device_path']
+        # this is the first time to attach the volume
+        return cinder.attach_volume(volmap)
 
-        try:
-            self._mount_device(volmap, devpath)
-        except Exception:
-            with excutils.save_and_reraise_exception():
-                LOG.exception("Failed to mount device")
-                try:
-                    cinder.detach_volume(context, volmap)
-                except Exception:
-                    LOG.exception("Failed to detach volume")
+    def _pass_through(self, volmap, devpath, first_attach):
+        device = passthrough.block_device(devpath)
+        # ⚠️ Only a volume Zun made for this mount, only on its first
+        # attach, and only while nothing is on it. A volume the tenant
+        # brought may hold anything, and a filesystem the VM cannot mount
+        # fails the start -- the safe way round, unlike the node mount's
+        # mkfs-when-mount-fails. Probing is skipped on a re-attach too: by
+        # then the device holds what the workload wrote, and the node has
+        # no business reading it.
+        if volmap.auto_remove and first_attach:
+            passthrough.format_if_blank(device, CONF.volume.fstype)
+        passthrough.register(volmap.volume.uuid, volmap.cinder_volume_id,
+                             devpath, bool(volmap.read_only),
+                             CONF.volume.fstype)
+
+    @validate_volume_provider(supported_providers)
+    def prepare_passthrough(self, context, volmap):
+        """Register an attached volume again, just before its VM starts.
+
+        A reboot empties /run, and with it the registration and the bind
+        source; a reconnect may give the volume another device node. The
+        connection is made again (os-brick leaves a mapping that is already
+        there alone) and the registration rewritten from it. Nothing is
+        formatted or detached here: a failure fails the start.
+        """
+        if not volmap.connection_info:
+            raise exception.VolumeNotPrepared(_(
+                'volume %s has no connection on this node') %
+                volmap.volume.uuid)
+        cinder = cinder_workflow.CinderWorkflow(context)
+        devpath = self._connect(context, volmap, cinder)
+        return passthrough.register(
+            volmap.volume.uuid, volmap.cinder_volume_id, devpath,
+            bool(volmap.read_only), CONF.volume.fstype)
+
+    @validate_volume_provider(supported_providers)
+    def is_node_mounted(self, context, volmap):
+        """Whether this volume was attached by mounting it on the node.
+
+        ⚠️ A volume attached that way before passthrough was turned on stays
+        that way. Its mount point is on the node's disk and outlives a
+        reboot; a passed-through volume never has one. Switching it over on
+        a re-attach would plug into a VM a filesystem the node still has
+        mounted, and the two kernels would corrupt it between them.
+        """
+        return os.path.isdir(mount.get_mountpoint(volmap.volume.uuid))
+
+    @validate_volume_provider(supported_providers)
+    def passthrough_source(self, context, volmap):
+        return passthrough.source_path(volmap.volume.uuid)
 
     def extend(self, context, volmap, requested_gib):
         """Grow the filesystem after Cinder has grown the device.
@@ -630,9 +695,32 @@ class Cinder(VolumeDriver):
 
     @validate_volume_provider(supported_providers)
     def detach(self, context, volmap):
+        """Unmount or unregister, wait for the device to close, disconnect.
+
+        Decided by what is on the node, not by configuration that may have
+        changed since the attach: a mounted volume is unmounted, a
+        registered one unregistered. ⚠️ Only after no process has the device
+        open is it disconnected -- for a passed-through volume that is the
+        VMM, which may outlive the container it ran by a moment.
+        """
         self._unmount_device(volmap)
+        device = self._connected_device(volmap)
+        if device:
+            passthrough.wait_released(
+                device, CONF.volume.block_passthrough_release_timeout)
+        passthrough.unregister(volmap.volume.uuid)
         cinder = cinder_workflow.CinderWorkflow(context)
         cinder.detach_volume(context, volmap)
+
+    @staticmethod
+    def _connected_device(volmap):
+        if not volmap.connection_info:
+            return None
+        devpath = jsonutils.loads(volmap.connection_info).get(
+            'data', {}).get('device_path')
+        if not devpath or not os.path.exists(devpath):
+            return None
+        return os.path.realpath(devpath)
 
     @validate_volume_provider(supported_providers)
     def delete(self, context, volmap):
@@ -643,7 +731,9 @@ class Cinder(VolumeDriver):
         if hasattr(volmap, 'connection_info'):
             mountpoint = mount.get_mountpoint(volmap.volume.uuid)
             mount.do_unmount(mountpoint)
-            shutil.rmtree(mountpoint)
+            # A passed-through volume never had a mount point here.
+            if os.path.exists(mountpoint):
+                shutil.rmtree(mountpoint)
 
     @validate_volume_provider(supported_providers)
     def bind_mount(self, context, volmap):

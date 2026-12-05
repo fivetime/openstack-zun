@@ -1,0 +1,233 @@
+# Licensed under the Apache License, Version 2.0 (the "License"); you may
+# not use this file except in compliance with the License. You may obtain
+# a copy of the License at
+#
+#      http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS, WITHOUT
+# WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the
+# License for the specific language governing permissions and limitations
+# under the License.
+
+"""Cinder volumes handed to a Kata VM as block devices.
+
+The node connects the volume and never mounts it. A Kata runtime looks every
+bind mount's source up under its direct-volumes directory; finding a
+registration there, it plugs the device the registration names into the VM,
+and the agent in the VM mounts it. The node's kernel never parses the
+filesystem on the volume -- which the tenant controls, and could have
+written from anywhere -- and the IO skips the shared filesystem a bind mount
+would have gone through.
+
+⚠️ Everything here fails closed. A registration the runtime does not find
+is not an error to it: it shares the bind source into the VM instead, an
+empty directory where the volume should be, and the workload writes to the
+node. So the bind source is made where a reboot removes it (dockerd refuses
+a container whose source is missing), a registration is written again before
+every start, and a device that is not the volume's is refused rather than
+registered.
+"""
+
+import base64
+import json
+import os
+import shutil
+import stat
+import time
+
+from oslo_log import log as logging
+
+from zun.common import exception
+from zun.common.i18n import _
+from zun.common import utils
+import zun.conf
+
+LOG = logging.getLogger(__name__)
+CONF = zun.conf.CONF
+
+MOUNT_INFO = 'mountInfo.json'
+# runtime-rs takes only this type for a block device (rawblock_volume.rs);
+# anything else is refused there, which at least fails closed.
+VOLUME_TYPE = 'directvol'
+
+
+def source_path(volume_uuid):
+    """The bind source that names this volume to the Kata runtime."""
+    return os.path.join(CONF.volume.block_passthrough_source_dir, volume_uuid)
+
+
+def registration_dir(source):
+    # The runtime joins the URL-safe base64 of the source, padding kept, to
+    # its root (kata-types mount.rs join_path).
+    encoded = base64.urlsafe_b64encode(source.encode()).decode()
+    return os.path.join(CONF.volume.kata_direct_volumes_dir, encoded)
+
+
+def _mount_info_path(volume_uuid):
+    return os.path.join(registration_dir(source_path(volume_uuid)),
+                        MOUNT_INFO)
+
+
+def read_registration(volume_uuid):
+    """The registration for this volume, or None if there is none."""
+    try:
+        with open(_mount_info_path(volume_uuid)) as f:
+            return json.load(f)
+    except FileNotFoundError:
+        return None
+
+
+def is_registered(volume_uuid):
+    return os.path.isdir(registration_dir(source_path(volume_uuid)))
+
+
+def block_device(devpath):
+    """The device node a connection path resolves to, checked to be one.
+
+    os-brick hands back a link named for the volume (/dev/rbd/<pool>/<image>
+    for krbd). The link is the volume's identity; the node it points at is
+    renumbered whenever the volume is connected again, so it is resolved on
+    every registration and never remembered.
+    """
+    real = os.path.realpath(devpath)
+    try:
+        mode = os.stat(real).st_mode
+    except OSError as e:
+        raise exception.VolumeNotPrepared(_(
+            'device %(dev)s of the volume is not there: %(e)s') %
+            {'dev': devpath, 'e': e})
+    if not stat.S_ISBLK(mode):
+        raise exception.VolumeNotPrepared(_(
+            '%s is not a block device') % devpath)
+    return real
+
+
+def has_signature(device):
+    """Whether anything at all is written on the device.
+
+    Two probes, either is enough to refuse: blkid's low-level probe knows
+    filesystems, RAID members, LUKS, and partition tables; wipefs lists every
+    signature it would erase. blkid exits 2 when it finds nothing.
+    """
+    out, _err = utils.execute('blkid', '-p', device, run_as_root=True,
+                              check_exit_code=[0, 2])
+    if out.strip():
+        return True
+    out, _err = utils.execute('wipefs', '--no-act', device,
+                              run_as_root=True)
+    return bool(out.strip())
+
+
+def format_if_blank(device, fstype):
+    """Make a filesystem on a device that has nothing on it.
+
+    Only ever for a volume Zun made, empty, for this mount. The node writes
+    the filesystem and does not mount it, so nothing the tenant wrote is
+    parsed here. A device with any signature is left alone: a create retried
+    after a crash finds the filesystem it made the first time, or what the
+    workload has written since, and must not erase it.
+    """
+    if has_signature(device):
+        return False
+    LOG.info('Making a %(fs)s filesystem on blank volume device %(dev)s',
+             {'fs': fstype, 'dev': device})
+    utils.execute('mkfs', '-t', fstype, '-F', device, run_as_root=True)
+    return True
+
+
+def _device_number(device):
+    rdev = os.stat(device).st_rdev
+    return '%d:%d' % (os.major(rdev), os.minor(rdev))
+
+
+def _write_atomically(path, payload):
+    tmp = path + '.tmp'
+    with open(tmp, 'w') as f:
+        f.write(payload)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
+
+
+def register(volume_uuid, cinder_volume_id, devpath, read_only, fstype):
+    """Tell the Kata runtime that this volume's bind source is a device.
+
+    Written again on every start, never trusted from before: the device node
+    may be a different one since the volume was last connected.
+    """
+    device = block_device(devpath)
+    source = source_path(volume_uuid)
+    directory = registration_dir(source)
+    os.makedirs(source, mode=0o700, exist_ok=True)
+    os.makedirs(directory, mode=0o700, exist_ok=True)
+    info = {
+        'volume-type': VOLUME_TYPE,
+        'device': device,
+        'fstype': fstype,
+        'options': ['ro' if read_only else 'rw'],
+        'metadata': {
+            'zun.volume_uuid': volume_uuid,
+            'zun.cinder_volume_id': cinder_volume_id or '',
+            'zun.device_link': devpath,
+            'zun.device_number': _device_number(device),
+        },
+    }
+    _write_atomically(os.path.join(directory, MOUNT_INFO),
+                      json.dumps(info, sort_keys=True))
+    LOG.info('Volume %(vol)s goes to its VM as %(dev)s (%(link)s)',
+             {'vol': volume_uuid, 'dev': device, 'link': devpath})
+    return source
+
+
+def unregister(volume_uuid):
+    source = source_path(volume_uuid)
+    shutil.rmtree(registration_dir(source), ignore_errors=True)
+    try:
+        os.rmdir(source)
+    except FileNotFoundError:
+        pass
+
+
+def _holders(device):
+    """Processes on the node with the device open.
+
+    ⚠️ Needs the host's PID namespace: in a namespace of its own this sees
+    no VMM, and every device looks released.
+    """
+    pids = []
+    for pid in os.listdir('/proc'):
+        if not pid.isdigit():
+            continue
+        fd_dir = os.path.join('/proc', pid, 'fd')
+        try:
+            fds = os.listdir(fd_dir)
+        except OSError:
+            continue
+        for fd in fds:
+            try:
+                if os.readlink(os.path.join(fd_dir, fd)) == device:
+                    pids.append(int(pid))
+                    break
+            except OSError:
+                continue
+    return pids
+
+
+def wait_released(device, timeout):
+    """Wait for the VM to close the device; fail if it does not.
+
+    A disconnect under an open device leaves the VMM with a device that
+    errors every IO and a reference the kernel cannot drop. A timeout is not
+    a release, so it is reported, not assumed.
+    """
+    deadline = time.monotonic() + timeout
+    while True:
+        holders = _holders(device)
+        if not holders:
+            return
+        if time.monotonic() >= deadline:
+            raise exception.ZunException(_(
+                'volume device %(dev)s is still open by %(pids)s; left '
+                'connected') % {'dev': device, 'pids': holders})
+        time.sleep(1)

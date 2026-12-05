@@ -416,7 +416,7 @@ class Manager(periodic_task.PeriodicTasks):
                      {'volume_id': volmap.cinder_volume_id,
                       'host': CONF.host})
             try:
-                driver.attach_volume(context, volmap)
+                driver.attach_volume(context, volmap, container=container)
             except Exception as e:
                 LOG.exception("Failed to re-attach volume %(volume_id)s to "
                               "container %(container_id)s: %(error)s",
@@ -901,7 +901,7 @@ class Manager(periodic_task.PeriodicTasks):
                  {'volume_id': volmap.cinder_volume_id,
                   'host': CONF.host})
         try:
-            driver.attach_volume(context, volmap)
+            driver.attach_volume(context, volmap, container=container)
         except Exception:
             with excutils.save_and_reraise_exception():
                 LOG.error("Failed to attach volume %(volume_id)s to "

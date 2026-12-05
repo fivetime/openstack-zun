@@ -219,9 +219,21 @@ class BaseDriver(object):
 
         return driver
 
-    def attach_volume(self, context, volume_mapping):
+    def attach_volume(self, context, volume_mapping, container=None):
         volume_driver = self._get_volume_driver(volume_mapping)
-        volume_driver.attach(context, volume_mapping)
+        if container is not None and self.uses_block_passthrough(
+                container, volume_mapping):
+            volume_driver.attach(context, volume_mapping,
+                                 block_passthrough=True)
+        else:
+            volume_driver.attach(context, volume_mapping)
+
+    def uses_block_passthrough(self, container, volume_mapping):
+        """Whether this volume goes to this container as a block device.
+
+        Only a driver that can hand a device to a VM says yes.
+        """
+        return False
 
     def detach_volume(self, context, volume_mapping):
         volume_driver = self._get_volume_driver(volume_mapping)

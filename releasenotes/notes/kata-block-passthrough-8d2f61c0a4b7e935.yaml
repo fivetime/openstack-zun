@@ -1,0 +1,21 @@
+---
+features:
+  - |
+    A Cinder volume of a container under a runtime listed in the new
+    ``[volume] block_passthrough_runtimes`` is handed to the container's VM
+    as a block device, through the Kata Containers direct volume
+    interface, instead of being mounted on the compute node and shared in.
+    The node's kernel no longer reads the filesystem on the volume, and IO
+    no longer goes through the shared filesystem. Only Kata runtimes can do
+    this; capsule members and volumes already mounted on the node keep the
+    node mount.
+upgrade:
+  - |
+    ``[volume] block_passthrough_runtimes`` is empty by default, which keeps
+    every runtime on the node mount. When it is set,
+    ``[volume] block_passthrough_source_dir`` must be on a filesystem the
+    node empties at boot and visible to dockerd at the same path, and
+    zun-compute must run in the host's PID namespace so that it can tell
+    when a VM has closed a volume. Only a volume Zun created for a mount is
+    formatted, on its first attach and only if nothing is written on it; a
+    volume given by ID must already hold a filesystem the VM can mount.

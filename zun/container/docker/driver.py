@@ -476,7 +476,12 @@ class DockerDriver(driver.BaseDriver, driver.ContainerDriver,
             self._provision_network(context, network_driver,
                                     requested_networks)
             volmaps = requested_volumes.get(container.uuid, [])
-            binds = self._get_binds(context, volmaps)
+            passed = [v for v in volmaps
+                      if self.uses_block_passthrough(container, v)]
+            binds = self._get_binds(
+                context, [v for v in volmaps
+                          if not any(v is p for p in passed)])
+            block_mounts = self._passthrough_mounts(context, passed)
 
             _merge_image_command(docker, image_repo, container)
             kwargs = {
@@ -514,6 +519,8 @@ class DockerDriver(driver.BaseDriver, driver.ContainerDriver,
             host_config['runtime'] = runtime
             host_config['binds'] = binds
             kwargs['volumes'] = [b['bind'] for b in binds.values()]
+            if block_mounts:
+                host_config['mounts'] = block_mounts
             self._declare_exposed_ports(container, kwargs)
             # Process the first requested network at create time. The rest
             # will be processed after create.
@@ -1102,6 +1109,53 @@ class DockerDriver(driver.BaseDriver, driver.ContainerDriver,
             shutil.rmtree(directory, ignore_errors=True)
         except Exception as exc:                            # noqa: BLE001
             LOG.warning('could not remove %s: %s', directory, exc)
+
+    def uses_block_passthrough(self, container, volume_mapping):
+        """A Cinder volume of a plain container under a listed runtime.
+
+        Capsule members are left on the node mount: their volumes are shared
+        between the members, which a device plugged into one VM cannot be.
+        So is a volume already mounted on the node (see the volume driver's
+        is_node_mounted): the attach decided, and only a new attach changes
+        it.
+        """
+        return (volume_mapping.volume_provider == 'cinder' and
+                isinstance(container, objects.Container) and
+                self._runtime_of(container) in
+                CONF.volume.block_passthrough_runtimes and
+                not self._get_volume_driver(volume_mapping).is_node_mounted(
+                    None, volume_mapping))
+
+    def _passthrough_mounts(self, context, volmaps):
+        """Bind mounts the Kata runtime turns into the volumes' devices.
+
+        ⚠️ Mounts, not binds. dockerd makes a missing bind source as an
+        empty directory; a missing mount source it refuses, at create and
+        at every start. The source is on tmpfs, so after a reboot a
+        container whose volume has not been connected again does not start
+        -- instead of starting with the empty directory shared in, the
+        workload writing to the node.
+        """
+        mounts = []
+        for volmap in volmaps:
+            volume_driver = self._get_volume_driver(volmap)
+            source = volume_driver.passthrough_source(context, volmap)
+            mounts.append(docker_types.Mount(
+                target=volmap.container_path, source=source, type='bind',
+                read_only=_read_only(volmap)))
+        return mounts
+
+    def _prepare_passthrough_volumes(self, context, container):
+        """Register the passed-through volumes again before the VM starts."""
+        if (self._runtime_of(container) not in
+                CONF.volume.block_passthrough_runtimes):
+            return
+        volmaps = objects.VolumeMapping.list_by_container(context,
+                                                          container.uuid)
+        for volmap in volmaps:
+            if self.uses_block_passthrough(container, volmap):
+                self._get_volume_driver(volmap).prepare_passthrough(
+                    context.elevated(), volmap)
 
     def _get_binds(self, context, requested_volumes):
         binds = {}
@@ -1751,6 +1805,7 @@ class DockerDriver(driver.BaseDriver, driver.ContainerDriver,
     @check_container_id
     @wrap_docker_error
     def reboot(self, context, container, timeout):
+        self._prepare_passthrough_volumes(context, container)
         with docker_utils.docker_client() as docker:
             if timeout:
                 docker.restart(container.container_id,
@@ -1793,6 +1848,7 @@ class DockerDriver(driver.BaseDriver, driver.ContainerDriver,
     @check_container_id
     @wrap_docker_error
     def start(self, context, container):
+        self._prepare_passthrough_volumes(context, container)
         with docker_utils.docker_client() as docker:
             docker.start(container.container_id)
             container.status = consts.RUNNING
