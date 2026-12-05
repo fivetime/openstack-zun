@@ -6,4 +6,10 @@ features:
     a weight that only bites when the host is contended; with the option
     set it is also sent as a CFS quota over a 100ms period, on create and
     on update, and a VM-based runtime such as Kata sizes the guest from
-    it. The default is unchanged: shares alone.
+    it.
+upgrade:
+  - |
+    ``[docker] cpu_hard_limit`` is on by default: a docker container can no
+    longer use more CPU than it asked for. Containers created before the
+    upgrade keep running without a quota until they are resized or
+    recreated. Set the option to false to keep sending shares alone.

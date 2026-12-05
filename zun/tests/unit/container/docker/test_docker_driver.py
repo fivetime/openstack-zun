@@ -176,6 +176,8 @@ class TestDockerDriver(base.DriverTestCase):
         host_config = {}
         host_config['mem_limit'] = '512M'
         host_config['cpu_shares'] = 1024
+        host_config['cpu_quota'] = 100000
+        host_config['cpu_period'] = 100000
         host_config['restart_policy'] = {'Name': 'no', 'MaximumRetryCount': 0}
         host_config['runtime'] = 'runc'
         host_config['binds'] = {}
@@ -291,6 +293,8 @@ class TestDockerDriver(base.DriverTestCase):
         host_config = {}
         host_config['mem_limit'] = '512M'
         host_config['cpu_shares'] = 1024
+        host_config['cpu_quota'] = 100000
+        host_config['cpu_period'] = 100000
         host_config['restart_policy'] = {'Name': 'no', 'MaximumRetryCount': 0}
         host_config['runtime'] = 'runc'
         host_config['binds'] = {}
@@ -361,6 +365,8 @@ class TestDockerDriver(base.DriverTestCase):
         host_config = {}
         host_config['mem_limit'] = '512M'
         host_config['cpu_shares'] = 1024
+        host_config['cpu_quota'] = 100000
+        host_config['cpu_period'] = 100000
         host_config['restart_policy'] = {'Name': 'no', 'MaximumRetryCount': 0}
         host_config['runtime'] = None
         host_config['binds'] = {}
@@ -1057,11 +1063,11 @@ class TestDockerDriver(base.DriverTestCase):
         self.assertEqual(80, data['disk_total'])
         self.assertEqual(['runc'], data['runtimes'])
 
-    def test_cpu_is_shares_alone_by_default(self):
+    def test_cpu_is_shares_alone_without_hard_limit(self):
+        CONF.set_override('cpu_hard_limit', False, 'docker')
         self.assertEqual({'cpu_shares': 512}, docker_driver._cpu_limits(0.5))
 
     def test_cpu_hard_limit_adds_a_quota_over_the_cfs_period(self):
-        CONF.set_override('cpu_hard_limit', True, 'docker')
         self.assertEqual(
             {'cpu_shares': 512, 'cpu_quota': 50000, 'cpu_period': 100000},
             docker_driver._cpu_limits(0.5))
@@ -1071,7 +1077,6 @@ class TestDockerDriver(base.DriverTestCase):
 
     def test_cpu_hard_limit_quota_is_never_below_what_docker_accepts(self):
         # docker refuses a quota under 1ms; a create with one fails.
-        CONF.set_override('cpu_hard_limit', True, 'docker')
         self.assertEqual(1000, docker_driver._cpu_limits(0.001)['cpu_quota'])
 
     def _update_cpu(self, cpu):
@@ -1083,14 +1088,14 @@ class TestDockerDriver(base.DriverTestCase):
         self.driver.update(self.context, container)
         return self.mock_docker.update_container.call_args
 
-    def test_update_cpu_sends_shares_alone_by_default(self):
+    def test_update_cpu_sends_shares_alone_without_hard_limit(self):
+        CONF.set_override('cpu_hard_limit', False, 'docker')
         call = self._update_cpu(2.0)
         self.assertEqual(mock.call('abc123', cpu_shares=2048), call)
 
     def test_update_cpu_with_hard_limit_moves_the_quota_too(self):
         # A resize that sent shares alone would leave the old ceiling in
         # place: the container would be billed for cpus it cannot use.
-        CONF.set_override('cpu_hard_limit', True, 'docker')
         call = self._update_cpu(2.0)
         self.assertEqual(
             mock.call('abc123', cpu_shares=2048, cpu_quota=200000,
@@ -1104,7 +1109,6 @@ class TestDockerDriver(base.DriverTestCase):
     def test_create_with_cpu_hard_limit_sends_the_quota(
             self, mock_save, mock_get_security_group_ids,
             mock_create_or_update_port, mock_connect):
-        CONF.set_override('cpu_hard_limit', True, 'docker')
         self.mock_docker.create_host_config = mock.Mock(return_value={})
         self.mock_docker.create_container = mock.Mock(
             return_value={'Id': 'val1'})
