@@ -305,3 +305,12 @@ user documentation.
 
   Add 'entrypoint' parameter on POST /v1/containers.
   This field is used to overwrite the default ENTRYPOINT of the image.
+
+1.63
+----
+
+  Add 'labels' parameter on PATCH /v1/containers/{id}. The labels given
+  replace those of the container, whatever its state. They are the labels
+  the API answers, filters and meters by; the copy the container runtime
+  was given when the container was created is not changed. A request with
+  'labels' is refused by an older version.

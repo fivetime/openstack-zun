@@ -1,0 +1,9 @@
+---
+features:
+  - |
+    API 1.63: ``PATCH /v1/containers/{id}`` takes ``labels``, which replace
+    the labels of the container, whatever its state. A service that marked
+    a container with labels of its own can take them off again, so that the
+    container is no longer listed or metered by them. The labels the
+    container runtime was given when the container was created are not
+    changed. A request with ``labels`` is refused by an older version.

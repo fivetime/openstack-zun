@@ -173,6 +173,13 @@ labels = {
     'type': ['object', 'null']
 }
 
+# The labels an update replaces those of a container with. Strings only:
+# what the record keeps them as.
+labels_update = {
+    'type': 'object',
+    'additionalProperties': {'type': 'string'}
+}
+
 annotations = {
     'type': ['object', 'null']
 }

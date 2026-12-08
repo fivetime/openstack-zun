@@ -957,7 +957,14 @@ class ContainersController(base.Controller):
         context = pecan.request.context
         container_deltas = {}
         check_policy_on_container(container.as_dict(), "container:update")
-        utils.validate_container_state(container, 'update')
+        if 'labels' in patch:
+            # Refused, not served ungated: an old client that got its
+            # labels replaced would not have asked for it.
+            api_utils.version_check('labels', '1.63')
+        # Labels are of the record only, and can change whatever the state
+        # of the container; the rest needs one that can be updated.
+        if set(patch) - {'labels'}:
+            utils.validate_container_state(container, 'update')
         if 'memory' in patch:
             container_deltas['memory'] = \
                 int(patch['memory']) - int(container.memory)
@@ -981,6 +988,11 @@ class ContainersController(base.Controller):
             # Check container quotas
             self._check_container_quotas(context, container_deltas,
                                          update_container=True)
+            # The compute service updates what the runtime holds; labels
+            # are not that.
+            if 'labels' in patch:
+                container.labels = patch.pop('labels')
+                container.save(context)
             compute_api = pecan.request.compute_api
             container = compute_api.container_update(context, container, patch)
         return view.format_container(context, pecan.request.host_url,

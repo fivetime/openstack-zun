@@ -114,7 +114,8 @@ _container_update_properties = {
     'memory': parameter_types.memory,
     'swap': parameter_types.swap,
     'name': parameter_types.container_name,
-    'auto_heal': parameter_types.boolean
+    'auto_heal': parameter_types.boolean,
+    'labels': parameter_types.labels_update
 }
 
 container_update = {

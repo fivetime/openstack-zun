@@ -17,6 +17,7 @@ from neutronclient.common import exceptions as n_exc
 from oslo_utils import uuidutils
 from webtest.app import AppError
 
+from zun.common import consts
 from zun.common import exception
 from zun import objects
 from zun.tests.unit.api import base as api_base
@@ -1150,6 +1151,92 @@ class TestContainerController(api_base.FunctionalTest):
         self.assertEqual(200, response.status_int)
         self.assertTrue(mock_update.called)
         self.assertNotIn('host', response.json)
+
+    @patch('zun.objects.Container.save')
+    @patch('zun.compute.api.API.container_update')
+    @patch('zun.objects.Container.get_by_uuid')
+    def test_patch_labels(self, mock_container_get_by_uuid, mock_update,
+                          mock_save):
+        # In a state no other update is allowed in: labels are of the
+        # record only.
+        test_container = utils.get_test_container(
+            status=consts.ERROR, labels={'group': 'web', 'mine': 'kept'})
+        test_container_obj = objects.Container(self.context, **test_container)
+        mock_container_get_by_uuid.return_value = test_container_obj
+
+        response = self.patch_json(
+            '/containers/%s/' % test_container.get('uuid'),
+            params={'labels': {'mine': 'kept'}},
+            headers={'OpenStack-API-Version': 'container 1.63'})
+
+        self.assertEqual(200, response.status_int)
+        self.assertEqual({'mine': 'kept'}, response.json['labels'])
+        self.assertEqual({'mine': 'kept'}, test_container_obj.labels)
+        mock_save.assert_called_once()
+        # Nothing for the compute service to do.
+        self.assertFalse(mock_update.called)
+
+    @patch('zun.objects.Container.save')
+    @patch('zun.objects.Container.get_by_uuid')
+    def test_patch_labels_old_version(self, mock_container_get_by_uuid,
+                                      mock_save):
+        test_container = utils.get_test_container(labels={'group': 'web'})
+        test_container_obj = objects.Container(self.context, **test_container)
+        mock_container_get_by_uuid.return_value = test_container_obj
+
+        response = self.patch_json(
+            '/containers/%s/' % test_container.get('uuid'),
+            params={'labels': {}},
+            headers={'OpenStack-API-Version': 'container 1.62'},
+            expect_errors=True)
+
+        self.assertEqual(400, response.status_int)
+        self.assertEqual({'group': 'web'}, test_container_obj.labels)
+        self.assertFalse(mock_save.called)
+
+    @patch('zun.objects.Container.save')
+    @patch('zun.objects.Container.get_by_uuid')
+    def test_patch_labels_not_strings(self, mock_container_get_by_uuid,
+                                      mock_save):
+        test_container = utils.get_test_container(labels={'group': 'web'})
+        test_container_obj = objects.Container(self.context, **test_container)
+        mock_container_get_by_uuid.return_value = test_container_obj
+
+        response = self.patch_json(
+            '/containers/%s/' % test_container.get('uuid'),
+            params={'labels': {'weight': 3}},
+            headers={'OpenStack-API-Version': 'container 1.63'},
+            expect_errors=True)
+
+        self.assertEqual(400, response.status_int)
+        self.assertFalse(mock_save.called)
+
+    @patch('zun.objects.Container.save')
+    @patch('zun.objects.ComputeNode.get_by_name')
+    @patch('zun.compute.api.API.container_update')
+    @patch('zun.objects.Container.get_by_uuid')
+    def test_patch_labels_with_cpu(self, mock_container_get_by_uuid,
+                                   mock_update, mock_computenode, mock_save):
+        test_container = utils.get_test_container(labels={'group': 'web'})
+        test_container_obj = objects.Container(self.context, **test_container)
+        mock_container_get_by_uuid.return_value = test_container_obj
+        mock_update.return_value = test_container_obj
+        test_host = utils.get_test_compute_node()
+        numa = objects.numa.NUMATopology._from_dict(test_host['numa_topology'])
+        test_host['numa_topology'] = numa
+        mock_computenode.return_value = objects.ComputeNode(self.context,
+                                                            **test_host)
+
+        response = self.patch_json(
+            '/containers/%s/' % test_container.get('uuid'),
+            params={'cpu': 1, 'labels': {}},
+            headers={'OpenStack-API-Version': 'container 1.63'})
+
+        self.assertEqual(200, response.status_int)
+        # The labels are saved here; the compute service gets the rest.
+        mock_save.assert_called_once()
+        self.assertEqual({}, test_container_obj.labels)
+        self.assertEqual({'cpu': 1.0}, mock_update.call_args[0][2])
 
     @patch('zun.common.context.RequestContext.can')
     @patch('zun.objects.ComputeNode.get_by_name')

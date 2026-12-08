@@ -485,6 +485,7 @@ Request
   - memory: memory
   - cpu: cpu
   - name: name
+  - labels: labels-update
 
 Request Example
 ----------------

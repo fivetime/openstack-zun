@@ -1360,6 +1360,17 @@ labels-request:
   in: body
   required: false
   type: object
+labels-update:
+  description: |
+    The labels of the container, in place of those it has; an empty map
+    leaves it none. Values are strings. Allowed in any state of the
+    container. These are the labels the API answers, filters and meters by:
+    the copy the container runtime was given when the container was created
+    is not changed.
+  in: body
+  required: false
+  type: object
+  min_version: 1.63
 links:
   description: |
     A list of relative links. Includes the self and
