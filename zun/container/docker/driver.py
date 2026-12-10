@@ -14,10 +14,13 @@
 import datetime
 import errno
 import functools
+import io
 import os
+import posixpath
 import time
 import shutil
 import socket
+import tarfile
 import types
 
 from docker import errors
@@ -1126,6 +1129,51 @@ class DockerDriver(driver.BaseDriver, driver.ContainerDriver,
                 not self._get_volume_driver(volume_mapping).is_node_mounted(
                     None, volume_mapping))
 
+    def _refuse_archive_on_passed_volume(self, context, container, path,
+                                         data=None):
+        """Refuse a copy that names a path on a passed-through volume.
+
+        dockerd copies on the node, where such a volume is an empty
+        directory that stands for it: a file put there never reaches the
+        volume, and one read from there is not the volume's. Saying so
+        beats answering with success and nothing written. An archive put
+        above the volume is looked through for members that land on it.
+        ⚠️ A path that reaches the volume through a link in the container
+        is not seen here; the sealed bind source refuses that one.
+        """
+        if (self._runtime_of(container) not in
+                CONF.volume.block_passthrough_runtimes):
+            return
+        targets = [
+            posixpath.normpath('/' + volmap.container_path.lstrip('/'))
+            for volmap in objects.VolumeMapping.list_by_container(
+                context, container.uuid)
+            if volmap.container_path and
+            self.uses_block_passthrough(container, volmap)]
+        if not targets:
+            return
+        base = posixpath.normpath('/' + (path or '').lstrip('/'))
+        paths = [base]
+        if data:
+            try:
+                with tarfile.open(fileobj=io.BytesIO(data)) as archive:
+                    paths += [posixpath.normpath(
+                        posixpath.join(base, name.lstrip('/')))
+                        for name in archive.getnames()]
+            except (tarfile.TarError, EOFError, OSError, TypeError):
+                pass
+        for target in targets:
+            under = target.rstrip('/') + '/'
+            for candidate in paths:
+                if candidate == target or candidate.startswith(under):
+                    raise exception.Invalid(_(
+                        'Files cannot be copied to or from %(path)s: '
+                        '%(target)s is a volume, which only the container '
+                        'itself reads and writes. Copy to a path outside '
+                        'the volume and move the files with a command run '
+                        'in the container.') %
+                        {'path': candidate, 'target': target})
+
     def _passthrough_mounts(self, context, volmaps):
         """Bind mounts the Kata runtime turns into the volumes' devices.
 
@@ -2183,6 +2231,7 @@ class DockerDriver(driver.BaseDriver, driver.ContainerDriver,
     @check_container_id
     @wrap_docker_error
     def get_archive(self, context, container, path):
+        self._refuse_archive_on_passed_volume(context, container, path)
         with docker_utils.docker_client() as docker:
             try:
                 stream, stat = docker.get_archive(
@@ -2201,6 +2250,8 @@ class DockerDriver(driver.BaseDriver, driver.ContainerDriver,
     @wrap_docker_error
     def put_archive(self, context, container, path, data,
                     copy_uidgid=False, no_overwrite_dir_non_dir=False):
+        self._refuse_archive_on_passed_volume(context, container, path,
+                                              data)
         with docker_utils.docker_client() as docker:
             try:
                 if copy_uidgid or no_overwrite_dir_non_dir:

@@ -1,0 +1,25 @@
+---
+security:
+  - |
+    A copy into a container (``put_archive``) at a path on a Cinder volume
+    that is passed to its VM as a block device wrote the files into the
+    volume's bind source on the node, which is on tmpfs: memory of the node,
+    outside every quota, for as much as the caller sent. Such a path is now
+    refused, for ``get_archive`` too, and for an archive put above the
+    volume with members that land on it. The bind source is also made
+    immutable when the volume is registered, which refuses a copy that
+    reaches it through a link in the container; where the filesystem cannot
+    do that a warning is logged and the path check is the only guard.
+fixes:
+  - |
+    A volume passed to its VM as a block device stayed attached and in use
+    for good after its container was deleted when anything had been copied
+    to a path on it: the bind source on the node was removed with ``rmdir``,
+    which failed on the copied files and stopped the detach before the
+    device was disconnected. The bind source is now removed with whatever
+    is in it.
+  - |
+    A copy from a path on such a volume answered that the file was not
+    there, and a copy to one answered with success and wrote nothing the
+    container could see. Both are refused with a message that says the path
+    is on a volume.

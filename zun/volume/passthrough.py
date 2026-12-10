@@ -30,10 +30,12 @@ registered.
 """
 
 import base64
+import fcntl
 import json
 import os
 import shutil
 import stat
+import struct
 import time
 
 from oslo_log import log as logging
@@ -50,6 +52,11 @@ MOUNT_INFO = 'mountInfo.json'
 # runtime-rs takes only this type for a block device (rawblock_volume.rs);
 # anything else is refused there, which at least fails closed.
 VOLUME_TYPE = 'directvol'
+
+# linux/fs.h. The flags are a long to the ioctl and an int to the kernel.
+_FS_IOC_GETFLAGS = 0x80086601
+_FS_IOC_SETFLAGS = 0x40086602
+_FS_IMMUTABLE_FL = 0x00000010
 
 
 def source_path(volume_uuid):
@@ -150,6 +157,38 @@ def _write_atomically(path, payload):
     os.replace(tmp, path)
 
 
+def _set_immutable(path, immutable):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        buf = fcntl.ioctl(fd, _FS_IOC_GETFLAGS, struct.pack('l', 0))
+        flags = struct.unpack('l', buf)[0]
+        wanted = (flags | _FS_IMMUTABLE_FL if immutable
+                  else flags & ~_FS_IMMUTABLE_FL)
+        if wanted != flags:
+            fcntl.ioctl(fd, _FS_IOC_SETFLAGS, struct.pack('l', wanted))
+    finally:
+        os.close(fd)
+
+
+def _seal(source):
+    """Let nothing be written into a bind source.
+
+    ⚠️ The source stands for the volume and holds nothing. dockerd does not
+    know that: `docker cp` to a path on the volume, or to one that a link
+    in the container points there, it resolves to this directory on the
+    node -- memory, on tmpfs, and none of it the tenant's quota. Immutable,
+    the directory refuses that whichever way the path was reached. A
+    filesystem that cannot do it leaves the path check in the container
+    driver as the only guard, which is said and not hidden.
+    """
+    try:
+        _set_immutable(source, True)
+    except OSError as e:
+        LOG.warning('Bind source %(source)s could not be made immutable '
+                    '(%(e)s); a copy into the container that reaches it '
+                    'writes to the node', {'source': source, 'e': e})
+
+
 def register(volume_uuid, cinder_volume_id, devpath, read_only, fstype):
     """Tell the Kata runtime that this volume's bind source is a device.
 
@@ -161,6 +200,7 @@ def register(volume_uuid, cinder_volume_id, devpath, read_only, fstype):
     directory = registration_dir(source)
     os.makedirs(source, mode=0o700, exist_ok=True)
     os.makedirs(directory, mode=0o700, exist_ok=True)
+    _seal(source)
     info = {
         'volume-type': VOLUME_TYPE,
         'device': device,
@@ -184,9 +224,21 @@ def unregister(volume_uuid):
     source = source_path(volume_uuid)
     shutil.rmtree(registration_dir(source), ignore_errors=True)
     try:
-        os.rmdir(source)
-    except FileNotFoundError:
+        _set_immutable(source, False)
+    except OSError:
         pass
+
+    def _complain(_function, path, exc_info):
+        if not issubclass(exc_info[0], FileNotFoundError):
+            LOG.warning('Could not remove %(path)s under the bind source '
+                        'of volume %(vol)s: %(e)s',
+                        {'path': path, 'vol': volume_uuid,
+                         'e': exc_info[1]})
+
+    # With whatever is in it. It should hold nothing, and a source sealed
+    # by register does; one from before that may hold what a copy into the
+    # container left, and that must not keep the volume connected for good.
+    shutil.rmtree(source, onerror=_complain)
 
 
 def _holders(device):

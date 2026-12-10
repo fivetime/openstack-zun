@@ -38,6 +38,11 @@ class TestPassthrough(base.TestCase):
         self.config(kata_direct_volumes_dir=self.kata,
                     block_passthrough_source_dir=self.sources,
                     group='volume')
+        # As root on a filesystem that can do it the flag would be real,
+        # and the temporary directory could not be removed.
+        patcher = mock.patch.object(passthrough, '_set_immutable')
+        self.immutable = patcher.start()
+        self.addCleanup(patcher.stop)
 
     def test_the_registration_is_named_as_the_runtime_looks_it_up(self):
         # The name the Kata runtime looked up in production for this
@@ -90,6 +95,49 @@ class TestPassthrough(base.TestCase):
         self.assertIsNone(passthrough.read_registration(VOL))
         self.assertFalse(os.path.exists(source))
         passthrough.unregister(VOL)     # and again, with nothing there
+
+    def test_the_source_is_sealed_at_every_registration(self):
+        source = self._register()
+        self._register()
+
+        self.assertEqual([mock.call(source, True)] * 2,
+                         self.immutable.call_args_list)
+
+    def test_a_source_that_cannot_be_sealed_is_still_registered(self):
+        self.immutable.side_effect = OSError(25, 'not supported here')
+
+        self._register()
+
+        self.assertTrue(passthrough.is_registered(VOL))
+
+    def test_unregister_removes_a_source_something_was_copied_into(self):
+        # What `docker cp` to a path on the volume left on the node, which
+        # kept the volume connected and in use for good.
+        source = self._register()
+        os.mkdir(os.path.join(source, 'dir'))
+        for name in ('up.txt', 'dir/more.txt'):
+            with open(os.path.join(source, name), 'w') as f:
+                f.write('hi\n')
+        self.immutable.reset_mock()
+
+        passthrough.unregister(VOL)
+
+        self.assertFalse(os.path.exists(source))
+        self.immutable.assert_called_once_with(source, False)
+
+    def test_unregister_leaves_what_a_link_in_the_source_points_at(self):
+        source = self._register()
+        outside = tempfile.mkdtemp()
+        self.addCleanup(lambda: __import__('shutil').rmtree(
+            outside, ignore_errors=True))
+        kept = os.path.join(outside, 'kept')
+        open(kept, 'w').close()
+        os.symlink(outside, os.path.join(source, 'link'))
+
+        passthrough.unregister(VOL)
+
+        self.assertFalse(os.path.exists(source))
+        self.assertTrue(os.path.exists(kept))
 
     def test_a_path_that_is_not_a_block_device_is_refused(self):
         with tempfile.NamedTemporaryFile() as f:
