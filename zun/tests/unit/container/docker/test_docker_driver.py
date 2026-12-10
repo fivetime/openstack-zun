@@ -578,6 +578,26 @@ class TestDockerDriver(base.DriverTestCase):
             self.assertEqual(mock_container.status, 'Stopped')
 
     @mock.patch('zun.objects.container.Container.save')
+    def test_a_removed_auto_remove_container_has_its_volumes_released(
+            self, mock_save):
+        # The sync is one of the two that notice; it marks the record and
+        # has the volumes given back without waiting for the record to go.
+        gone = obj_utils.get_test_container(
+            self.context, status='Running', host='host1', auto_remove=True)
+        still_there = obj_utils.get_test_container(
+            self.context, status='Running', host='host1',
+            uuid=uuidutils.generate_uuid(), container_id='other')
+        conf.CONF.set_override('host', 'host1')
+        compute = mock.Mock()
+        with mock.patch.object(self.driver, 'list') as mock_list:
+            mock_list.return_value = ([still_there], [gone])
+            self.driver.update_containers_states(
+                self.context, [gone], compute)
+        self.assertEqual(consts.DELETED, gone.status)
+        compute.release_volumes_of_removed.assert_called_once_with(
+            self.context, gone)
+
+    @mock.patch('zun.objects.container.Container.save')
     def test_a_container_found_exited_has_its_exit_code(self, mock_save):
         # The listing says "exited" and nothing more; the update the save
         # sends must carry the code this run ended with, not the last.

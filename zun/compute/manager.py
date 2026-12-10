@@ -166,6 +166,7 @@ class Manager(periodic_task.PeriodicTasks):
         self.reportclient = report.SchedulerReportClient()
         self._unclaimed_files = set()
         self._stale_allocations = set()
+        self._volumes_released = {}
 
     def _get_driver(self, container):
         if (isinstance(container, objects.Capsule) or
@@ -1216,6 +1217,7 @@ class Manager(periodic_task.PeriodicTasks):
         try:
             # NOTE(hongbin): capsule shouldn't reach here
             container = self.driver.show(context, container)
+            self.release_volumes_of_removed(context, container)
             if container.obj_what_changed():
                 # An operation may have begun while the runtime was asked.
                 current = self._fresh_record(container)
@@ -2363,6 +2365,60 @@ class Manager(periodic_task.PeriodicTasks):
                             self.host, self.driver, self.capsule_driver,
                             self.reportclient))
         return self._resource_tracker
+
+    #: How long a container is remembered as having had its volumes
+    #: released. Longer than its record can last: the task below removes
+    #: that within a minute or two.
+    _VOLUMES_RELEASED_FOR = 600
+
+    def release_volumes_of_removed(self, context, container):
+        """Give back the volumes of a container its runtime has removed.
+
+        A container made to be removed when it exits (`--rm`) is removed by
+        the runtime itself. Its record is marked DELETED by whoever notices
+        first, a show or the state sync, and stays until the task below
+        deletes it -- and its volumes stayed attached with it, to a
+        container that no longer existed, for up to two minutes. The next
+        `run --rm` with the same volume was refused all that time.
+
+        Only the volumes go here, and at once. The record is left for the
+        task below as before, because it is what a caller still waiting on
+        the container reads its exit code and its last word from.
+        """
+        if not (getattr(container, 'auto_remove', False) and
+                container.status == consts.DELETED and
+                isinstance(container, objects.Container)):
+            return
+        now = time.monotonic()
+        for uuid, since in list(self._volumes_released.items()):
+            if now - since > self._VOLUMES_RELEASED_FOR:
+                del self._volumes_released[uuid]
+        if container.uuid in self._volumes_released:
+            # Every show of it until the record goes comes through here.
+            return
+        self._volumes_released[container.uuid] = now
+        # A copy: the one given is on its way back to whoever asked for
+        # the show, and catching up writes to what it is handed.
+        container = container.obj_clone()
+
+        @utils.synchronized(container.uuid)
+        def do_release():
+            if not self._caught_up(container):
+                return
+            if (container.task_state is not None or
+                    container.status != consts.DELETED):
+                # Being deleted meanwhile: that detaches them.
+                return
+            LOG.info('Releasing the volumes of container %s, which its '
+                     'runtime has removed', container.uuid)
+            try:
+                self._detach_volumes(context, container, reraise=False)
+            except Exception:
+                # The delete that follows detaches what is left.
+                LOG.exception('Could not release the volumes of %s',
+                              container.uuid)
+
+        utils.spawn_n(do_release)
 
     @periodic_task.periodic_task(run_immediately=True)
     def delete_unused_containers(self, context):

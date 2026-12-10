@@ -1,0 +1,10 @@
+---
+fixes:
+  - |
+    The volumes of a container made with ``auto_remove`` are detached as soon
+    as the container is found removed by its runtime, by a show or by the
+    state sync. They used to stay attached to a container that no longer
+    existed until its record was deleted by a periodic task, up to two
+    minutes later, and the next container asking for the same volume was
+    refused all that time. The record itself is deleted when it was before,
+    so that a caller still waiting on the container can read its exit code.

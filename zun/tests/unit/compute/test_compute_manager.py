@@ -999,6 +999,88 @@ class TestManager(base.TestCase):
         self.compute_manager.container_show(self.context, container)
         mock_show.assert_called_once_with(self.context, container)
 
+    def _removed_by_its_runtime(self, **fields):
+        fields = dict({'auto_remove': True, 'status': consts.DELETED,
+                       'task_state': None}, **fields)
+        container = Container(self.context,
+                              **utils.get_test_container(**fields))
+        container.obj_reset_changes()
+        return container
+
+    @mock.patch.object(manager.utils, 'spawn_n',
+                       side_effect=lambda f, *a, **k: f(*a, **k))
+    @mock.patch.object(manager.Manager, '_detach_volumes')
+    @mock.patch.object(manager.Manager, '_fresh_record')
+    def test_volumes_of_a_container_its_runtime_removed_are_released(
+            self, mock_fresh, mock_detach, mock_spawn):
+        """`--rm`: the volumes at once, the record when its turn comes."""
+        container = self._removed_by_its_runtime()
+        mock_fresh.return_value = container
+
+        self.compute_manager.release_volumes_of_removed(
+            self.context, container)
+
+        mock_detach.assert_called_once_with(self.context, mock.ANY,
+                                            reraise=False)
+        self.assertEqual(container.uuid, mock_detach.call_args[0][1].uuid)
+
+    @mock.patch.object(manager.utils, 'spawn_n',
+                       side_effect=lambda f, *a, **k: f(*a, **k))
+    @mock.patch.object(manager.Manager, '_detach_volumes')
+    @mock.patch.object(manager.Manager, '_fresh_record')
+    def test_volumes_are_released_once_however_often_it_is_shown(
+            self, mock_fresh, mock_detach, mock_spawn):
+        container = self._removed_by_its_runtime()
+        mock_fresh.return_value = container
+
+        for _ in range(3):
+            self.compute_manager.release_volumes_of_removed(
+                self.context, container)
+
+        self.assertEqual(1, mock_detach.call_count)
+
+    @mock.patch.object(manager.utils, 'spawn_n',
+                       side_effect=lambda f, *a, **k: f(*a, **k))
+    @mock.patch.object(manager.Manager, '_detach_volumes')
+    @mock.patch.object(manager.Manager, '_fresh_record')
+    def test_volumes_are_left_to_a_delete_that_got_there_first(
+            self, mock_fresh, mock_detach, mock_spawn):
+        for current in (None,
+                        self._removed_by_its_runtime(
+                            task_state=consts.CONTAINER_DELETING)):
+            container = self._removed_by_its_runtime(
+                uuid=uuidutils.generate_uuid())
+            mock_fresh.return_value = current
+            self.compute_manager.release_volumes_of_removed(
+                self.context, container)
+
+        mock_detach.assert_not_called()
+
+    @mock.patch.object(manager.utils, 'spawn_n')
+    def test_volumes_of_any_other_container_are_not_touched(self, mock_spawn):
+        """Not removed, or not made to be removed: nothing to release."""
+        for fields in ({'auto_remove': False, 'status': consts.DELETED},
+                       {'auto_remove': True, 'status': consts.STOPPED},
+                       {'auto_remove': False, 'status': consts.ERROR}):
+            container = Container(self.context, **utils.get_test_container(
+                uuid=uuidutils.generate_uuid(), **fields))
+            self.compute_manager.release_volumes_of_removed(
+                self.context, container)
+
+        mock_spawn.assert_not_called()
+
+    @mock.patch.object(manager.Manager, 'release_volumes_of_removed')
+    @mock.patch.object(fake_driver, 'show')
+    def test_a_show_releases_the_volumes_of_what_it_finds_removed(
+            self, mock_show, mock_release):
+        container = Container(self.context, **utils.get_test_container())
+        container.obj_reset_changes()
+        mock_show.side_effect = lambda ctx, c: c
+
+        self.compute_manager.container_show(self.context, container)
+
+        mock_release.assert_called_once_with(self.context, container)
+
     @mock.patch.object(fake_driver, 'show')
     def test_container_show_failed(self, mock_show):
         container = Container(self.context, **utils.get_test_container())

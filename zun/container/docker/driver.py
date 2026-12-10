@@ -1600,6 +1600,8 @@ class DockerDriver(driver.BaseDriver, driver.ContainerDriver,
                 if container.auto_remove:
                     container.status = consts.DELETED
                     container.save(context)
+                    # Its volumes at once; the record when its turn comes.
+                    manager.release_volumes_of_removed(context, container)
                 else:
                     self.heal_with_rebuilding_container(context, container,
                                                         manager)
