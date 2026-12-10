@@ -314,3 +314,13 @@ user documentation.
   the API answers, filters and meters by; the copy the container runtime
   was given when the container was created is not changed. A request with
   'labels' is refused by an older version.
+
+1.64
+----
+
+  Add 'volume_type' to a mount of POST /v1/containers: the Cinder volume
+  type, by name or ID, that a volume made from a 'size' is made with.
+  Without it the volume is of Cinder's default type, as before. A type
+  Cinder does not have is refused with 400 and nothing is left behind. A
+  mount that names an existing volume ('source') or is of type 'bind' is
+  refused with it, and so is a request of an older version.

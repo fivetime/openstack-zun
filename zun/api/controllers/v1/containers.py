@@ -828,6 +828,18 @@ class ContainersController(base.Controller):
                 'project_id': context.project_id,
             }
             volume_type = mount.get('type', 'volume')
+            cinder_type = mount.get('volume_type')
+            if cinder_type:
+                api_utils.version_check('volume_type', '1.64')
+                if (volume_type != 'volume' or mount.get('source') or
+                        not mount.get('size')):
+                    # Refused, not passed over: an existing volume keeps
+                    # the type it has, and a request that names another
+                    # would be answered with a volume it did not ask for.
+                    raise exception.InvalidValue(_(
+                        'volume_type applies to a volume made from a size '
+                        'only; a volume given as source has its type '
+                        'already'))
             if volume_type == 'volume':
                 if mount.get('source'):
                     volume = cinder_api.search_volume(mount['source'])
@@ -835,7 +847,8 @@ class ContainersController(base.Controller):
                     volume_dict['cinder_volume_id'] = volume.id
                     volume_dict['volume_provider'] = 'cinder'
                 elif mount.get('size'):
-                    volume = cinder_api.create_volume(mount['size'])
+                    volume = cinder_api.create_volume(
+                        mount['size'], volume_type=cinder_type)
                     made.append(volume.id)
                     cinder_api.ensure_volume_usable(volume)
                     volume_dict['cinder_volume_id'] = volume.id

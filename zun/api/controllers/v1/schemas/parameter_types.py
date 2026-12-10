@@ -383,6 +383,13 @@ mounts = {
             'size': {
                 'type': ['string', 'integer'],
             },
+            # 1.64, a volume made from a size only: the Cinder volume type
+            # it is made with, by name or ID. Absent is Cinder's default.
+            'volume_type': {
+                'type': ['string', 'null'],
+                'minLength': 1,
+                'maxLength': 255,
+            },
             # Per-volume io ceilings, applied to the block device this mount
             # resolves to on the node. Absent means unlimited.
             'read_bps': {

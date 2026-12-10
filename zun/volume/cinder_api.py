@@ -139,9 +139,12 @@ class CinderAPI(object):
     def roll_detaching(self, volume_id):
         self.cinder.volumes.roll_detaching(volume_id)
 
-    def create_volume(self, size):
+    def create_volume(self, size, volume_type=None):
+        # The type is left out of the call when none was asked for, which
+        # is Cinder's default type, as it always was.
+        asked = {'volume_type': volume_type} if volume_type else {}
         try:
-            volume = self.cinder.volumes.create(size)
+            volume = self.cinder.volumes.create(size, **asked)
         except cinder_exception.ClientException as ex:
             LOG.error('Volume creation failed: %(ex)s', {'ex': ex})
             raise exception.VolumeCreateFailed(creation_failed=ex)

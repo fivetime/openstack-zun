@@ -1,0 +1,11 @@
+---
+features:
+  - |
+    API microversion 1.64: a mount of ``POST /v1/containers`` takes
+    ``volume_type``, the Cinder volume type, by name or ID, that a volume
+    made from a ``size`` is made with. Without it the volume is of Cinder's
+    default type, as before. A type Cinder does not have is refused with
+    400, and the volumes already made for the request are deleted. A mount
+    that names an existing volume (``source``) or is of type ``bind`` is
+    refused with it, and so is a request of a version below 1.64. Capsules
+    are unchanged.

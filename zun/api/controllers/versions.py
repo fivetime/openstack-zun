@@ -153,6 +153,9 @@ REST_API_VERSION_HISTORY = """REST API Version History:
              the container, in any state of it. They are the labels zun
              answers, filters and meters by; the copy the container runtime
              was given at creation is not changed. Refused below 1.63.
+    * 1.64 - A mount of POST /v1/containers takes volume_type, the Cinder
+             volume type a volume made from a size is made with. Refused
+             below 1.64, and for a mount that makes no volume.
 
     ⚠️ The fields this fork adds are served to every caller rather than
     gated on the requested version: a client asking for 1.40 still receives
@@ -165,7 +168,7 @@ REST_API_VERSION_HISTORY = """REST API Version History:
 """
 
 BASE_VER = '1.1'
-CURRENT_MAX_VER = '1.63'
+CURRENT_MAX_VER = '1.64'
 
 
 class Version(object):

@@ -14,6 +14,7 @@ from unittest import mock
 from unittest.mock import patch
 
 from neutronclient.common import exceptions as n_exc
+from oslo_serialization import jsonutils
 from oslo_utils import uuidutils
 from webtest.app import AppError
 
@@ -739,6 +740,67 @@ class TestContainerController(api_base.FunctionalTest):
         self.assertEqual(
             fake_volume_id,
             requested_volumes[container.uuid][0].cinder_volume_id)
+
+    def _create_with_mount(self, mount, version=None, expect_errors=False):
+        """POST a container with one mount; (response, create_volume mock)."""
+        headers = ({'OpenStack-API-Version': 'container %s' % version}
+                   if version else {})
+        params = jsonutils.dumps({
+            'name': 'MyDocker', 'image': 'ubuntu', 'command': ['env'],
+            'memory': '512', 'mounts': [dict(mount, destination='d')]})
+        with patch('zun.volume.cinder_api.CinderAPI.create_volume',
+                   return_value=mock.Mock(id='fakevolid')) as made, \
+                patch('zun.volume.cinder_api.CinderAPI.search_volume',
+                      return_value=mock.Mock(id='given')), \
+                patch('zun.volume.cinder_api.CinderAPI.'
+                      'ensure_volume_usable'), \
+                patch('zun.volume.cinder_api.CinderAPI.'
+                      'delete_unused_volumes'), \
+                patch('zun.compute.api.API.image_search'), \
+                patch('zun.common.context.RequestContext.can'), \
+                patch('zun.compute.api.API.container_create'), \
+                patch('zun.network.neutron.NeutronAPI.'
+                      'get_available_network', return_value={'id': 'foo'}):
+            response = self.post('/v1/containers/', params=params,
+                                 content_type='application/json',
+                                 headers=headers,
+                                 expect_errors=expect_errors)
+        return response, made
+
+    def test_a_new_volume_is_made_of_the_type_asked_for(self):
+        response, made = self._create_with_mount(
+            {'size': '5', 'volume_type': 'nvme-rep3'}, version='1.64')
+
+        self.assertEqual(202, response.status_int)
+        made.assert_called_once_with('5', volume_type='nvme-rep3')
+
+    def test_a_new_volume_without_a_type_is_made_as_before(self):
+        response, made = self._create_with_mount({'size': '5'})
+
+        self.assertEqual(202, response.status_int)
+        made.assert_called_once_with('5', volume_type=None)
+
+    def test_a_volume_type_is_refused_below_1_64(self):
+        response, made = self._create_with_mount(
+            {'size': '5', 'volume_type': 'nvme-rep3'}, version='1.63',
+            expect_errors=True)
+
+        self.assertEqual(400, response.status_int)
+        self.assertIn('1.64', response.text)
+        made.assert_not_called()
+
+    def test_a_volume_type_for_a_volume_that_exists_is_refused(self):
+        for mount in ({'source': 'given', 'volume_type': 'nvme-rep3'},
+                      {'source': 'given', 'size': '5',
+                       'volume_type': 'nvme-rep3'},
+                      {'type': 'bind', 'source': 'aGk=',
+                       'volume_type': 'nvme-rep3'}):
+            response, made = self._create_with_mount(
+                mount, version='1.64', expect_errors=True)
+
+            self.assertEqual(400, response.status_int, mount)
+            self.assertIn('made from a size', response.text)
+            made.assert_not_called()
 
     @patch('zun.volume.cinder_api.CinderAPI.delete_unused_volumes')
     @patch('zun.network.neutron.NeutronAPI.get_available_network')

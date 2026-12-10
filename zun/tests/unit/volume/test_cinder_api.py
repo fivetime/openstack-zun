@@ -15,6 +15,7 @@ from unittest import mock
 from cinderclient import exceptions as cinder_exception
 from oslo_utils import timeutils
 
+from zun.common import exception
 import zun.conf
 from zun.tests import base
 from zun.volume import cinder_api
@@ -241,6 +242,31 @@ class CinderApiTestCase(base.TestCase):
 
         mock_cinderclient.assert_called_once_with()
         mock_volumes.create.assert_called_once_with(volume_size)
+
+    @mock.patch('zun.common.clients.OpenStackClients.cinder')
+    def test_create_volume_of_a_type(self, mock_cinderclient):
+        mock_volumes = mock.MagicMock()
+        mock_cinderclient.return_value = mock.MagicMock(volumes=mock_volumes)
+
+        cinder_api.CinderAPI(self.context).create_volume(
+            '5', volume_type='nvme-rep3')
+
+        mock_volumes.create.assert_called_once_with(
+            '5', volume_type='nvme-rep3')
+
+    @mock.patch('zun.common.clients.OpenStackClients.cinder')
+    def test_a_type_cinder_does_not_have_is_a_refused_request(
+            self, mock_cinderclient):
+        mock_volumes = mock.MagicMock()
+        mock_volumes.create.side_effect = cinder_exception.NotFound(
+            404, 'Volume type with name nosuch could not be found.')
+        mock_cinderclient.return_value = mock.MagicMock(volumes=mock_volumes)
+
+        e = self.assertRaises(
+            exception.VolumeCreateFailed,
+            cinder_api.CinderAPI(self.context).create_volume,
+            '5', volume_type='nosuch')
+        self.assertEqual(400, e.code)
 
     @mock.patch('zun.common.clients.OpenStackClients.cinder')
     def test_delete_volume(self, mock_cinderclient):
