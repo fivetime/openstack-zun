@@ -378,3 +378,20 @@ user documentation.
   container. With ``logs=true`` as well, the stream begins with what the
   container has written so far: for a client that could only attach once
   the container was running, and would have missed its first lines.
+
+1.68
+----
+
+  Add ``tty``, ``user`` and ``workdir`` to a streamed execute, and
+  ``environment`` to its body.
+
+  A streamed command (1.59) was given pipes and nothing else: a shell
+  started that way prints no prompt, and an editor refuses to start.
+  With ``tty=true`` it is run on a terminal, and its output arrives as
+  one stream, as a terminal's does. The terminal is sized with
+  ``execute_resize`` and the ``exec_id`` answered. ``user`` is who the
+  command runs as -- a name or a number, with a group after a colon --
+  and ``workdir`` the directory it starts in. The request's body may be
+  ``{"environment": {"NAME": "value"}}``: variables set for the command
+  over those of the container. In the body and not the address, which
+  is written to logs. All four are refused without ``stream=true``.

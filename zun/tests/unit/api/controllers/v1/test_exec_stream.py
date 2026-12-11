@@ -77,6 +77,63 @@ class TestContainerExecStream(api_base.FunctionalTest):
             self.assertEqual(400, response.status_int, query)
         stream.assert_not_called()
 
+    @mock.patch('zun.compute.api.API.container_exec_stream')
+    def test_on_a_terminal_as_a_user_in_a_directory(self, stream):
+        # 1.68: `docker exec -it -u www -w /srv -e X=1 c sh`.
+        stream.return_value = dict(ANSWER)
+
+        response = self._post(
+            '&run=true&stream=true&stdin=true&tty=true&user=www:www'
+            '&workdir=/srv', version='1.68',
+            params='{"environment": {"X": "1"}}',
+            content_type='application/json')
+
+        self.assertEqual(200, response.status_int)
+        self.assertEqual(('cat', True, None), stream.call_args.args[2:])
+        self.assertEqual({'tty': True, 'user': 'www:www', 'workdir': '/srv',
+                          'environment': {'X': '1'}},
+                         stream.call_args.kwargs)
+
+    @mock.patch('zun.compute.api.API.container_exec_stream')
+    def test_asked_for_none_of_it_the_node_is_asked_as_before(self, stream):
+        stream.return_value = dict(ANSWER)
+
+        self._post('&run=true&stream=true', version='1.68')
+
+        self.assertEqual({}, stream.call_args.kwargs)
+
+    @mock.patch('zun.compute.api.API.container_exec')
+    @mock.patch('zun.compute.api.API.container_exec_stream')
+    def test_a_session_needs_1_68_and_a_stream(self, stream, execute):
+        old = self._post('&run=true&stream=true&tty=true', version='1.67',
+                         expect_errors=True)
+        self.assertEqual(400, old.status_int)
+        self.assertIn('supported from version 1.68',
+                      old.json['errors'][0]['detail'])
+        # Run the other way it would be run as root, in /.
+        for query in ('&run=true&user=www', '&run=true&workdir=/srv',
+                      '&run=true&tty=true'):
+            unstreamed = self._post(query, version='1.68',
+                                    expect_errors=True)
+            self.assertEqual(400, unstreamed.status_int, query)
+        stream.assert_not_called()
+        execute.assert_not_called()
+
+    @mock.patch('zun.compute.api.API.container_exec_stream')
+    def test_no_user_directory_or_environment_is_refused(self, stream):
+        for query, body in (('&user=a b', None), ('&user=-x', None),
+                            ('&workdir=srv', None),
+                            ('', '{"environment": {"X": 1}}'),
+                            ('', '{"environment": {"A=B": "1"}}'),
+                            ('', '{"environment": ["X=1"]}')):
+            kwargs = {'params': body,
+                      'content_type': 'application/json'} if body else {}
+            response = self._post('&run=true&stream=true' + query,
+                                  version='1.68', expect_errors=True,
+                                  **kwargs)
+            self.assertEqual(400, response.status_int, (query, body))
+        stream.assert_not_called()
+
     @mock.patch('zun.compute.api.API.container_exec')
     def test_without_stream_nothing_changes(self, execute):
         execute.return_value = {'output': 'x', 'exit_code': 0,

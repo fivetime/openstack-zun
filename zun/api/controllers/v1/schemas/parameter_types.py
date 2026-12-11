@@ -561,6 +561,31 @@ exec_command = {
     'minLength': 1,
 }
 
+# 1.68: who a streamed command runs as -- a name or a number, with a
+# group after a colon, as docker's `exec -u` takes it -- and where.
+exec_user = {
+    'type': ['string'],
+    'minLength': 1,
+    'maxLength': 255,
+    'pattern': '^[A-Za-z0-9_][A-Za-z0-9_.-]*(:[A-Za-z0-9_][A-Za-z0-9_.-]*)?$',
+}
+
+exec_workdir = {
+    'type': ['string'],
+    'minLength': 1,
+    'maxLength': 4096,
+    'pattern': '^/',
+}
+
+exec_environment = {
+    'type': 'object',
+    'maxProperties': 256,
+    'patternProperties': {
+        '^[^=\\x00]+$': {'type': 'string', 'maxLength': 131072},
+    },
+    'additionalProperties': False,
+}
+
 # 1.54: docker's commit options. `changes` is Dockerfile instructions,
 # one per line, of the kinds docker's commit applies.
 commit_changes = {

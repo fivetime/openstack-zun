@@ -2420,13 +2420,21 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
         return self._streaming_exec_url(container, command,
                                         stdin=True, tty=True)
 
-    def execute_create_stream(self, context, container, command, stdin):
+    def execute_create_stream(self, context, container, command, stdin,
+                              **session):
         """A URL on the runtime's streaming server, for zun-wsproxy.
 
         Made with no terminal, so stdout and stderr come apart, and run
         when the proxy connects to it, not before. The runtime names no exec
         id; the URL is single use and is the exec.
         """
+        asked = sorted(k for k, v in session.items() if v)
+        if asked:
+            # The runtime's exec takes a command and nothing else, and
+            # the proxy's framing for it has no terminal.
+            raise exception.Invalid(_(
+                'a streamed command in this container cannot be given '
+                '%s') % ', '.join(asked))
         url = self._streaming_exec_url(container, command, stdin=stdin,
                                        tty=False)
         return {'kind': 'cri', 'url': url, 'exec_id': None}

@@ -161,10 +161,14 @@ class API(rpc_service.API):
                           interactive=interactive, **extra)
 
     @check_container_host
-    def container_exec_stream(self, context, container, command, stdin):
+    def container_exec_stream(self, context, container, command, stdin,
+                              **session):
         # Short: the command is made, not started -- the proxy starts it.
+        # What a session adds (1.68) is sent only when asked for: a node
+        # not yet on the code that takes it is asked what it always was.
         return self._call(container.host, 'container_exec_stream',
-                          container=container, command=command, stdin=stdin)
+                          container=container, command=command, stdin=stdin,
+                          **session)
 
     def container_exec_kill(self, context, host, exec_id):
         # From zun-wsproxy, which holds no container object, only what the

@@ -712,7 +712,8 @@ class ContainerDriver(object):
         """Resizes the tty session used by the exec."""
         raise NotImplementedError()
 
-    def execute_create_stream(self, context, container, command, stdin):
+    def execute_create_stream(self, context, container, command, stdin,
+                              **session):
         """Make, without starting, a command for zun-wsproxy to stream.
 
         Answers what the proxy needs to start it and read it, as a dict with

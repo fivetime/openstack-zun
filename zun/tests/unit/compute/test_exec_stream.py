@@ -130,6 +130,32 @@ class TestDrivers(base.TestCase):
         docker.exec_start.assert_not_called()
         self.assertEqual(TARGET, target)
 
+    @mock.patch('zun.container.docker.utils.docker_client')
+    def test_docker_makes_a_session_as_it_was_asked_for(self, client):
+        docker = client.return_value.__enter__.return_value
+        docker.exec_create.return_value = {'Id': 'e1'}
+        driver = docker_driver.DockerDriver.__new__(
+            docker_driver.DockerDriver)
+        driver._stream_tls = lambda: True
+
+        target = driver.execute_create_stream(
+            mock.sentinel.context, mock.Mock(container_id='c1'), ['sh'],
+            True, tty=True, user='www', workdir='/srv',
+            environment={'X': '1'})
+
+        docker.exec_create.assert_called_once_with(
+            'c1', ['sh'], stdin=True, tty=True, user='www', workdir='/srv',
+            environment={'X': '1'})
+        # The proxy starts it the same way, and reads it unframed.
+        self.assertIs(True, target['tty'])
+
+    def test_cri_refuses_what_its_exec_has_no_room_for(self):
+        driver = cri_driver.CriDriver.__new__(cri_driver.CriDriver)
+
+        self.assertRaises(exception.Invalid, driver.execute_create_stream,
+                          mock.sentinel.context, mock.Mock(), ['sh'], True,
+                          tty=True)
+
     def test_cri_asks_for_stderr_apart(self):
         driver = cri_driver.CriDriver.__new__(cri_driver.CriDriver)
         driver.runtime_stub = mock.Mock()

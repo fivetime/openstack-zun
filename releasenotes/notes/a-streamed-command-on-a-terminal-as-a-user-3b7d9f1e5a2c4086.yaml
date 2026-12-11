@@ -1,0 +1,16 @@
+---
+features:
+  - |
+    API 1.68: a streamed execute takes ``tty``, ``user`` and ``workdir``,
+    and ``environment`` in its body. With ``tty=true`` the command is run
+    on a terminal -- a shell prints its prompt, an editor starts -- and
+    its output arrives as one stream; the terminal is sized with
+    ``execute_resize`` and the ``exec_id`` answered. The environment is
+    read from the body and not the address, which is written to logs.
+    All four are refused without ``stream=true``, and by a container
+    whose runtime's exec has no room for them.
+upgrade:
+  - |
+    Roll ``zun-compute`` before ``zun-api``: a node on the older code
+    refuses a streamed execute that asks for any of the four. One that
+    asks for none is sent to a node as it always was.

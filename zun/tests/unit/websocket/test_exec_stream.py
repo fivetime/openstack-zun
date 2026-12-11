@@ -230,6 +230,30 @@ class TestDockerStream(base.TestCase):
         e = self.assertRaises(exec_stream.StreamRefused, stream.connect)
         self.assertEqual(403, e.code)
 
+    @mock.patch('zun.container.docker.utils.start_exec')
+    def test_on_a_terminal_it_is_started_so_and_read_unframed(self, start):
+        sock = mock.Mock(spec=['setblocking'])
+        start.return_value = (sock, b'')
+        stream = exec_stream.DockerExecStream(
+            {'target': {'kind': 'docker', 'url': 'https://n:2376',
+                        'exec_id': 'e', 'tty': True}})
+        stream.docker, stream.exec_id = mock.sentinel.docker, 'e'
+
+        stream._start()
+
+        start.assert_called_once_with(mock.sentinel.docker, 'e', tty=True)
+        # What a terminal writes begins with any byte: \x01\x00... is
+        # not the head of a frame here.
+        self.assertEqual([channel.frame(channel.STDOUT, b'\x01\x00raw')],
+                         stream._frames().feed(b'\x01\x00raw'))
+
+    def test_without_one_the_two_streams_stay_framed(self):
+        stream = exec_stream.DockerExecStream(
+            {'target': {'kind': 'docker', 'url': 'https://n:2376',
+                        'exec_id': 'e'}})
+
+        self.assertIsInstance(stream._frames(), exec_stream._DockerFrames)
+
     def test_a_failed_connection_is_not_a_success(self):
         """Lost output said to be whole is what this must never do."""
         stream = exec_stream.DockerExecStream(

@@ -1607,7 +1607,8 @@ class Manager(periodic_task.PeriodicTasks):
             raise
 
     @translate_exception
-    def container_exec_stream(self, context, container, command, stdin):
+    def container_exec_stream(self, context, container, command, stdin,
+                              **session):
         """Make a command for zun-wsproxy to start and stream (1.59).
 
         Made, not started: nothing runs until a client reaches the proxy,
@@ -1617,7 +1618,7 @@ class Manager(periodic_task.PeriodicTasks):
         LOG.debug('Making a streamed exec in container: %s', container.uuid)
         driver = self._get_driver(container)
         target = driver.execute_create_stream(context, container, command,
-                                              stdin)
+                                              stdin, **session)
         return {'exec_id': target.get('exec_id'),
                 'target': target,
                 # This node's proxy, as for an interactive session.

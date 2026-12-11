@@ -168,6 +168,9 @@ REST_API_VERSION_HISTORY = """REST API Version History:
     * 1.67 - Add stream to the attach of a container: where zun-wsproxy
              carries the session in the framing of a streamed exec, in
              which the input can be ended and the output still read.
+    * 1.68 - Add tty, user and workdir to a streamed execute, and
+             environment to its body: the command on a terminal, as a
+             user, in a directory, with variables set.
 
     ⚠️ The fields this fork adds are served to every caller rather than
     gated on the requested version: a client asking for 1.40 still receives
@@ -180,7 +183,7 @@ REST_API_VERSION_HISTORY = """REST API Version History:
 """
 
 BASE_VER = '1.1'
-CURRENT_MAX_VER = '1.67'
+CURRENT_MAX_VER = '1.68'
 
 
 class Version(object):

@@ -206,6 +206,11 @@ query_param_execute_command = {
         # 1.59: answer a proxy url at once and stream it there.
         'stream': parameter_types.boolean,
         'stdin': parameter_types.boolean,
+        # 1.68: a streamed command on a terminal, as a user, in a
+        # directory. Its environment is in the body, not in the address.
+        'tty': parameter_types.boolean,
+        'user': parameter_types.exec_user,
+        'workdir': parameter_types.exec_workdir,
     },
     'additionalProperties': False
 }

@@ -410,7 +410,8 @@ class DockerExecStream(ExecStream):
         self._started = False
 
     def _start(self):
-        sock, self.head = docker_utils.start_exec(self.docker, self.exec_id)
+        sock, self.head = docker_utils.start_exec(
+            self.docker, self.exec_id, tty=bool(self.target.get('tty')))
         self._keep = sock
         # docker-py hands back the TLS socket itself, or a SocketIO around
         # a plain one.
@@ -419,7 +420,8 @@ class DockerExecStream(ExecStream):
         self._started = True
 
     def _frames(self):
-        return _DockerFrames()
+        # On a terminal there is one stream and no frames around it.
+        return _Unframed() if self.target.get('tty') else _DockerFrames()
 
     def end_command(self):
         # The daemon has no call that stops an exec; the node does, see

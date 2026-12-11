@@ -247,7 +247,7 @@ class API(object):
         return data
 
     def container_exec_stream(self, context, container, command, stdin,
-                              timeout):
+                              timeout, **session):
         """Make an exec and answer where it is streamed from (1.59).
 
         The node makes the command and does not start it; zun-wsproxy does,
@@ -257,7 +257,7 @@ class API(object):
         # Refused before anything is made on the node.
         exec_token.ensure_enabled()
         data = self.rpcapi.container_exec_stream(context, container,
-                                                 command, stdin)
+                                                 command, stdin, **session)
         token = exec_token.seal({
             'uuid': container.uuid,
             'host': container.host,

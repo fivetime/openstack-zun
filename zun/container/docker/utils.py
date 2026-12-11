@@ -33,8 +33,8 @@ from zun.container import exec_output
 CONF = zun.conf.CONF
 
 
-def start_exec(docker, exec_id):
-    """Start a non-tty exec and take its connection over: (sock, head).
+def start_exec(docker, exec_id, tty=False):
+    """Start an exec and take its connection over: (sock, head).
 
     exec_start(socket=True) hands back the socket under the HTTP response,
     but the response read its headers through a buffered reader, and that
@@ -47,7 +47,7 @@ def start_exec(docker, exec_id):
     response = docker._post_json(
         docker._url('/exec/{0}/start', exec_id),
         headers={'Connection': 'Upgrade', 'Upgrade': 'tcp'},
-        data={'Tty': False, 'Detach': False}, stream=True)
+        data={'Tty': bool(tty), 'Detach': False}, stream=True)
     return _taken_over(docker, response)
 
 

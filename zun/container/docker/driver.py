@@ -2294,18 +2294,29 @@ class DockerDriver(driver.BaseDriver, driver.ContainerDriver,
 
     @check_container_id
     @wrap_docker_error
-    def execute_create_stream(self, context, container, command, stdin):
+    def execute_create_stream(self, context, container, command, stdin,
+                              tty=False, user=None, workdir=None,
+                              environment=None):
+        # Only what was asked for: the daemon's own defaults for the rest.
+        asked = {k: v for k, v in (('user', user), ('workdir', workdir),
+                                   ('environment', environment)) if v}
         with docker_utils.docker_client() as docker:
             exec_id = docker.exec_create(
-                container.container_id, command, stdin=stdin, tty=False)['Id']
+                container.container_id, command, stdin=stdin, tty=bool(tty),
+                **asked)['Id']
         # The daemon's address as seen from off this node, like attach's and
         # logs' (see _stream_url): zun-wsproxy starts the exec there.
         scheme = 'https' if self._stream_tls() else 'http'
-        return {'kind': 'docker',
-                'url': '%s://%s:%s' % (scheme,
-                                       CONF.docker.docker_remote_api_host,
-                                       CONF.docker.docker_remote_api_port),
-                'exec_id': exec_id}
+        target = {'kind': 'docker',
+                  'url': '%s://%s:%s' % (scheme,
+                                         CONF.docker.docker_remote_api_host,
+                                         CONF.docker.docker_remote_api_port),
+                  'exec_id': exec_id}
+        if tty:
+            # On a terminal the daemon sends one stream, unframed, and
+            # the proxy has to start the exec saying so.
+            target['tty'] = True
+        return target
 
     def attach_stream_target(self, context, container, logs=False):
         """Where zun-wsproxy attaches to a container over the daemon's

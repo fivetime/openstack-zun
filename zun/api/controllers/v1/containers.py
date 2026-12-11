@@ -15,6 +15,7 @@
 
 import shlex
 
+import jsonschema
 from neutronclient.common import exceptions as n_exc
 from oslo_log import log as logging
 from oslo_utils import excutils
@@ -26,6 +27,7 @@ from zun.api.controllers import base
 from zun.api.controllers import link
 from zun.api.controllers.v1 import collection
 from zun.api.controllers.v1.schemas import containers as schema
+from zun.api.controllers.v1.schemas import parameter_types
 from zun.api.controllers.v1.views import actions_view
 from zun.api.controllers.v1.views import containers_view as view
 from zun.api import utils as api_utils
@@ -256,6 +258,52 @@ def _exec_timeout(timeout, run, interactive, detach):
             '%(timeout)d was asked for') %
             {'ceiling': ceiling, 'timeout': timeout})
     return timeout
+
+
+def _session_options(stream, tty, user, workdir):
+    """What a streamed command is run with, beyond its words (1.68).
+
+    A terminal, a user, a directory and an environment, the last from the
+    request's body: an address is written to logs, and an environment is
+    where passwords are put. Only for a streamed command -- the others
+    are made by calls that have no room for them, and a command run as
+    somebody else than was asked is worse than one refused.
+    """
+    environment = None
+    # A body that says it is JSON: a form of the same parameters is what
+    # older clients send, and is read as parameters.
+    if pecan.request.body and 'json' in (pecan.request.content_type or ''):
+        try:
+            environment = (pecan.request.json or {}).get('environment')
+        except (ValueError, AttributeError):
+            raise exception.InvalidValue(_(
+                'the body of an execute is a JSON object'))
+    asked = {'tty': tty, 'user': user, 'workdir': workdir,
+             'environment': environment}
+    asked = {k: v for k, v in asked.items() if v is not None}
+    if not asked:
+        return {}
+    api_utils.version_check('tty', '1.68')
+    if 'tty' in asked:
+        try:
+            asked['tty'] = strutils.bool_from_string(tty, strict=True)
+        except ValueError:
+            raise exception.InvalidValue(_('Valid tty values are: %s') %
+                                         ', '.join(strutils.TRUE_STRINGS +
+                                                   strutils.FALSE_STRINGS))
+    if environment is not None:
+        try:
+            jsonschema.validate(environment,
+                                parameter_types.exec_environment)
+        except jsonschema.ValidationError as e:
+            raise exception.InvalidValue(_(
+                'environment is an object of names and their values: %s')
+                % e.message)
+    if not stream:
+        raise exception.InvalidValue(_(
+            'tty, user, workdir and environment are a streamed command\'s; '
+            'ask for stream=true as well'))
+    return asked
 
 
 def _stream_options(stream, stdin, run, interactive, detach=False):
@@ -1279,7 +1327,7 @@ class ContainersController(base.Controller):
                                      schema.query_param_execute_command)
     def execute(self, container_ident, run=True, interactive=False,
                 detach=False, timeout=None, stream=False, stdin=False,
-                **kwargs):
+                tty=None, user=None, workdir=None, **kwargs):
         """Execute command in a running container.
 
         :param container_ident: UUID or Name of a container.
@@ -1291,6 +1339,11 @@ class ContainersController(base.Controller):
         :param stream: Answer a proxy url at once; the command starts when
                        a client connects there (1.59).
         :param stdin: With stream, keep the command's stdin open (1.59).
+        :param tty: With stream, run the command on a terminal (1.68).
+        :param user: With stream, who to run it as (1.68).
+        :param workdir: With stream, where to run it (1.68).
+
+        The body may carry ``environment`` for a streamed command (1.68).
         """
         container = api_utils.get_resource('Container', container_ident)
         check_policy_on_container(container.as_dict(), "container:execute")
@@ -1309,6 +1362,7 @@ class ContainersController(base.Controller):
                 'be combined with an interactive session'))
         stream, stdin = _stream_options(stream, stdin, run, interactive,
                                         detach)
+        session = _session_options(stream, tty, user, workdir)
         if timeout is not None:
             api_utils.version_check('timeout', '1.57')
             timeout = _exec_timeout(timeout, run, interactive, detach)
@@ -1319,7 +1373,8 @@ class ContainersController(base.Controller):
         compute_api = pecan.request.compute_api
         if stream:
             return compute_api.container_exec_stream(
-                context, container, kwargs['command'], stdin, timeout)
+                context, container, kwargs['command'], stdin, timeout,
+                **session)
         if detach:
             return compute_api.container_exec(context, container,
                                               kwargs['command'],
