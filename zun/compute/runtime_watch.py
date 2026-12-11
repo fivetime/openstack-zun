@@ -56,6 +56,9 @@ class RuntimeWatch(object):
         self._stopped = threading.Event()
         #: The time of the last thing heard, to ask again from.
         self._since = None
+        #: What has been heard of each container and not yet acted on.
+        self._waiting = {}
+        self._lock = threading.Lock()
 
     def start(self):
         if self._thread is not None:
@@ -91,13 +94,47 @@ class RuntimeWatch(object):
             # Heard again after a reconnect, a thing already acted on
             # changes nothing: the record is as the runtime says.
             self._since = max(self._since or 0, event.get('time') or 0)
+            self._hand_on(context, event)
+
+    def _hand_on(self, context, event):
+        """Act on an event without making the next one wait for it.
+
+        Asking the runtime about a container it is restarting does not
+        return until the restart is done: three seconds while the old run
+        is cleared away and eight while the new one comes up, for one
+        container in a virtual machine, and twenty to thirty with six at
+        once (measured, 2026-12-11). Acted on one after another, every
+        other container's events waited behind that, and by the time one
+        was looked at the run it told of had come and gone: of six
+        restarted twice, four were told of once.
+
+        So each container has its own line. What one container did is
+        still acted on in the order it did it.
+        """
+        uuid = event.get('uuid')
+        with self._lock:
+            line = self._waiting.get(uuid)
+            if line is not None:
+                line.append(event)
+                return
+            self._waiting[uuid] = [event]
+        threading.Thread(target=self._work_through, args=(context, uuid),
+                         daemon=True, name='runtime-watch-%s' % uuid).start()
+
+    def _work_through(self, context, uuid):
+        while True:
+            with self._lock:
+                line = self._waiting.get(uuid)
+                if not line:
+                    self._waiting.pop(uuid, None)
+                    return
+                event = line.pop(0)
             try:
                 self.heard(context, event)
             except Exception as exc:                        # noqa: BLE001
                 LOG.warning('Could not act on %(action)s of %(uuid)s: '
                             '%(err)s', {'action': event.get('action'),
-                                        'uuid': event.get('uuid'),
-                                        'err': exc})
+                                        'uuid': uuid, 'err': exc})
 
     def heard(self, context, event):
         """Bring one container's record to what the runtime says now."""

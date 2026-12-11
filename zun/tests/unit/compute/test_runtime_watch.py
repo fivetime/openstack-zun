@@ -17,6 +17,8 @@ was reported ended 61 seconds after it ended, and of two restarts under
 `on-failure:2` one was reported.
 """
 
+import threading
+import time
 from unittest import mock
 
 from zun.common import consts
@@ -171,6 +173,67 @@ class TestActingOnIt(base.TestCase):
         self.driver.show.assert_not_called()
 
 
+def _until_idle(watch, seconds=5):
+    ends = time.time() + seconds
+    while watch._waiting and time.time() < ends:
+        time.sleep(0.01)
+    assert not watch._waiting, 'still acting on %s' % watch._waiting
+
+
+class TestEachContainerHasItsOwnLine(base.TestCase):
+    """One container being restarted does not hold up the rest.
+
+    Asking the runtime about a container it is restarting waits for the
+    restart, twenty seconds and more on a busy node. With one line for
+    all, four of six containers restarted twice were told of once
+    (production, 2026-12-11).
+    """
+
+    def setUp(self):
+        super(TestEachContainerHasItsOwnLine, self).setUp()
+        self.watch = runtime_watch.RuntimeWatch(mock.Mock(), 'node1')
+        self.watch._since = 1.0
+        self.held = threading.Event()
+        self.addCleanup(self.held.set)
+        self.acted = []
+
+    def _heard(self, context, event):
+        if event['uuid'] == 'slow' and event['action'] == 'die':
+            self.held.wait(5)
+        self.acted.append((event['uuid'], event['action']))
+
+    def _listen(self, *events):
+        self.watch.driver.runtime_events.return_value = iter(
+            [dict(e, time=2.0) for e in events])
+        with mock.patch.object(self.watch, 'heard',
+                               side_effect=self._heard):
+            self.watch._listen()
+            ends = time.time() + 5
+            while ('quick', 'die') not in self.acted and time.time() < ends:
+                time.sleep(0.01)
+            before = list(self.acted)
+            self.held.set()
+            _until_idle(self.watch)
+        return before
+
+    def test_another_containers_event_does_not_wait(self):
+        before = self._listen({'uuid': 'slow', 'action': 'die'},
+                              {'uuid': 'quick', 'action': 'die'})
+
+        # Acted on while the first was still being asked about.
+        self.assertEqual([('quick', 'die')], before)
+
+    def test_one_containers_events_keep_their_order(self):
+        self._listen({'uuid': 'slow', 'action': 'die'},
+                     {'uuid': 'slow', 'action': 'start'},
+                     {'uuid': 'quick', 'action': 'die'},
+                     {'uuid': 'slow', 'action': 'health_status'})
+
+        self.assertEqual(
+            [('slow', 'die'), ('slow', 'start'), ('slow', 'health_status')],
+            [a for a in self.acted if a[0] == 'slow'])
+
+
 class TestListening(base.TestCase):
 
     def test_one_that_cannot_be_acted_on_does_not_end_the_listening(self):
@@ -189,8 +252,9 @@ class TestListening(base.TestCase):
 
         with mock.patch.object(watch, 'heard', side_effect=heard):
             watch._listen()
+            _until_idle(watch)
 
-        self.assertEqual(['a', 'b'], acted)
+        self.assertEqual(['a', 'b'], sorted(acted))
         # Asked again from the last thing heard, not from the beginning.
         self.assertEqual(7.0, watch._since)
 
