@@ -1817,6 +1817,20 @@ class DockerDriver(driver.BaseDriver, driver.ContainerDriver,
         except ValueError:
             return None
 
+    @staticmethod
+    def _same_second(one, other):
+        """Whether two moments are one, as far as the record can tell.
+
+        The record keeps whole seconds and gives them back with a zone;
+        the runtime's are to the microsecond and without. Compared as
+        they come they never match, and a container restarted once would
+        be written at every look for ever after.
+        """
+        if one is None or other is None:
+            return one is other
+        return (one.replace(tzinfo=None, microsecond=0) ==
+                other.replace(tzinfo=None, microsecond=0))
+
     def _populate_what_the_runtime_did(self, container, response, force):
         """The restarts and the endings nobody asked for.
 
@@ -1841,11 +1855,16 @@ class DockerDriver(driver.BaseDriver, driver.ContainerDriver,
 
         count = response.get('RestartCount')
         if isinstance(count, int):
-            if count > (held('restart_count') or 0):
+            if count > 0 and state.get('Running') and \
+                    not state.get('Restarting'):
                 # Started again by the runtime: when it runs from is when
                 # the runtime says, which no operation of ours recorded.
+                # Read at every look and not only the one that finds the
+                # count gone up: the runtime counts a restart before the
+                # next run is up, and that look has the old run's start.
                 started = self._when(state.get('StartedAt'))
-                if started is not None and state.get('Running'):
+                if started is not None and not self._same_second(
+                        started, held('started_at')):
                     container.started_at = started
             if count != held('restart_count'):
                 container.restart_count = count

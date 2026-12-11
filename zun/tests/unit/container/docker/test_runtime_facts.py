@@ -101,6 +101,31 @@ class TestWhatTheRuntimeDid(base.DriverTestCase):
             datetime.datetime(2026, 12, 11, 1, 40, 12, 500000),
             container.finished_at)
 
+    def test_the_next_run_is_read_at_the_look_after_the_count(self):
+        # The look that found the count gone up was between runs. This
+        # one finds the run, with nothing counted since.
+        container = _populate({'State': {
+            'Status': 'running', 'Running': True, 'ExitCode': 0,
+            'StartedAt': '2026-12-11T01:40:24.093Z',
+            'FinishedAt': '2026-12-11T01:40:12.5Z'}, 'RestartCount': 1},
+            restart_count=1, exit_code=1,
+            started_at=datetime.datetime(2026, 12, 11, 1, 40, 7))
+
+        self.assertEqual(
+            datetime.datetime(2026, 12, 11, 1, 40, 24, 93000),
+            container.started_at)
+
+    def test_between_runs_the_old_runs_start_is_left(self):
+        container = _populate({'State': {
+            'Status': 'restarting', 'Running': True, 'Restarting': True,
+            'ExitCode': 1, 'StartedAt': '2026-12-11T01:40:08Z',
+            'FinishedAt': '2026-12-11T01:40:12.5Z'}, 'RestartCount': 1},
+            restart_count=0, exit_code=None,
+            started_at=datetime.datetime(2026, 12, 11, 1, 40, 7))
+
+        self.assertEqual(datetime.datetime(2026, 12, 11, 1, 40, 7),
+                         container.started_at)
+
     def test_started_again_runs_from_when_docker_says(self):
         container = _populate({'State': {
             'Status': 'running', 'Running': True, 'ExitCode': 0,
@@ -167,7 +192,10 @@ class TestTheSyncFindsARestart(base.DriverTestCase):
     def test_one_that_was_not_restarted_is_not_written(self):
         container = obj_utils.get_test_container(
             self.context, status='Running', host='host1', restart_count=2,
-            restart_policy={'Name': 'always', 'MaximumRetryCount': '0'})
+            restart_policy={'Name': 'always', 'MaximumRetryCount': '0'},
+            # As the record gives it back: whole seconds, with a zone.
+            started_at=datetime.datetime(2026, 12, 11, 1, 40, 24,
+                                         tzinfo=datetime.timezone.utc))
 
         save = self._sync(container, 'Running', {
             'State': {'Running': True, 'ExitCode': 0,

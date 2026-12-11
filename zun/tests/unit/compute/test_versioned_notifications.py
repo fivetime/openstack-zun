@@ -12,6 +12,7 @@
 
 """The versioned notifications: what is sent, where, and in what shape."""
 
+import datetime
 from unittest import mock
 
 from zun.common import consts
@@ -449,6 +450,13 @@ class TestSaveReportsThePreviousRow(base.DbTestCase):
         self.assertEqual(1, write({'status_detail': 'Exited(3)'}))
         self.assertEqual(2, write({'status': consts.RUNNING,
                                    'restart_count': 1}))
+        # The run the restart led to, found at a later look: nothing
+        # else moved, and it is a restart to whoever reads this.
+        began = datetime.datetime(2026, 12, 11, 4, 34, 21)
+        self.assertEqual(3, write({'started_at': began}))
+        # The same moment given back with a zone is the same moment.
+        self.assertEqual(3, write({'started_at': began.replace(
+            tzinfo=datetime.timezone.utc)}))
 
     def test_a_save_learns_the_number_its_write_took(self):
         record = utils.create_test_container(context=self.context,

@@ -127,6 +127,43 @@ class TestWhyAStateChanged(base.VersionedTestCase):
         self.assertEqual('restarted', moved['reason'])
         self.assertEqual(3, data['restart_count'])
 
+    def test_a_restart_decided_on_is_not_yet_a_restart(self):
+        # The runtime had counted the restart and not begun the run: one
+        # more restart, the first run's start, the ending just read.
+        # Told as `restarted`, a container restarted twice was said to
+        # have been three times (production, 2026-12-11).
+        first = STARTED - datetime.timedelta(seconds=30)
+        data, moved = self._update(
+            {'status': consts.RUNNING, 'restart_count': 0,
+             'started_at': first, 'finished_at': None},
+            status=consts.RUNNING, restart_count=1, exit_code=1,
+            started_at=first, finished_at=ENDED)
+
+        self.assertEqual('restarting', moved['reason'])
+        self.assertEqual(data['finished_at'], data['occurred_at'])
+
+    def test_that_a_run_ended_is_told_once(self):
+        # ...and the look after it, which finds it between runs.
+        first = STARTED - datetime.timedelta(seconds=30)
+        _data_, moved = self._update(
+            {'status': consts.RUNNING, 'restart_count': 1,
+             'started_at': first, 'finished_at': ENDED},
+            status=consts.RESTARTING, restart_count=1, exit_code=1,
+            started_at=first, finished_at=ENDED)
+
+        self.assertIsNone(moved['reason'])
+
+    def test_the_run_after_it_is_the_restart(self):
+        first = STARTED - datetime.timedelta(seconds=30)
+        again = ENDED + datetime.timedelta(seconds=4)
+        data, moved = self._update(
+            {'status': consts.RUNNING, 'restart_count': 1,
+             'started_at': first, 'finished_at': ENDED},
+            status=consts.RUNNING, restart_count=1, exit_code=1,
+            started_at=again, finished_at=ENDED)
+
+        self.assertEqual('restarted', moved['reason'])
+
     def test_up_again_after_being_stopped_with_nobody_asking(self):
         # A daemon that came back and honoured `always`: what csp has to
         # see to stop again a container it stopped.

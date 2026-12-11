@@ -633,11 +633,30 @@ def reason_for(container, before):
         return REASON_OPERATION
     was, now = before.get('status'), container.status
     restarts = _held(container, 'restart_count') or 0
-    if restarts > (before.get('restart_count') or 0) and \
-            now == consts.RUNNING:
+    counted = restarts > (before.get('restart_count') or 0)
+    started = _held(container, 'started_at')
+    finished = _held(container, 'finished_at')
+    ended = finished is not None and _differ(finished,
+                                             before.get('finished_at'))
+    if was == now == consts.RUNNING:
+        # Running at one look and running at the next. It was restarted
+        # between only if the run it is on began after the last one
+        # ended. The runtime counts a restart when it decides on it,
+        # before the next run is up, and a look in that moment finds one
+        # more restart and the old run's start: told as a restart, it
+        # was one restart more than there were, timed when the container
+        # was first started (production, 2026-12-11: three for two).
+        again = _differ(started, before.get('started_at')) and \
+            _after(started, finished)
+        if again and (counted or restarts):
+            return REASON_RESTARTED
+        if counted or (ended and restarts):
+            return REASON_RESTARTING if ended else None
+    elif counted and now == consts.RUNNING:
         return REASON_RESTARTED
     if was in _UP and now == consts.RESTARTING and was != now:
-        return REASON_RESTARTING
+        # Unless that this run ended has been told already.
+        return REASON_RESTARTING if ended or not finished else None
     if was in _UP and now == consts.STOPPED:
         return (REASON_OOM if _held(container, 'oom_killed')
                 else REASON_EXITED)
@@ -646,6 +665,22 @@ def reason_for(container, before):
     if was == now and _held(container, 'health') != before.get('health'):
         return REASON_HEALTH
     return None
+
+
+def _plain(stamp):
+    return stamp.replace(tzinfo=None) if getattr(
+        stamp, 'tzinfo', None) else stamp
+
+
+def _differ(one, other):
+    return _plain(one) != _plain(other)
+
+
+def _after(started, finished):
+    """Whether a run that started then began after an ending then."""
+    if started is None:
+        return False
+    return finished is None or _plain(started) > _plain(finished)
 
 
 def _occurred_at(container, reason):

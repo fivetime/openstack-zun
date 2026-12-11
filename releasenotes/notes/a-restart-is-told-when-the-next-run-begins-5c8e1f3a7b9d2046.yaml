@@ -1,0 +1,13 @@
+---
+fixes:
+  - |
+    A container restarted under its policy was sometimes said to have
+    been restarted once more than it was: the runtime counts a restart
+    when it decides on it, before the next run is up, and a look in that
+    moment was told as ``restarted``, timed when the container was first
+    started. A ``container.update`` now says ``restarted`` only when the
+    run it is on began after the last one ended; the look between runs
+    says ``restarting``, once.
+  - |
+    A write that changes only when a container's run began or ended
+    takes the next ``sequence`` number.

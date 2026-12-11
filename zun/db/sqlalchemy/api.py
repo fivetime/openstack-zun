@@ -53,7 +53,19 @@ _PREVIOUS_FIELDS = ('status', 'task_state', 'container_id', 'exit_code',
 #: reader of its notifications: a write that moves one of them takes the
 #: next number in the container's sequence.
 _SEQUENCED_FIELDS = ('status', 'task_state', 'exit_code', 'restart_count',
-                     'oom_killed', 'health', 'cpu', 'memory', 'disk')
+                     'oom_killed', 'health', 'cpu', 'memory', 'disk',
+                     # A run that began or ended is a change of its own:
+                     # a restart may be told by nothing else, and a
+                     # reader that keeps one event per number would drop
+                     # it as the one before.
+                     'started_at', 'finished_at')
+
+
+def _moved(new, old):
+    """Whether a write changes a value, a moment's zone aside."""
+    if hasattr(new, 'tzinfo') and hasattr(old, 'tzinfo'):
+        return new.replace(tzinfo=None) != old.replace(tzinfo=None)
+    return new != old
 
 
 def get_backend():
@@ -310,7 +322,7 @@ class Connection(object):
             previous = {k: ref[k] for k in _PREVIOUS_FIELDS}
             # Numbered here, where the lock is: two writes cannot take the
             # same number, and the numbers go the way the writes went.
-            if any(k in values and values[k] != ref[k]
+            if any(k in values and _moved(values[k], ref[k])
                    for k in _SEQUENCED_FIELDS):
                 values = dict(values, sequence=(ref['sequence'] or 0) + 1)
             ref.update(values)
