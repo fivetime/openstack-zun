@@ -62,6 +62,39 @@ class ZunObjectSerializer(ovoo_base.VersionedObjectSerializer):
     # Base class to use for object hydration
     OBJ_BASE_CLASS = ZunObject
 
+    def _process_object(self, context, objprim):
+        """Read an object of a newer minor version as the one known here.
+
+        There is nothing to ask for a backport, so the alternative is to
+        refuse it -- and during a rollout that is every request between
+        an API and a node on different sides of it. A minor version only
+        adds: the fields known here mean what they meant, and the ones
+        that are not are passed over, as they are when the number is the
+        same. A different major version is still refused, and where there
+        is something to ask it is asked, as it always was.
+        """
+        prefix = self.OBJ_BASE_CLASS.OBJ_SERIAL_NAMESPACE
+        if self.OBJ_BASE_CLASS.indirection_api is None:
+            known = ZunObjectRegistry.obj_classes().get(
+                objprim.get('%s.name' % prefix), [])
+            sent = str(objprim.get('%s.version' % prefix, ''))
+            if known and self._is_ahead(sent, known[0].VERSION):
+                objprim = dict(objprim)
+                objprim['%s.version' % prefix] = known[0].VERSION
+        return super(ZunObjectSerializer, self)._process_object(
+            context, objprim)
+
+    @staticmethod
+    def _is_ahead(sent, known):
+        """Whether `sent` is the same major version and a later minor."""
+        try:
+            sent = [int(part) for part in sent.split('.')[:2]]
+            known = [int(part) for part in known.split('.')[:2]]
+        except ValueError:
+            return False
+        return (len(sent) == 2 and len(known) == 2 and
+                sent[0] == known[0] and sent[1] > known[1])
+
 
 class ObjectListBase(ovoo_base.ObjectListBase):
     # NOTE: These are for transition to using the oslo

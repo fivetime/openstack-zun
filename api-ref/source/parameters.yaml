@@ -1125,6 +1125,28 @@ health:
   in: body
   required: true
   type: string
+restart_count:
+  description: |
+    How often the runtime started the container again under its restart
+    policy. Null when not known. New in microversion 1.65.
+  in: body
+  required: true
+  type: integer
+oom_killed:
+  description: |
+    Whether the container's process last ended for want of memory. Null
+    where the runtime cannot tell, which is the case for a container in
+    its own virtual machine. New in microversion 1.65.
+  in: body
+  required: true
+  type: boolean
+finished_at:
+  description: |
+    When the container's process last ended. Null for one that never
+    has. New in microversion 1.65.
+  in: body
+  required: true
+  type: string
 user:
   description: |
     Which user the container's process runs as, in the shapes docker

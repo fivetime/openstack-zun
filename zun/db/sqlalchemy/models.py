@@ -172,6 +172,16 @@ class Container(Base):
     # script against it; without it `docker run false` looks like success.
     exit_code = Column(Integer, nullable=True)
     health = Column(String(16), nullable=True)
+    # What the runtime did by itself, which nobody asked for and so no
+    # operation records: how often it started the process again, whether
+    # the process last ended for want of memory (null where the runtime
+    # cannot tell), and when it last ended.
+    restart_count = Column(Integer, nullable=True)
+    oom_killed = Column(Boolean, nullable=True)
+    finished_at = Column(DateTime, nullable=True)
+    # Counts the changes a notification reports, under the row's lock, so
+    # two of them can be put in order whatever order they arrive in.
+    sequence = Column(Integer, nullable=True)
     # Which user the container's process runs as, as docker writes it:
     # `uid`, `uid:gid`, `name` or `name:group`.
     user = Column(String(255), nullable=True)

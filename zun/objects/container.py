@@ -105,6 +105,11 @@ class ContainerBase(base.ZunPersistentObject, base.ZunObject):
         'swap': fields.IntegerField(nullable=True),
         'exit_code': fields.IntegerField(nullable=True),
         'health': fields.StringField(nullable=True),
+        'restart_count': fields.IntegerField(nullable=True),
+        'oom_killed': fields.BooleanField(nullable=True),
+        'finished_at': fields.DateTimeField(tzinfo_aware=False,
+                                            nullable=True),
+        'sequence': fields.IntegerField(nullable=True),
         'user': fields.StringField(nullable=True),
         'dns': fields.ListOfStringsField(nullable=True),
         'dns_search': fields.ListOfStringsField(nullable=True),
@@ -316,6 +321,12 @@ class ContainerBase(base.ZunPersistentObject, base.ZunObject):
                 self, 'cni_metadata', self.cni_metadata)
         row = dbapi.update_container(context, self.container_type,
                                      self.uuid, updates)
+        # The number this write took, if it took one: this copy sends the
+        # notification and has to say which it is.
+        taken = getattr(row, 'sequence', None)
+        if isinstance(taken, int):
+            self.sequence = taken
+            self.obj_reset_changes(['sequence'])
         # The row as it was before this write, read under the same lock the
         # write took: a versioned update says what the state was, and only
         # the database knows that -- this copy may have come over RPC.
@@ -485,6 +496,15 @@ class Container(ContainerBase):
     #               as, which was being asked for and answered with root
     # Version 1.52: Add dns_options, extra_hosts, ulimits, shm_size,
     #               read_only, init, group_add, oom_score_adj, tmpfs
+    # ⚠️ Still 1.52 with restart_count, oom_killed, finished_at and
+    #    sequence added (2026-12-11), on purpose. A node at 1.52 refuses a
+    #    1.53 outright -- nothing here backports one -- so for as long as
+    #    a rollout takes, every request between an API and a node on
+    #    different sides of it is lost. Under the same number the older
+    #    side reads the fields it knows and passes over the rest, and the
+    #    newer finds the new ones unset, which the code that reads them
+    #    allows for. The serializer now takes a newer minor version the
+    #    same way (objects/base.py), so the next addition can count again.
     VERSION = '1.52'
 
     container_type = consts.TYPE_CONTAINER
@@ -503,6 +523,7 @@ class Capsule(ContainerBase):
     # Version 1.8: Inherits health from ContainerBase
     # Version 1.9: Inherits user from ContainerBase
     # Version 1.10: Inherits the API 1.53 create options from ContainerBase
+    # ⚠️ Still 1.10 with ContainerBase's four new fields: see Container.
     VERSION = '1.10'
 
     container_type = consts.TYPE_CAPSULE
@@ -553,6 +574,7 @@ class CapsuleContainer(ContainerBase):
     # Version 1.8: Inherits health from ContainerBase
     # Version 1.9: Inherits user from ContainerBase
     # Version 1.10: Inherits the API 1.53 create options from ContainerBase
+    # ⚠️ Still 1.10 with ContainerBase's four new fields: see Container.
     VERSION = '1.10'
 
     container_type = consts.TYPE_CAPSULE_CONTAINER
@@ -588,6 +610,7 @@ class CapsuleInitContainer(ContainerBase):
     # Version 1.8: Inherits health from ContainerBase
     # Version 1.9: Inherits user from ContainerBase
     # Version 1.10: Inherits the API 1.53 create options from ContainerBase
+    # ⚠️ Still 1.10 with ContainerBase's four new fields: see Container.
     VERSION = '1.10'
 
     container_type = consts.TYPE_CAPSULE_INIT_CONTAINER

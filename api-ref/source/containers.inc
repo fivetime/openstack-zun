@@ -108,6 +108,9 @@ Response
   - status_detail: status_detail
   - exit_code: exit_code
   - health: health
+  - restart_count: restart_count
+  - oom_killed: oom_killed
+  - finished_at: finished_at
   - user: user
   - exposed_ports: exposed_ports-response
   - started_at: started_at
@@ -205,6 +208,9 @@ Response
   - status_detail: status_detail
   - exit_code: exit_code
   - health: health
+  - restart_count: restart_count
+  - oom_killed: oom_killed
+  - finished_at: finished_at
   - user: user
   - exposed_ports: exposed_ports-response
   - started_at: started_at
@@ -293,6 +299,9 @@ Response
   - status_detail: status_detail
   - exit_code: exit_code
   - health: health
+  - restart_count: restart_count
+  - oom_killed: oom_killed
+  - finished_at: finished_at
   - user: user
   - exposed_ports: exposed_ports-response
   - started_at: started_at
@@ -521,6 +530,9 @@ Return new container with updated attributes.
   - status_detail: status_detail
   - exit_code: exit_code
   - health: health
+  - restart_count: restart_count
+  - oom_killed: oom_killed
+  - finished_at: finished_at
   - user: user
   - exposed_ports: exposed_ports-response
   - started_at: started_at
@@ -839,6 +851,9 @@ Response
   - status_detail: status_detail
   - exit_code: exit_code
   - health: health
+  - restart_count: restart_count
+  - oom_killed: oom_killed
+  - finished_at: finished_at
   - user: user
   - exposed_ports: exposed_ports-response
   - started_at: started_at

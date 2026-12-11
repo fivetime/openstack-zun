@@ -45,7 +45,15 @@ CONF = zun.conf.CONF
 _CONTEXT = threading.local()
 
 #: What update_container reports a container held before the write.
-_PREVIOUS_FIELDS = ('status', 'task_state', 'container_id', 'exit_code')
+_PREVIOUS_FIELDS = ('status', 'task_state', 'container_id', 'exit_code',
+                    'restart_count', 'oom_killed', 'health', 'finished_at',
+                    'started_at', 'sequence')
+
+#: The fields whose change is a change of the container's state, to a
+#: reader of its notifications: a write that moves one of them takes the
+#: next number in the container's sequence.
+_SEQUENCED_FIELDS = ('status', 'task_state', 'exit_code', 'restart_count',
+                     'oom_killed', 'health', 'cpu', 'memory', 'disk')
 
 
 def get_backend():
@@ -300,6 +308,11 @@ class Connection(object):
             # these and the update: a versioned notification reports the
             # state a container moved from.
             previous = {k: ref[k] for k in _PREVIOUS_FIELDS}
+            # Numbered here, where the lock is: two writes cannot take the
+            # same number, and the numbers go the way the writes went.
+            if any(k in values and values[k] != ref[k]
+                   for k in _SEQUENCED_FIELDS):
+                values = dict(values, sequence=(ref['sequence'] or 0) + 1)
             ref.update(values)
         ref.zun_previous = previous
         return ref

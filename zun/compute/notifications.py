@@ -256,7 +256,7 @@ def notify_state_change(context, container, changes, before=None):
     """
     changed = [k for k in ('status', 'task_state', 'cpu', 'memory', 'disk')
                if k in changes]
-    if (changed or 'exit_code' in changes) and \
+    if (changed or any(k in changes for k in _RUNTIME_FIELDS)) and \
             _moved(container, changes, before):
         _versioned_update(context, container, before)
     if 'container_id' in changes:
@@ -398,6 +398,29 @@ def _when(value):
     return value
 
 
+def _held(container, field):
+    """A field's value, or None for one this copy was not given.
+
+    A copy built by hand or come from an older node has fields it was
+    never handed, and reading one of those is an error, not a None.
+    """
+    try:
+        if not container.obj_attr_is_set(field):
+            return None
+    except AttributeError:
+        pass
+    return getattr(container, field, None)
+
+
+def _precisely(value):
+    """A time as ISO 8601 UTC to the microsecond, or None."""
+    if not value or not hasattr(value, 'strftime'):
+        return None
+    if value.tzinfo is not None:
+        value = value.astimezone(datetime.timezone.utc).replace(tzinfo=None)
+    return value.strftime('%Y-%m-%dT%H:%M:%S.%fZ')
+
+
 def _device_names(container):
     """Port id -> the host-side interface the CNI plugin made for it.
 
@@ -492,6 +515,14 @@ def _versioned_fields(context, container, parent=None):
         'launched_at': _when(container.started_at),
         'terminated_at': None,
         'updated_at': _when(getattr(container, 'updated_at', None)),
+        # When the thing told of happened; whoever builds the payload
+        # for something the runtime did puts the runtime's time here.
+        'occurred_at': _precisely(timeutils.utcnow()),
+        'finished_at': _precisely(_held(container, 'finished_at')),
+        'restart_count': _held(container, 'restart_count'),
+        'oom_killed': _held(container, 'oom_killed'),
+        'health': _held(container, 'health'),
+        'sequence': _held(container, 'sequence'),
     }
 
 
@@ -565,8 +596,65 @@ def _moved(container, changes, before):
         return True
     return (container.status != before.get('status') or
             container.task_state != before.get('task_state') or
-            ('exit_code' in changes and
-             container.exit_code != before.get('exit_code')))
+            any(k in changes and _held(container, k) != before.get(k)
+                for k in _RUNTIME_FIELDS))
+
+
+#: What the runtime does to a container by itself, each a change worth a
+#: message: it ended, it was started again, its healthcheck concluded
+#: something else.
+_RUNTIME_FIELDS = ('exit_code', 'restart_count', 'oom_killed', 'health')
+
+#: Why a container's state changed. A reader takes a value it does not
+#: know for none, so values are added and never given another meaning.
+REASON_OPERATION = 'operation'      # somebody asked for it
+REASON_EXITED = 'exited'            # its process ended by itself
+REASON_OOM = 'oom'                  # ... for want of memory
+REASON_RESTARTING = 'restarting'    # ended, the runtime about to restart it
+REASON_RESTARTED = 'restarted'      # started again by the runtime
+REASON_HEALTH = 'health'            # its healthcheck concluded otherwise
+
+_UP = (consts.RUNNING, consts.RESTARTING, consts.PAUSED)
+
+
+def reason_for(container, before):
+    """Which of the above a save was, or None.
+
+    An operation holds a task state while it works, before the write or
+    after it, and what the process does under one is the operation's
+    doing: a stop that ends the process is a stop, not an exit. That it
+    is judged from the row as it was under the write's own lock is what
+    keeps the two apart -- a stop that has finished has already written
+    Stopped, and a look at the runtime afterwards finds nothing changed.
+    """
+    if not before:
+        return None
+    if container.task_state or before.get('task_state'):
+        return REASON_OPERATION
+    was, now = before.get('status'), container.status
+    restarts = _held(container, 'restart_count') or 0
+    if restarts > (before.get('restart_count') or 0) and \
+            now == consts.RUNNING:
+        return REASON_RESTARTED
+    if was in _UP and now == consts.RESTARTING and was != now:
+        return REASON_RESTARTING
+    if was in _UP and now == consts.STOPPED:
+        return (REASON_OOM if _held(container, 'oom_killed')
+                else REASON_EXITED)
+    if was in (consts.STOPPED, consts.RESTARTING) and now == consts.RUNNING:
+        return REASON_RESTARTED
+    if was == now and _held(container, 'health') != before.get('health'):
+        return REASON_HEALTH
+    return None
+
+
+def _occurred_at(container, reason):
+    """When what a reason names happened, by the runtime's clock."""
+    if reason in (REASON_EXITED, REASON_OOM, REASON_RESTARTING):
+        return _precisely(_held(container, 'finished_at'))
+    if reason == REASON_RESTARTED:
+        return _precisely(_held(container, 'started_at'))
+    return None
 
 
 def _versioned_update(context, container, before):
@@ -575,13 +663,18 @@ def _versioned_update(context, container, before):
     from zun.notifications import objects as payloads
     before = before or {}
     try:
+        reason = reason_for(container, before)
+        found = _versioned_fields(context, container)
+        found['occurred_at'] = (_occurred_at(container, reason) or
+                                found['occurred_at'])
         payload = payloads.ContainerUpdatePayload(
             state_update=payloads.ContainerStateUpdatePayload(
                 old_state=_lower(before.get('status')),
                 state=_lower(container.status),
                 old_task_state=before.get('task_state'),
-                new_task_state=container.task_state),
-            **_versioned_fields(context, container))
+                new_task_state=container.task_state,
+                reason=reason),
+            **found)
         _emit(context, container, _event_type(container, 'update'), payload)
     except Exception as send_error:                         # noqa: BLE001
         LOG.warning('could not send versioned %s for %s: %s',

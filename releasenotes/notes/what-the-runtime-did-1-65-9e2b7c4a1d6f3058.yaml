@@ -1,0 +1,31 @@
+---
+features:
+  - |
+    API 1.65: a container says ``restart_count``, ``oom_killed`` and
+    ``finished_at`` -- how often the runtime started it again under its
+    restart policy, whether its process last ended for want of memory, and
+    when it last ended. ``oom_killed`` is null where the runtime cannot
+    tell, which is the case for a container in its own virtual machine.
+  - |
+    The versioned ``container.update`` says why a state changed
+    (``state_update.reason``: ``operation``, ``exited``, ``oom``,
+    ``restarting``, ``restarted``, ``health``, or null), when the thing
+    happened by the runtime's clock (``occurred_at``, to the microsecond)
+    and which of the container's changes it is (``sequence``), and carries
+    ``restart_count``, ``oom_killed``, ``health`` and ``finished_at``. A
+    change of any of the last three, or of the restart count, is now
+    reported. The payloads are 1.1; nothing was removed or renamed.
+fixes:
+  - |
+    A container being restarted by its policy reported the exit code 0
+    for the run that had just ended.
+  - |
+    An object one minor version ahead of what a service knows is read for
+    the fields it knows instead of being refused, so an API and a compute
+    node on different sides of an upgrade keep talking.
+upgrade:
+  - |
+    Database migration ``c4d8e2f6a1b3`` adds four nullable columns to
+    ``container``. The ``Container`` and capsule object versions are
+    deliberately unchanged by this release so that it can be rolled node
+    by node.

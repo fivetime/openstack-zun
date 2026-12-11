@@ -126,7 +126,7 @@ class TestAction(VersionedTestCase):
         name, data = _data(call)
         self.assertEqual('ContainerActionPayload', name)
         self.assertEqual('zun', call[0][2]['zun_object.namespace'])
-        self.assertEqual('1.0', call[0][2]['zun_object.version'])
+        self.assertEqual('1.1', call[0][2]['zun_object.version'])
         self.assertIsNone(data['fault'])
 
     def test_it_carries_nova_field_names(self):
@@ -283,7 +283,8 @@ class TestUpdate(VersionedTestCase):
         self.assertEqual('ContainerUpdatePayload', name)
         self.assertEqual(
             {'old_state': 'running', 'state': 'stopped',
-             'old_task_state': None, 'new_task_state': None},
+             'old_task_state': None, 'new_task_state': None,
+             'reason': 'exited'},
             data['state_update']['zun_object.data'])
         self.assertEqual('shutdown', data['power_state'])
 
@@ -421,8 +422,49 @@ class TestSaveReportsThePreviousRow(base.DbTestCase):
 
         self.assertEqual({'status': consts.RUNNING, 'task_state': None,
                           'container_id': record.container_id,
-                          'exit_code': record.exit_code},
+                          'exit_code': record.exit_code,
+                          'restart_count': None, 'oom_killed': None,
+                          'health': None, 'finished_at': None,
+                          'started_at': record.started_at,
+                          'sequence': None},
                          row.zun_previous)
+
+    def test_a_change_of_state_takes_the_next_number(self):
+        # Notifications of one container arrive through several
+        # partitions; the number is what puts them back in order.
+        record = utils.create_test_container(context=self.context,
+                                             status=consts.RUNNING,
+                                             task_state=None)
+
+        def write(values):
+            return self.dbapi.update_container(
+                self.context, consts.TYPE_CONTAINER, record.uuid,
+                values).sequence
+
+        self.assertEqual(1, write({'status': consts.STOPPED,
+                                   'exit_code': 3}))
+        # Written again as it is: nothing changed, nothing is numbered.
+        self.assertEqual(1, write({'status': consts.STOPPED,
+                                   'exit_code': 3}))
+        self.assertEqual(1, write({'status_detail': 'Exited(3)'}))
+        self.assertEqual(2, write({'status': consts.RUNNING,
+                                   'restart_count': 1}))
+
+    def test_a_save_learns_the_number_its_write_took(self):
+        record = utils.create_test_container(context=self.context,
+                                             status=consts.RUNNING,
+                                             task_state=None)
+        container = objects.Container.get_by_uuid(self.context, record.uuid)
+        container.status = consts.STOPPED
+        container.exit_code = 3
+
+        with mock.patch.object(rpc, 'get_versioned_notifier') as notifier:
+            container.save(self.context)
+
+        self.assertEqual(1, container.sequence)
+        _name, data = _data(notifier.return_value.info.call_args)
+        self.assertEqual(1, data['sequence'])
+        self.assertEqual({}, container.obj_get_changes())
 
     def test_save_hands_it_to_the_notification(self):
         record = utils.create_test_container(context=self.context,

@@ -338,10 +338,10 @@ class TestObject(test_base.TestCase, _TestObject):
 # For more information on object version testing, read
 # https://docs.openstack.org/zun/latest/
 object_data = {
-    'Capsule': '1.10-edd369bb860860bcfbc4105213d96945',
-    'CapsuleContainer': '1.10-92423e7afc2d0e247950ee1bfec5d327',
-    'CapsuleInitContainer': '1.10-92423e7afc2d0e247950ee1bfec5d327',
-    'Container': '1.52-410dfe7d51b691abdac909fc42a5d52e',
+    'Capsule': '1.10-8cacc240972d168d4eb9a978a6249f03',
+    'CapsuleContainer': '1.10-97a700b70995cfd585599ff494bbd18c',
+    'CapsuleInitContainer': '1.10-97a700b70995cfd585599ff494bbd18c',
+    'Container': '1.52-1c09285276c4c9b4555553f5d97b6a84',
     'Cpuset': '1.0-06c4e6335683c18b87e2e54080f8c341',
     'Volume': '1.0-034768f2f5c5e89acb5ee45c6d3f3403',
     'VolumeMapping': '1.8-08c5cb727aa9969de1db72da5db7edb8',
@@ -367,9 +367,9 @@ object_data = {
     'Registry': '1.0-9fddfae03f3ca052cc26c924642b9268',
     'RequestGroup': '1.0-5e08d68d0a63b729778340d608ec4eae',
     # zun/notifications/objects.py: what a versioned notification carries.
-    'ContainerActionPayload': '1.0-7431e24eaaed85f3af534bb21100c1b6',
-    'ContainerStateUpdatePayload': '1.0-a934d04e1b314318e42e8062647edd11',
-    'ContainerUpdatePayload': '1.0-307480374271b04cb80b04ff897d4986',
+    'ContainerActionPayload': '1.1-2d22c1f69921310af7ff953660c4a06d',
+    'ContainerStateUpdatePayload': '1.1-3faa017e152e436a1bfe1cee8125d379',
+    'ContainerUpdatePayload': '1.1-d155f805915bd1db5621945abaab102e',
     'ExceptionPayload': '1.0-f588e6166977aa92e065a2ff1b94d24c',
     'HeldPayload': '1.0-32b3c64e651529012734ff91562d81db',
     'IpPayload': '1.0-1dcd7e48ab1c5631fde1963159d6981d',

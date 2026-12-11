@@ -324,3 +324,22 @@ user documentation.
   Cinder does not have is refused with 400 and nothing is left behind. A
   mount that names an existing volume ('source') or is of type 'bind' is
   refused with it, and so is a request of an older version.
+
+1.65
+----
+
+  Add ``restart_count``, ``oom_killed`` and ``finished_at`` to the
+  container.
+
+  What a runtime does to a container by itself was read by nothing: a
+  container restarted under its policy said nothing of how often, one
+  ended for want of memory looked like any other that returned 137, and
+  the moment a process ended could only be had as the moment somebody
+  looked.
+
+  ``restart_count`` is the runtime's own count. ``oom_killed`` is true
+  when the runtime says the process was ended for want of memory, false
+  when it says it was not, and null where it cannot tell -- a container
+  in its own virtual machine runs out of memory inside it, where the
+  node's runtime does not see. ``finished_at`` is when the process last
+  ended, null for one that never has.

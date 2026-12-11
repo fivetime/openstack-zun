@@ -90,12 +90,16 @@ class HeldPayload(NotificationObject):
 class ContainerStateUpdatePayload(NotificationObject):
     """nova's InstanceStateUpdatePayload, field for field."""
     # Version 1.0: Initial version
-    VERSION = '1.0'
+    # Version 1.1: see the fields marked 1.1
+    VERSION = '1.1'
     fields = {
         'old_state': fields.StringField(nullable=True),
         'state': fields.StringField(nullable=True),
         'old_task_state': fields.StringField(nullable=True),
         'new_task_state': fields.StringField(nullable=True),
+        # 1.1: what brought the change about, so a reader need not work
+        # it out of the states. Values are only ever added.
+        'reason': fields.StringField(nullable=True),
     }
 
 
@@ -145,6 +149,17 @@ class ContainerPayload(NotificationObject):
         'launched_at': fields.DateTimeField(nullable=True),
         'terminated_at': fields.DateTimeField(nullable=True),
         'updated_at': fields.DateTimeField(nullable=True),
+        # 1.1 of the payloads built on this: what the runtime did by
+        # itself, when the thing told of happened, and which of this
+        # container's changes it is.
+        # Strings, because these two are told to the microsecond and a
+        # DateTimeField is written to the second: ISO 8601, UTC, `Z`.
+        'occurred_at': fields.StringField(nullable=True),
+        'finished_at': fields.StringField(nullable=True),
+        'restart_count': fields.IntegerField(nullable=True),
+        'oom_killed': fields.BooleanField(nullable=True),
+        'health': fields.StringField(nullable=True),
+        'sequence': fields.IntegerField(nullable=True),
     }
 
 
@@ -152,7 +167,8 @@ class ContainerPayload(NotificationObject):
 class ContainerActionPayload(ContainerPayload):
     """An action's start, end or error, and an unasked-for restart."""
     # Version 1.0: Initial version
-    VERSION = '1.0'
+    # Version 1.1: see the fields marked 1.1
+    VERSION = '1.1'
     fields = dict(ContainerPayload.fields, **{
         'fault': fields.ObjectField('ExceptionPayload', nullable=True),
     })
@@ -162,7 +178,8 @@ class ContainerActionPayload(ContainerPayload):
 class ContainerUpdatePayload(ContainerPayload):
     """A state, task state or size that changed, whoever changed it."""
     # Version 1.0: Initial version
-    VERSION = '1.0'
+    # Version 1.1: see the fields marked 1.1
+    VERSION = '1.1'
     fields = dict(ContainerPayload.fields, **{
         'state_update': fields.ObjectField('ContainerStateUpdatePayload'),
     })

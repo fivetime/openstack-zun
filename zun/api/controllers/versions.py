@@ -156,6 +156,11 @@ REST_API_VERSION_HISTORY = """REST API Version History:
     * 1.64 - A mount of POST /v1/containers takes volume_type, the Cinder
              volume type a volume made from a size is made with. Refused
              below 1.64, and for a mount that makes no volume.
+    * 1.65 - Add restart_count, oom_killed and finished_at to the
+             container: how often the runtime started it again under its
+             restart policy, whether its process last ended for want of
+             memory (null where the runtime cannot tell), and when it last
+             ended.
 
     ⚠️ The fields this fork adds are served to every caller rather than
     gated on the requested version: a client asking for 1.40 still receives
@@ -168,7 +173,7 @@ REST_API_VERSION_HISTORY = """REST API Version History:
 """
 
 BASE_VER = '1.1'
-CURRENT_MAX_VER = '1.64'
+CURRENT_MAX_VER = '1.65'
 
 
 class Version(object):

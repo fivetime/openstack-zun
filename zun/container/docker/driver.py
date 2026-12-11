@@ -1623,17 +1623,29 @@ class DockerDriver(driver.BaseDriver, driver.ContainerDriver,
             if container.status != local_container.status:
                 old_status = container.status
                 container.status = local_container.status
-                if container.status not in (consts.RUNNING, consts.PAUSED,
-                                            consts.RESTARTING):
+                if container.status != consts.PAUSED:
                     # The listing gives the state as a word and no exit
                     # code: without asking, the record -- and the update
                     # this save sends -- would carry the code of the run
                     # before, and a delete in the next minute would mean
-                    # the real one is never told at all.
+                    # the real one is never told at all. Asked of one
+                    # found running again too: how often the runtime has
+                    # restarted it is only in the answer.
                     self._record_exit_code(container)
                 container.save(context)
                 LOG.info('Status of container %s changed from %s to %s',
                          container.uuid, old_status, container.status)
+            elif (container.status == consts.RUNNING and
+                  not container.task_state and
+                  self._may_be_restarted(container)):
+                # Running then and running now says nothing of what
+                # happened between: a container its policy restarted in
+                # that time looks the same in the listing.
+                self._record_exit_code(container)
+                if container.obj_what_changed() & {
+                        'restart_count', 'exit_code', 'finished_at',
+                        'oom_killed', 'started_at'}:
+                    container.save(context)
             # sync host
             # Note(kiennt): Current host.
             cur_host = CONF.host
@@ -1654,6 +1666,11 @@ class DockerDriver(driver.BaseDriver, driver.ContainerDriver,
                     self.heal_with_rebuilding_container(context, container,
                                                         manager)
 
+    @staticmethod
+    def _may_be_restarted(container):
+        policy = getattr(container, 'restart_policy', None) or {}
+        return (policy.get('Name') or 'no') != 'no'
+
     def _record_exit_code(self, container, docker=None):
         """Set exit_code to what the runtime says the process ended with.
 
@@ -1668,8 +1685,10 @@ class DockerDriver(driver.BaseDriver, driver.ContainerDriver,
             else:
                 response = docker.inspect_container(container.container_id)
             state = response.get('State') or {}
-            if not state.get('Running'):
+            if not state.get('Running') or state.get('Restarting'):
                 container.exit_code = int(state['ExitCode'])
+            self._populate_what_the_runtime_did(container, response,
+                                                force=True)
         except Exception as e:                              # noqa: BLE001
             LOG.debug('No exit code for %(id)s yet: %(err)s',
                       {'id': container.container_id, 'err': e})
@@ -1723,6 +1742,7 @@ class DockerDriver(driver.BaseDriver, driver.ContainerDriver,
     def _populate_container(self, container, response, force=False):
         state = response.get('State')
         self._populate_container_state(container, state, force)
+        self._populate_what_the_runtime_did(container, response, force)
 
         config = response.get('Config')
         if config:
@@ -1731,6 +1751,81 @@ class DockerDriver(driver.BaseDriver, driver.ContainerDriver,
         hostconfig = response.get('HostConfig')
         if hostconfig:
             container.runtime = hostconfig.get('Runtime')
+
+    @staticmethod
+    def _when(stamp):
+        """The runtime's timestamp as a naive UTC datetime, or None.
+
+        To the microsecond: the runtime writes nine digits, and the year
+        one for a thing that has not happened.
+        """
+        if not stamp or stamp.startswith('0001-'):
+            return None
+        try:
+            whole, _dot, rest = stamp.rstrip('Z').partition('.')
+            fraction = ''.join(c for c in rest[:6] if c.isdigit())
+            when = datetime.datetime.strptime(whole[:19],
+                                              '%Y-%m-%dT%H:%M:%S')
+            if fraction:
+                when = when.replace(
+                    microsecond=int(fraction.ljust(6, '0')))
+            return when
+        except ValueError:
+            return None
+
+    def _populate_what_the_runtime_did(self, container, response, force):
+        """The restarts and the endings nobody asked for.
+
+        Read with the state and under the same condition, so that a
+        notification of one says what the others were at that moment.
+        """
+        if container.task_state and not force:
+            return
+        state = response.get('State')
+        if type(state) is not dict:
+            return
+
+        def held(field):
+            # A copy sent by an API older than these fields has them
+            # unset, and reading an unset field is an error.
+            try:
+                if not container.obj_attr_is_set(field):
+                    return None
+            except AttributeError:
+                pass
+            return getattr(container, field, None)
+
+        count = response.get('RestartCount')
+        if isinstance(count, int):
+            if count > (held('restart_count') or 0):
+                # Started again by the runtime: when it runs from is when
+                # the runtime says, which no operation of ours recorded.
+                started = self._when(state.get('StartedAt'))
+                if started is not None and state.get('Running'):
+                    container.started_at = started
+            if count != held('restart_count'):
+                container.restart_count = count
+        ended = state.get('Restarting') or not state.get('Running')
+        if not ended:
+            return
+        finished = self._when(state.get('FinishedAt'))
+        if finished is None:
+            return
+        if finished != held('finished_at'):
+            container.finished_at = finished
+        # The runtime is believed when it says yes. Its no is a no only
+        # where it can see: a container in its own virtual machine runs
+        # out of memory inside it, and the runtime here reports 137 and
+        # nothing else (measured, 2026-12-11).
+        if state.get('OOMKilled'):
+            killed = True
+        elif (response.get('HostConfig') or {}).get('Runtime') in (
+                None, '', 'runc'):
+            killed = False
+        else:
+            killed = None
+        if killed != held('oom_killed'):
+            container.oom_killed = killed
 
     def _populate_container_state(self, container, state, force):
         if container.task_state and not force:
@@ -1761,7 +1856,11 @@ class DockerDriver(driver.BaseDriver, driver.ContainerDriver,
             # code is what a caller scripts against, and reading it only in
             # the branch that formats a message would lose it for every
             # container that stopped without an error.
-            if 'ExitCode' in state and not state.get('Running'):
+            # A container being restarted by its policy is `Running` to
+            # docker while it is not: the code it just returned is there
+            # to be read, and was being skipped as 0.
+            if 'ExitCode' in state and (not state.get('Running') or
+                                        state.get('Restarting')):
                 container.exit_code = state.get('ExitCode')
             if state.get('Error'):
                 if state.get('Status') in ('exited', 'removing'):
