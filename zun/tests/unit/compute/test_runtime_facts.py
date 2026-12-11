@@ -164,6 +164,17 @@ class TestWhyAStateChanged(base.VersionedTestCase):
 
         self.assertEqual('restarted', moved['reason'])
 
+    def test_running_written_over_stopped_from_an_old_look_is_no_restart(
+            self):
+        # The row says it ended after the run this writer knows of began.
+        _data_, moved = self._update(
+            {'status': consts.STOPPED, 'restart_count': 2, 'exit_code': 1,
+             'finished_at': STARTED + datetime.timedelta(seconds=10)},
+            status=consts.RUNNING, restart_count=2, exit_code=1,
+            started_at=STARTED, finished_at=ENDED)
+
+        self.assertIsNone(moved['reason'])
+
     def test_up_again_after_being_stopped_with_nobody_asking(self):
         # A daemon that came back and honoured `always`: what csp has to
         # see to stop again a container it stopped.

@@ -1855,8 +1855,11 @@ class DockerDriver(driver.BaseDriver, driver.ContainerDriver,
 
         count = response.get('RestartCount')
         if isinstance(count, int):
-            if count > 0 and state.get('Running') and \
-                    not state.get('Restarting'):
+            began = self._when(state.get('StartedAt'))
+            ended = held('finished_at')
+            if state.get('Running') and not state.get('Restarting') and (
+                    count > 0 or (began is not None and ended is not None
+                                  and began > ended.replace(tzinfo=None))):
                 # Started again by the runtime: when it runs from is when
                 # the runtime says, which no operation of ours recorded.
                 # Read at every look and not only the one that finds the

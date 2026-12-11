@@ -638,6 +638,10 @@ def reason_for(container, before):
     finished = _held(container, 'finished_at')
     ended = finished is not None and _differ(finished,
                                              before.get('finished_at'))
+    # The last ending anybody recorded: this copy's or the row's. A
+    # writer working from an old look has the older of the two.
+    last = max((_plain(s) for s in (finished, before.get('finished_at'))
+                if s is not None), default=None)
     if was == now == consts.RUNNING:
         # Running at one look and running at the next. It was restarted
         # between only if the run it is on began after the last one
@@ -647,7 +651,7 @@ def reason_for(container, before):
         # was one restart more than there were, timed when the container
         # was first started (production, 2026-12-11: three for two).
         again = _differ(started, before.get('started_at')) and \
-            _after(started, finished)
+            _after(started, last)
         if again and (counted or restarts):
             return REASON_RESTARTED
         if counted or (ended and restarts):
@@ -661,7 +665,13 @@ def reason_for(container, before):
         return (REASON_OOM if _held(container, 'oom_killed')
                 else REASON_EXITED)
     if was in (consts.STOPPED, consts.RESTARTING) and now == consts.RUNNING:
-        return REASON_RESTARTED
+        # Up again only if this run began after it was last seen to end.
+        # A writer with an old look at the runtime -- the periodic sync
+        # on a busy node -- wrote Running over a container that had
+        # since stopped, and that was told as a restart nobody had made
+        # (production, 2026-12-11). The record is put right at the next
+        # look; what is told should not need putting right.
+        return REASON_RESTARTED if _after(started, last) else None
     if was == now and _held(container, 'health') != before.get('health'):
         return REASON_HEALTH
     return None

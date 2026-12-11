@@ -126,6 +126,22 @@ class TestWhatTheRuntimeDid(base.DriverTestCase):
         self.assertEqual(datetime.datetime(2026, 12, 11, 1, 40, 7),
                          container.started_at)
 
+    def test_up_again_with_nothing_counted_runs_from_when_docker_says(self):
+        # A daemon that came back and started it: no restart is counted,
+        # and the run it is on began after the ending on record.
+        container = _populate({'State': {
+            'Status': 'running', 'Running': True, 'ExitCode': 0,
+            'StartedAt': '2026-12-11T01:40:24.093Z',
+            'FinishedAt': '2026-12-11T01:40:12.5Z'}, 'RestartCount': 0},
+            restart_count=0, exit_code=0,
+            started_at=datetime.datetime(2026, 12, 11, 1, 40, 7),
+            finished_at=datetime.datetime(
+                2026, 12, 11, 1, 40, 12, tzinfo=datetime.timezone.utc))
+
+        self.assertEqual(
+            datetime.datetime(2026, 12, 11, 1, 40, 24, 93000),
+            container.started_at)
+
     def test_started_again_runs_from_when_docker_says(self):
         container = _populate({'State': {
             'Status': 'running', 'Running': True, 'ExitCode': 0,
