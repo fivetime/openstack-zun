@@ -390,9 +390,14 @@ class _Refusal(object):
     sandbox that account is its error with every frame of its stack --
     the names of its functions, crates and threads -- written to a
     tenant's terminal (production, 2026-12-11: `docker exec -w /nonexist
-    c pwd`, and any command that is not there). What the stream begins
-    with tells it apart from a command's output; it is kept from the
+    c pwd`, and any command that is not there). It is kept from the
     client, and one line said in its place when the stream ends.
+
+    Two things together tell it from a command's output: how the stream
+    begins, and the runtime's own record that no process was started.
+    How it begins alone is what a command may print -- a log of such a
+    failure, read back -- and that was swallowed and its exit code made
+    126 (production, the same day).
     """
 
     #: How such an account begins.
@@ -402,8 +407,11 @@ class _Refusal(object):
     #: The reason within it: the first line of what the sandbox said.
     REASON = re.compile(rb'message: \\"(.*?)(?:\\\\n|\\")')
 
-    def __init__(self, frames):
+    def __init__(self, frames, started=None):
         self.frames = frames
+        # Whether the runtime started a process for this exec. Asked
+        # once, and only of a stream that begins as a refusal does.
+        self.started = started or (lambda: False)
         self.held = []
         self.seen = b''
         # None until enough has been read to tell.
@@ -421,6 +429,10 @@ class _Refusal(object):
             return []
         self.held.extend(out)
         if self.seen.startswith(self.SIGN):
+            if self.started():
+                # A command's own words, which happen to be these.
+                self.refused = False
+                return self.flush()
             self.refused, self.held = True, []
             return []
         if self.SIGN.startswith(self.seen):
@@ -493,8 +505,24 @@ class DockerExecStream(ExecStream):
     def _frames(self):
         # On a terminal there is one stream and no frames around it.
         self._refusal = _Refusal(
-            _Unframed() if self.target.get('tty') else _DockerFrames())
+            _Unframed() if self.target.get('tty') else _DockerFrames(),
+            started=self._was_started)
         return self._refusal
+
+    def _was_started(self):
+        """Whether the daemon has a process for this exec, or had one.
+
+        One it could not start has no pid and is not running. Not known
+        is taken for not started: what is then held back is a stream
+        that begins as a runtime's stack does.
+        """
+        try:
+            info = self.docker.exec_inspect(self.exec_id)
+        except Exception as e:
+            LOG.warning('Could not ask whether streamed exec %(id)s was '
+                        'started: %(err)s', {'id': self.exec_id, 'err': e})
+            return False
+        return bool(info.get('Pid') or info.get('Running'))
 
     def end_command(self):
         # The daemon has no call that stops an exec; the node does, see

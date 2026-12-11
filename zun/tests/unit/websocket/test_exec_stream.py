@@ -284,12 +284,48 @@ class TestAStartTheRuntimeRefused(base.TestCase):
         self.assertEqual([channel.frame(channel.STDOUT, b'Oth')],
                          short.flush())
 
+    def test_a_command_that_ran_and_printed_those_words_keeps_them(self):
+        # `sh -c 'echo "Others(\"failed to handle message ...\")"'`
+        # printed nothing and exited 126.
+        refusal = exec_stream._Refusal(exec_stream._DockerFrames(),
+                                       started=lambda: True)
+
+        first = refusal.feed(self._framed(self.SAID[:10]))
+        rest = refusal.feed(self._framed(self.SAID[10:]))
+        after = refusal.feed(self._framed(b'more\n'))
+
+        self.assertEqual([], first)
+        self.assertEqual(self.SAID, b''.join(f[1:] for f in rest))
+        self.assertEqual([channel.frame(channel.STDOUT, b'more\n')], after)
+        self.assertIs(False, refusal.refused)
+
+    def _stream(self, inspect):
+        stream = exec_stream.DockerExecStream(
+            {'target': {'kind': 'docker', 'url': 'https://n:2376',
+                        'exec_id': 'e'}})
+        stream.exec_id = 'e'
+        stream.docker = mock.Mock()
+        stream.docker.exec_inspect.side_effect = inspect
+        return stream
+
+    def test_started_is_what_the_runtime_has_a_process_for(self):
+        for info, started in (({'Pid': 0, 'Running': False}, False),
+                              ({'Pid': 3621326, 'Running': False}, True),
+                              ({'Pid': 0, 'Running': True}, True)):
+            stream = self._stream([info])
+            self.assertIs(started, stream._was_started(), info)
+        # Not known: held back rather than shown.
+        self.assertIs(False, self._stream(OSError('gone'))._was_started())
+
     @mock.patch.object(exec_stream.DockerExecStream, '_exit_code')
     def test_the_client_is_told_one_line_and_dockers_code(self, exit_code):
         stream = exec_stream.DockerExecStream(
             {'target': {'kind': 'docker', 'url': 'https://n:2376',
                         'exec_id': 'e'}})
         stream.exec_id, stream.timed_out = 'e', False
+        stream.docker = mock.Mock()
+        stream.docker.exec_inspect.return_value = {'Pid': 0,
+                                                   'Running': False}
         stream._to_client = mock.Mock()
         stream._end_with = mock.Mock()
         stream._frames().feed(self._framed(self.SAID))
