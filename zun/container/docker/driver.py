@@ -2350,6 +2350,10 @@ class DockerDriver(driver.BaseDriver, driver.ContainerDriver,
                         "no such exec instance: %s") % str(api_error))
                 raise
 
+    #: The signals no process outlives: after one the container has
+    #: stopped, whatever the runtime has got round to saying.
+    _FATAL_SIGNALS = ('NONE', 'KILL', 'SIGKILL', '9')
+
     @check_container_id
     @wrap_docker_error
     def kill(self, context, container, signal=None):
@@ -2358,8 +2362,15 @@ class DockerDriver(driver.BaseDriver, driver.ContainerDriver,
                 docker.kill(container.container_id)
             else:
                 docker.kill(container.container_id, signal)
-            container.status = consts.STOPPED
-            container.status_reason = None
+            if str(signal).upper() in self._FATAL_SIGNALS:
+                container.status = consts.STOPPED
+                container.status_reason = None
+            # Any other signal is the process's to handle, and one that
+            # handled it is still running. Marked stopped all the same,
+            # the next look found it running and that was told as a
+            # restart nobody had made (production, 2026-12-11: `docker
+            # kill -s USR1` left a die and a start in `docker events`).
+            # If it does end, the runtime says so and the record follows.
             return container
 
     @check_container_id

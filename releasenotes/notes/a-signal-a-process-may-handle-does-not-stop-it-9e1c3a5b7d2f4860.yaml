@@ -1,0 +1,9 @@
+---
+fixes:
+  - |
+    A container sent a signal its process may handle -- ``kill`` with
+    anything but KILL -- was marked stopped whatever the process did
+    with it. One that went on running was found running at the next
+    look, which was told as a restart by the runtime. Only a signal
+    nothing outlives marks it stopped now; after any other the record
+    follows what the runtime says.

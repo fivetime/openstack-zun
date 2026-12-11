@@ -867,6 +867,22 @@ class TestDockerDriver(base.DriverTestCase):
             mock_container.container_id,
             'test')
 
+    def test_a_signal_nothing_outlives_has_stopped_it(self):
+        self.mock_docker.kill = mock.Mock()
+        for signal in (None, 'None', 'KILL', 'SIGKILL', 'sigkill', '9', 9):
+            container = mock.MagicMock(status=consts.RUNNING)
+            self.driver.kill(self.context, container, signal=signal)
+            self.assertEqual(consts.STOPPED, container.status, signal)
+
+    def test_a_signal_the_process_may_handle_has_not(self):
+        # `docker kill -s USR1`: still running, and marked stopped it
+        # was told of as restarted at the next look.
+        self.mock_docker.kill = mock.Mock()
+        for signal in ('USR1', 'SIGHUP', 'TERM', '15'):
+            container = mock.MagicMock(status=consts.RUNNING)
+            self.driver.kill(self.context, container, signal=signal)
+            self.assertEqual(consts.RUNNING, container.status, signal)
+
     def test_resize(self):
         self.mock_docker.resize = mock.Mock()
         mock_container = mock.MagicMock()
