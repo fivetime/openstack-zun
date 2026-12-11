@@ -17,6 +17,15 @@ docker_group = cfg.OptGroup(name='docker',
                             title='Options for docker')
 
 docker_opts = [
+    cfg.BoolOpt('watch_events',
+                default=True,
+                help='Listen to the runtime for containers that end, are '
+                     'restarted under their policy or change health by '
+                     'themselves, and bring the record of each up to date '
+                     'as it happens. Without it such a change is found by '
+                     'the state sync, up to sync_container_state_interval '
+                     'later, and a restart that began and ended between '
+                     'two syncs is not seen as one.'),
     cfg.BoolOpt('verify_wiring',
                 default=True,
                 help='After starting a container, check that the host-side '

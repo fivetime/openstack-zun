@@ -1,0 +1,10 @@
+---
+features:
+  - |
+    zun-compute listens to the docker daemon's events and brings a
+    container's record up to date when it ends, is restarted under its
+    policy or changes health by itself, instead of at the next state sync
+    up to ``sync_container_state_interval`` later. Each round of a policy
+    restart is now seen, with the exit code that round ended with.
+    ``[docker] watch_events`` (default true) turns it off. The state sync
+    is unchanged and covers what is said while nothing is listening.

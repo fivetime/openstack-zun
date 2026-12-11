@@ -40,6 +40,7 @@ from zun.compute import container_actions
 from zun.compute import node_files
 from zun.compute import notifications
 from zun.compute import reasons
+from zun.compute import runtime_watch
 import zun.conf
 from zun.container import driver as driver_module
 from zun.container import exec_output
@@ -303,6 +304,27 @@ class Manager(periodic_task.PeriodicTasks):
             unset_host=True)
 
     def init_containers(self, context):
+        try:
+            self._init_containers(context)
+        finally:
+            # After the records were reconciled with what is here, and
+            # whether or not that succeeded: what is heard from now on
+            # is acted on either way.
+            self._watch_the_runtime()
+
+    def _watch_the_runtime(self):
+        if not CONF.docker.watch_events:
+            return
+        if not isinstance(self.driver, driver_module.ContainerDriver):
+            return
+        try:
+            self._runtime_watch = runtime_watch.RuntimeWatch(self.driver,
+                                                             self.host)
+            self._runtime_watch.start()
+        except Exception as exc:                            # noqa: BLE001
+            LOG.warning('Not listening to the runtime: %s', exc)
+
+    def _init_containers(self, context):
         self._backfill_mac_addresses(context)
         self._resume_capsules(context)
         if not isinstance(self.driver, driver_module.ContainerDriver):

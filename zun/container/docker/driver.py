@@ -1666,6 +1666,50 @@ class DockerDriver(driver.BaseDriver, driver.ContainerDriver,
                     self.heal_with_rebuilding_container(context, container,
                                                         manager)
 
+    #: What the runtime says of a container that no operation of ours
+    #: brought about.
+    _HEARD = ('die', 'start', 'oom', 'health_status')
+
+    def runtime_events(self, since=None):
+        """What the containers made here do by themselves, as it happens.
+
+        Yields a dict for each -- uuid, action, time, and for an ending
+        the exit code -- until the runtime closes the stream, which it
+        does when it stops. Blocks between them.
+        """
+        with docker_utils.docker_client() as docker:
+            stream = docker.events(
+                since=int(since) if since else None, decode=True,
+                filters={'type': 'container', 'event': list(self._HEARD)})
+            for said in stream:
+                heard = self._heard(said)
+                if heard is not None:
+                    yield heard
+
+    @classmethod
+    def _heard(cls, said):
+        if not isinstance(said, dict):
+            return None
+        action = (said.get('Action') or said.get('status') or '')
+        # `health_status: healthy`, and an exec's events share a prefix
+        # with nothing listened for.
+        action = action.split(':')[0].strip()
+        if action not in cls._HEARD:
+            return None
+        attributes = (said.get('Actor') or {}).get('Attributes') or {}
+        name = attributes.get('name') or ''
+        if not name.startswith(consts.NAME_PREFIX):
+            return None
+        code = attributes.get('exitCode')
+        try:
+            code = int(code) if code not in (None, '') else None
+        except ValueError:
+            code = None
+        nanos = said.get('timeNano')
+        return {'uuid': name[len(consts.NAME_PREFIX):], 'action': action,
+                'time': (nanos / 1e9 if nanos else said.get('time')),
+                'exit_code': code}
+
     @staticmethod
     def _may_be_restarted(container):
         policy = getattr(container, 'restart_policy', None) or {}

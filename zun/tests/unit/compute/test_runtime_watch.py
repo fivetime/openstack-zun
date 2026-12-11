@@ -1,0 +1,219 @@
+#    Licensed under the Apache License, Version 2.0 (the "License"); you may
+#    not use this file except in compliance with the License. You may obtain
+#    a copy of the License at
+#
+#         http://www.apache.org/licenses/LICENSE-2.0
+#
+#    Unless required by applicable law or agreed to in writing, software
+#    distributed under the License is distributed on an "AS IS" BASIS, WITHOUT
+#    WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the
+#    License for the specific language governing permissions and limitations
+#    under the License.
+
+"""A container that does something by itself is heard of as it happens.
+
+Measured before this: `sleep 8; exit 3` with nobody reading the container
+was reported ended 61 seconds after it ended, and of two restarts under
+`on-failure:2` one was reported.
+"""
+
+from unittest import mock
+
+from zun.common import consts
+from zun.common import exception
+from zun.compute import runtime_watch
+from zun.container.docker import driver as docker_driver
+from zun.tests import base
+
+UUID = 'ea8e2a25-2901-438d-8157-de7ffd68d051'
+
+
+def _said(action, name='zun-' + UUID, **attributes):
+    return {'Type': 'container', 'Action': action,
+            'Actor': {'ID': 'ddcb39a3fcec',
+                      'Attributes': dict(attributes, name=name)},
+            'time': 1796955216, 'timeNano': 1796955216249000000}
+
+
+class TestWhatIsHeard(base.TestCase):
+
+    def test_an_ending_carries_the_code_it_ended_with(self):
+        heard = docker_driver.DockerDriver._heard(_said('die', exitCode='3'))
+
+        self.assertAlmostEqual(1796955216.249, heard.pop('time'), places=3)
+        self.assertEqual({'uuid': UUID, 'action': 'die', 'exit_code': 3},
+                         heard)
+
+    def test_a_health_verdict_is_heard_as_one(self):
+        heard = docker_driver.DockerDriver._heard(
+            _said('health_status: unhealthy'))
+
+        self.assertEqual('health_status', heard['action'])
+
+    def test_what_is_not_listened_for_is_passed_over(self):
+        for action in ('exec_start: sh', 'exec_die', 'create', 'kill',
+                       'destroy'):
+            self.assertIsNone(
+                docker_driver.DockerDriver._heard(_said(action)))
+
+    def test_a_container_nobody_here_made_is_passed_over(self):
+        self.assertIsNone(docker_driver.DockerDriver._heard(
+            _said('die', name='buildx_buildkit_default', exitCode='0')))
+
+    def test_only_these_are_asked_of_the_runtime(self):
+        driver = docker_driver.DockerDriver.__new__(
+            docker_driver.DockerDriver)
+        with mock.patch('zun.container.docker.utils.docker_client') as dc:
+            docker = dc.return_value.__enter__.return_value
+            docker.events.return_value = iter(
+                [_said('die', exitCode='1'), _said('exec_die'), 'garbage'])
+
+            heard = list(driver.runtime_events(1796955200.7))
+
+        self.assertEqual(['die'], [h['action'] for h in heard])
+        docker.events.assert_called_once_with(
+            since=1796955200, decode=True,
+            filters={'type': 'container',
+                     'event': ['die', 'start', 'oom', 'health_status']})
+
+
+class TestActingOnIt(base.TestCase):
+
+    def setUp(self):
+        super(TestActingOnIt, self).setUp()
+        self.driver = mock.Mock()
+        self.watch = runtime_watch.RuntimeWatch(self.driver, 'node1')
+        self.container = mock.Mock(host='node1', task_state=None,
+                                   status=consts.RUNNING, exit_code=0)
+        self.container.obj_what_changed.return_value = set()
+        patcher = mock.patch.object(runtime_watch.objects.Container,
+                                    'get_by_uuid',
+                                    return_value=self.container)
+        self.get = patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def _hear(self, action='die', **more):
+        self.watch.heard(mock.sentinel.context,
+                         dict({'uuid': UUID, 'action': action,
+                               'time': 1.0, 'exit_code': None}, **more))
+
+    def _the_runtime_says(self, **fields):
+        def show(context, container):
+            for name, value in fields.items():
+                setattr(container, name, value)
+            container.obj_what_changed.return_value = set(fields)
+        self.driver.show.side_effect = show
+
+    def test_one_that_ended_is_read_and_saved_at_once(self):
+        self._the_runtime_says(status=consts.STOPPED, exit_code=3)
+
+        self._hear(exit_code=3)
+
+        self.driver.show.assert_called_once_with(mock.sentinel.context,
+                                                 self.container)
+        self.container.save.assert_called_once_with(mock.sentinel.context)
+        self.assertEqual(3, self.container.exit_code)
+
+    def test_one_already_up_again_keeps_the_code_the_run_ended_with(self):
+        # Its policy restarted it before it could be asked: docker's
+        # answer for a running container says exit code 0.
+        self._the_runtime_says(restart_count=1)
+
+        self._hear(exit_code=1)
+
+        self.assertEqual(1, self.container.exit_code)
+        self.container.save.assert_called_once_with(mock.sentinel.context)
+
+    def test_one_that_stopped_for_good_has_the_runtimes_own_code(self):
+        self._the_runtime_says(status=consts.STOPPED, exit_code=137)
+
+        self._hear(exit_code=1)
+
+        self.assertEqual(137, self.container.exit_code)
+
+    def test_what_an_operation_did_is_left_to_the_operation(self):
+        # A stop ends the process: that is the stop, which writes how
+        # it ended, and not the container having exited.
+        self.container.task_state = consts.CONTAINER_STOPPING
+
+        self._hear(exit_code=137)
+
+        self.driver.show.assert_not_called()
+        self.container.save.assert_not_called()
+
+    def test_heard_after_the_operation_wrote_it_changes_nothing(self):
+        self.container.status = consts.STOPPED
+        self.container.exit_code = 137
+
+        self._hear(exit_code=137)
+
+        self.container.save.assert_not_called()
+
+    def test_a_container_of_another_node_is_not_this_ones_to_write(self):
+        self.container.host = 'node2'
+
+        self._hear()
+
+        self.driver.show.assert_not_called()
+
+    def test_one_with_no_record_is_passed_over(self):
+        self.get.side_effect = exception.ContainerNotFound(container=UUID)
+
+        self._hear()
+
+        self.driver.show.assert_not_called()
+
+    def test_one_being_deleted_is_left_alone(self):
+        self.container.status = consts.DELETING
+
+        self._hear()
+
+        self.driver.show.assert_not_called()
+
+
+class TestListening(base.TestCase):
+
+    def test_one_that_cannot_be_acted_on_does_not_end_the_listening(self):
+        driver = mock.Mock()
+        driver.runtime_events.return_value = iter([
+            {'uuid': 'a', 'action': 'die', 'time': 5.0, 'exit_code': 1},
+            {'uuid': 'b', 'action': 'die', 'time': 7.0, 'exit_code': 2}])
+        watch = runtime_watch.RuntimeWatch(driver, 'node1')
+        watch._since = 1.0
+        acted = []
+
+        def heard(context, event):
+            acted.append(event['uuid'])
+            if event['uuid'] == 'a':
+                raise RuntimeError('the database is away')
+
+        with mock.patch.object(watch, 'heard', side_effect=heard):
+            watch._listen()
+
+        self.assertEqual(['a', 'b'], acted)
+        # Asked again from the last thing heard, not from the beginning.
+        self.assertEqual(7.0, watch._since)
+
+    def test_a_stream_that_ends_is_asked_for_again(self):
+        driver = mock.Mock()
+        watch = runtime_watch.RuntimeWatch(driver, 'node1')
+        calls = []
+
+        def listen():
+            calls.append(1)
+            if len(calls) == 1:
+                raise RuntimeError('dockerd went away')
+            watch.stop()
+
+        with mock.patch.object(watch, '_listen', side_effect=listen), \
+                mock.patch.object(runtime_watch, 'RETRY_SECONDS', 0.01):
+            watch._run()
+
+        self.assertEqual(2, len(calls))
+
+    def test_a_driver_that_says_nothing_is_not_listened_to(self):
+        watch = runtime_watch.RuntimeWatch(object(), 'node1')
+
+        watch.start()
+
+        self.assertIsNone(watch._thread)
