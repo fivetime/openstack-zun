@@ -664,6 +664,13 @@ def reason_for(container, before):
     if was in _UP and now == consts.STOPPED:
         return (REASON_OOM if _held(container, 'oom_killed')
                 else REASON_EXITED)
+    if now == consts.DELETED and ended:
+        # Made to be removed when it ended, and the runtime has: no
+        # operation deleted it, and this is the write that says when its
+        # process ended. It went from running to deleted with no reason
+        # given, and a listener heard of no exit at all (production,
+        # 2026-12-11: `docker run --rm` left no die in `docker events`).
+        return REASON_EXITED
     if was in (consts.STOPPED, consts.RESTARTING) and now == consts.RUNNING:
         # Up again only if this run began after it was last seen to end.
         # A writer with an old look at the runtime -- the periodic sync

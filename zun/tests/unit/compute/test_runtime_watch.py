@@ -86,7 +86,8 @@ class TestActingOnIt(base.TestCase):
         self.driver = mock.Mock()
         self.watch = runtime_watch.RuntimeWatch(self.driver, 'node1')
         self.container = mock.Mock(host='node1', task_state=None,
-                                   status=consts.RUNNING, exit_code=0)
+                                   status=consts.RUNNING, exit_code=0,
+                                   auto_remove=False)
         self.container.obj_what_changed.return_value = set()
         patcher = mock.patch.object(runtime_watch.objects.Container,
                                     'get_by_uuid',
@@ -153,33 +154,71 @@ class TestActingOnIt(base.TestCase):
 
         self.container.save.assert_not_called()
 
-    def test_one_already_marked_removed_still_gets_its_exit_code(self):
+    def test_one_already_marked_removed_still_gets_how_it_ended(self):
         # `docker run --rm sh -c 'exit 7'`: a show found it gone and
         # marked it deleted before the event was acted on.
         self.container.status = consts.DELETED
+        self.container.auto_remove = True
         self.container.exit_code = None
+        self.container.finished_at = None
 
-        self._hear(exit_code=7)
+        self._hear(exit_code=7, time=1796984158.4)
 
         self.driver.show.assert_not_called()
         self.assertEqual(7, self.container.exit_code)
+        self.assertEqual('2026-12-11T10:15:58+00:00',
+                         self.container.finished_at.isoformat())
         self.container.save.assert_called_once_with(mock.sentinel.context)
 
-    def test_one_this_look_finds_removed_gets_it_too(self):
-        self.container.exit_code = None
-        self._the_runtime_says(status=consts.DELETED)
-
-        self._hear(exit_code=7)
-
-        self.assertEqual(7, self.container.exit_code)
-        self.container.save.assert_called_once_with(mock.sentinel.context)
-
-    def test_one_removed_whose_code_is_known_is_left(self):
+    def test_a_clean_exit_is_told_of_too(self):
+        # 0 is what the record held while it ran: only when it ended
+        # says that it has.
         self.container.status = consts.DELETED
+        self.container.auto_remove = True
+        self.container.exit_code = 0
+        self.container.finished_at = None
+
+        self._hear(exit_code=0, time=1796984158.4)
+
+        self.assertIsNotNone(self.container.finished_at)
+        self.container.save.assert_called_once_with(mock.sentinel.context)
+
+    def test_what_the_event_said_is_in_the_write_that_marks_it_gone(self):
+        self.container.auto_remove = True
+        self.container.exit_code = 0
+        self.container.finished_at = None
+        seen = {}
+
+        def gone(context, container):
+            # The driver saves there and then; what is held goes with it.
+            seen.update(code=container.exit_code,
+                        when=container.finished_at)
+            container.status = consts.DELETED
+        self.driver.show.side_effect = gone
+
+        self._hear(exit_code=7, time=1796984158.4)
+
+        self.assertEqual(7, seen['code'])
+        self.assertIsNotNone(seen['when'])
+        self.container.save.assert_not_called()
+
+    def test_one_removed_whose_ending_is_known_is_left(self):
+        self.container.status = consts.DELETED
+        self.container.auto_remove = True
         self.container.exit_code = 7
+        self.container.finished_at = mock.sentinel.when
 
         self._hear(exit_code=7)
         self._hear(action='destroy')
+
+        self.container.save.assert_not_called()
+
+    def test_one_somebody_deleted_is_theirs_to_write(self):
+        self.container.status = consts.DELETED
+        self.container.auto_remove = False
+        self.container.exit_code = None
+
+        self._hear(exit_code=137)
 
         self.container.save.assert_not_called()
 

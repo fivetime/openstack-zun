@@ -29,6 +29,7 @@ runtime that restarted forgets what it said, and the sync is how the
 record catches up then.
 """
 
+import datetime
 import threading
 import time
 
@@ -42,6 +43,15 @@ from zun import objects
 
 CONF = zun.conf.CONF
 LOG = logging.getLogger(__name__)
+
+
+def _moment(seconds):
+    """An event's time as the record keeps one, or None."""
+    if not seconds:
+        return None
+    return datetime.datetime.fromtimestamp(
+        seconds, tz=datetime.timezone.utc).replace(microsecond=0)
+
 
 #: How long to wait before listening again after the stream ended.
 RETRY_SECONDS = 5
@@ -106,7 +116,7 @@ class RuntimeWatch(object):
             self._hand_on(context, event)
 
     @staticmethod
-    def _returned(context, container, code):
+    def _returned(context, container, code, when=None):
         """What a container the runtime has already removed returned.
 
         The runtime removes a container made to be removed the moment it
@@ -116,9 +126,15 @@ class RuntimeWatch(object):
         failed came back 0 (production, 2026-12-11). The event that told
         of the ending carries the code.
         """
-        if container.exit_code == code:
+        if not container.auto_remove:
+            # Deleted by somebody, who wrote how it ended.
+            return
+        if container.exit_code == code and (container.finished_at or
+                                            not when):
             return
         container.exit_code = code
+        if when and not container.finished_at:
+            container.finished_at = when
         return container.save(context)
 
     def _hand_on(self, context, event):
@@ -199,14 +215,23 @@ class RuntimeWatch(object):
             return
         code = event.get('exit_code')
         died = event.get('action') == 'die' and code is not None
+        when = _moment(event.get('time'))
         if container.status in (consts.DELETED, consts.DELETING):
             if died and container.status == consts.DELETED:
-                return self._returned(context, container, code)
+                return self._returned(context, container, code, when)
             return
         container.obj_reset_changes()
+        if died and container.auto_remove and when:
+            # The runtime removes it the moment it ends, and asked then
+            # has nothing to say: the driver marks it deleted and saves
+            # there and then. What the event said goes into that same
+            # write, so the one change tells that it ended, when, and
+            # with what. One still there is read, and that is what holds.
+            container.exit_code = code
+            container.finished_at = when
         self.driver.show(context, container)
         if died and container.status == consts.DELETED:
-            return self._returned(context, container, code)
+            return self._returned(context, container, code, when)
         if died and container.status in (consts.RUNNING,
                                          consts.RESTARTING):
             # Up again, or about to be: the runtime's answer no longer

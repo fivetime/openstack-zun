@@ -65,6 +65,38 @@ class TestWhyAStateChanged(base.VersionedTestCase):
         self.assertEqual('2026-12-11T01:39:36.123456Z', data['occurred_at'])
         self.assertEqual(data['occurred_at'], data['finished_at'])
 
+    def test_one_the_runtime_removed_as_it_ended_exited_too(self):
+        # `docker run --rm`: running, then gone, and no die to be heard.
+        data, moved = self._update(
+            {'status': consts.RUNNING}, status=consts.DELETED, exit_code=5,
+            finished_at=ENDED, sequence=7)
+
+        self.assertEqual('exited', moved['reason'])
+        self.assertEqual(5, data['exit_code'])
+        self.assertEqual('2026-12-11T01:39:36.123456Z', data['occurred_at'])
+
+    def test_and_so_does_its_ending_written_after_it_was_marked_gone(self):
+        _data_, moved = self._update(
+            {'status': consts.DELETED, 'exit_code': 0},
+            status=consts.DELETED, exit_code=5, finished_at=ENDED,
+            sequence=8)
+
+        self.assertEqual('exited', moved['reason'])
+
+    def test_marked_gone_with_no_ending_known_is_not_yet_an_exit(self):
+        _data_, moved = self._update(
+            {'status': consts.RUNNING}, status=consts.DELETED, sequence=7)
+
+        self.assertIsNone(moved['reason'])
+
+    def test_a_delete_somebody_asked_for_is_theirs(self):
+        _data_, moved = self._update(
+            {'status': consts.RUNNING,
+             'task_state': consts.CONTAINER_DELETING},
+            status=consts.DELETED, finished_at=ENDED, sequence=7)
+
+        self.assertEqual('operation', moved['reason'])
+
     def test_one_ended_for_want_of_memory_says_so(self):
         data, moved = self._update(
             {'status': consts.RUNNING}, status=consts.STOPPED,
