@@ -113,7 +113,8 @@ class TestActingOnIt(base.TestCase):
 
         self.driver.show.assert_called_once_with(mock.sentinel.context,
                                                  self.container)
-        self.container.save.assert_called_once_with(mock.sentinel.context, if_unmoved=True)
+        self.container.save.assert_called_once_with(
+            mock.sentinel.context, if_unmoved=True)
         self.assertEqual(3, self.container.exit_code)
 
     def test_one_already_up_again_keeps_the_code_the_run_ended_with(self):
@@ -124,7 +125,8 @@ class TestActingOnIt(base.TestCase):
         self._hear(exit_code=1)
 
         self.assertEqual(1, self.container.exit_code)
-        self.container.save.assert_called_once_with(mock.sentinel.context, if_unmoved=True)
+        self.container.save.assert_called_once_with(
+            mock.sentinel.context, if_unmoved=True)
 
     def test_one_that_stopped_for_good_has_the_runtimes_own_code(self):
         self._the_runtime_says(status=consts.STOPPED, exit_code=137)
@@ -148,6 +150,36 @@ class TestActingOnIt(base.TestCase):
         self.container.exit_code = 137
 
         self._hear(exit_code=137)
+
+        self.container.save.assert_not_called()
+
+    def test_one_already_marked_removed_still_gets_its_exit_code(self):
+        # `docker run --rm sh -c 'exit 7'`: a show found it gone and
+        # marked it deleted before the event was acted on.
+        self.container.status = consts.DELETED
+        self.container.exit_code = None
+
+        self._hear(exit_code=7)
+
+        self.driver.show.assert_not_called()
+        self.assertEqual(7, self.container.exit_code)
+        self.container.save.assert_called_once_with(mock.sentinel.context)
+
+    def test_one_this_look_finds_removed_gets_it_too(self):
+        self.container.exit_code = None
+        self._the_runtime_says(status=consts.DELETED)
+
+        self._hear(exit_code=7)
+
+        self.assertEqual(7, self.container.exit_code)
+        self.container.save.assert_called_once_with(mock.sentinel.context)
+
+    def test_one_removed_whose_code_is_known_is_left(self):
+        self.container.status = consts.DELETED
+        self.container.exit_code = 7
+
+        self._hear(exit_code=7)
+        self._hear(action='destroy')
 
         self.container.save.assert_not_called()
 

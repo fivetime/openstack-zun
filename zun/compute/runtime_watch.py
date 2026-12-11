@@ -105,6 +105,22 @@ class RuntimeWatch(object):
             self._since = max(self._since or 0, event.get('time') or 0)
             self._hand_on(context, event)
 
+    @staticmethod
+    def _returned(context, container, code):
+        """What a container the runtime has already removed returned.
+
+        The runtime removes a container made to be removed the moment it
+        ends, and asked about it then has nothing to say: the record was
+        marked deleted with no exit code -- by this look or by a show
+        that got there first -- and `docker run --rm` of a command that
+        failed came back 0 (production, 2026-12-11). The event that told
+        of the ending carries the code.
+        """
+        if container.exit_code == code:
+            return
+        container.exit_code = code
+        return container.save(context)
+
     def _hand_on(self, context, event):
         """Act on an event without making the next one wait for it.
 
@@ -181,13 +197,18 @@ class RuntimeWatch(object):
             # Somebody is working on it, and what the runtime did is
             # that work: the operation writes how it ended.
             return
+        code = event.get('exit_code')
+        died = event.get('action') == 'die' and code is not None
         if container.status in (consts.DELETED, consts.DELETING):
+            if died and container.status == consts.DELETED:
+                return self._returned(context, container, code)
             return
         container.obj_reset_changes()
         self.driver.show(context, container)
-        code = event.get('exit_code')
-        if (event.get('action') == 'die' and code is not None and
-                container.status in (consts.RUNNING, consts.RESTARTING)):
+        if died and container.status == consts.DELETED:
+            return self._returned(context, container, code)
+        if died and container.status in (consts.RUNNING,
+                                         consts.RESTARTING):
             # Up again, or about to be: the runtime's answer no longer
             # says what the run that just ended returned. What it said
             # when that run ended does.
