@@ -149,6 +149,31 @@ class TestDrivers(base.TestCase):
         # The proxy starts it the same way, and reads it unframed.
         self.assertIs(True, target['tty'])
 
+    @mock.patch('zun.container.docker.utils.docker_client')
+    def test_a_user_the_image_has_not_is_the_requests_fault(self, client):
+        docker = client.return_value.__enter__.return_value
+        docker.exec_create.side_effect = exception.DockerError(
+            error_msg='400 Client Error for http+docker://localhost/v1.44/'
+                      'containers/b01f/exec: Bad Request ("unable to find '
+                      'user nosuchuser: no matching entries in passwd '
+                      'file")')
+        driver = docker_driver.DockerDriver.__new__(
+            docker_driver.DockerDriver)
+
+        e = self.assertRaises(
+            exception.Invalid, driver.execute_create_stream,
+            mock.sentinel.context, mock.Mock(container_id='c1'), ['id'],
+            False, user='nosuchuser')
+        self.assertEqual('unable to find user nosuchuser: no matching '
+                         'entries in passwd file', str(e))
+        # Anything else the daemon refuses stays what it was.
+        docker.exec_create.side_effect = exception.DockerError(
+            error_msg='500 Server Error: boom')
+        self.assertRaises(
+            exception.DockerError, driver.execute_create_stream,
+            mock.sentinel.context, mock.Mock(container_id='c1'), ['id'],
+            False, user='www')
+
     def test_cri_refuses_what_its_exec_has_no_room_for(self):
         driver = cri_driver.CriDriver.__new__(cri_driver.CriDriver)
 

@@ -1,0 +1,15 @@
+---
+security:
+  - |
+    A streamed exec the runtime could not start -- a command that is not
+    there, a working directory that does not exist -- handed the client
+    the runtime's own account of the failure as the command's output.
+    From a runtime in a sandbox that was its error with every frame of
+    its stack: the names of its functions, crates and threads. The proxy
+    now keeps it from the client and says one line in its place, with
+    docker's exit code: 127 for a command not found, 126 otherwise.
+fixes:
+  - |
+    A streamed exec as a user the image has no entry for was answered
+    500 with no reason. It is the request's fault and is answered 400,
+    with the runtime's reason.

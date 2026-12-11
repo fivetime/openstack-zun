@@ -16,6 +16,7 @@ import errno
 import functools
 import io
 import os
+import re
 import posixpath
 import time
 import shutil
@@ -2300,10 +2301,20 @@ class DockerDriver(driver.BaseDriver, driver.ContainerDriver,
         # Only what was asked for: the daemon's own defaults for the rest.
         asked = {k: v for k, v in (('user', user), ('workdir', workdir),
                                    ('environment', environment)) if v}
-        with docker_utils.docker_client() as docker:
-            exec_id = docker.exec_create(
-                container.container_id, command, stdin=stdin, tty=bool(tty),
-                **asked)['Id']
+        try:
+            with docker_utils.docker_client() as docker:
+                exec_id = docker.exec_create(
+                    container.container_id, command, stdin=stdin,
+                    tty=bool(tty), **asked)['Id']
+        except exception.DockerError as e:
+            # What was asked for is not there to be had -- a user the
+            # image has no entry for -- which is the request's fault and
+            # was answered as this service's (500, and no reason given).
+            refused = re.search(r'400 Client Error.*\("(.*)"\)', str(e),
+                                re.S)
+            if not asked or refused is None:
+                raise
+            raise exception.Invalid(refused.group(1))
         # The daemon's address as seen from off this node, like attach's and
         # logs' (see _stream_url): zun-wsproxy starts the exec there.
         scheme = 'https' if self._stream_tls() else 'http'

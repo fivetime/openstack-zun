@@ -33,6 +33,7 @@ instead of growing this process.
 import errno
 import os
 import queue
+import re
 import select
 import socket
 import ssl
@@ -380,8 +381,78 @@ class _DockerFrames(object):
         return frames
 
 
+class _Refusal(object):
+    """What a runtime wrote for a command it could not start, held back.
+
+    The daemon starts an exec by taking the connection, and has nowhere
+    left to say that the start failed but the stream: the runtime's own
+    account of it arrives as the command's output. From a runtime in a
+    sandbox that account is its error with every frame of its stack --
+    the names of its functions, crates and threads -- written to a
+    tenant's terminal (production, 2026-12-11: `docker exec -w /nonexist
+    c pwd`, and any command that is not there). What the stream begins
+    with tells it apart from a command's output; it is kept from the
+    client, and one line said in its place when the stream ends.
+    """
+
+    #: How such an account begins.
+    SIGN = b'Others("failed to handle message'
+    #: As much of one as is kept to find its reason in.
+    KEPT = 16 * 1024
+    #: The reason within it: the first line of what the sandbox said.
+    REASON = re.compile(rb'message: \\"(.*?)(?:\\\\n|\\")')
+
+    def __init__(self, frames):
+        self.frames = frames
+        self.held = []
+        self.seen = b''
+        # None until enough has been read to tell.
+        self.refused = None
+
+    def feed(self, data):
+        out = self.frames.feed(data)
+        if self.refused is False:
+            return out
+        for said in out:
+            if said[:1] in (bytes((channel.STDOUT,)),
+                            bytes((channel.STDERR,))):
+                self.seen = (self.seen + said[1:])[:self.KEPT]
+        if self.refused:
+            return []
+        self.held.extend(out)
+        if self.seen.startswith(self.SIGN):
+            self.refused, self.held = True, []
+            return []
+        if self.SIGN.startswith(self.seen):
+            return []
+        self.refused = False
+        return self.flush()
+
+    def flush(self):
+        """What was held of a stream that turned out to be output."""
+        held, self.held = self.held, []
+        return held
+
+    def reason(self):
+        found = self.REASON.search(self.seen)
+        said = found.group(1).decode('utf-8', 'replace') if found else ''
+        said = ''.join(c for c in said if c.isprintable())[:200].strip()
+        return said or 'the runtime gave no reason'
+
+    def code(self):
+        """docker's: 127 for a command that is not there, else 126."""
+        return 127 if 'not found' in self.reason() else 126
+
+    def words(self):
+        return ('OCI runtime exec failed: exec failed: unable to start '
+                'container process: %s\r\n' % self.reason()).encode()
+
+
 class DockerExecStream(ExecStream):
     """An exec on a docker daemon, translated to the channel protocol."""
+
+    #: Set by _frames for an exec: what tells a refusal from output.
+    _refusal = None
 
     NO_CODE = 'the command ended but its exit code could not be read'
 
@@ -421,7 +492,9 @@ class DockerExecStream(ExecStream):
 
     def _frames(self):
         # On a terminal there is one stream and no frames around it.
-        return _Unframed() if self.target.get('tty') else _DockerFrames()
+        self._refusal = _Refusal(
+            _Unframed() if self.target.get('tty') else _DockerFrames())
+        return self._refusal
 
     def end_command(self):
         # The daemon has no call that stops an exec; the node does, see
@@ -565,6 +638,17 @@ class DockerExecStream(ExecStream):
         if self.timed_out:
             self._end_with(channel.timeout(self.timeout))
             return
+        refusal = self._refusal
+        if refusal is not None and refusal.refused:
+            LOG.info('Streamed exec %(id)s could not be started: %(why)s',
+                     {'id': self.exec_id, 'why': refusal.reason()})
+            self._to_client([channel.frame(channel.STDERR,
+                                           refusal.words())])
+            self._end_with(channel.exit_code(refusal.code()))
+            return
+        if refusal is not None:
+            # Short enough to have been the start of one, and was not.
+            self._to_client(refusal.flush())
         try:
             code = self._exit_code()
         except Exception as e:

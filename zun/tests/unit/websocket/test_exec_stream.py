@@ -217,6 +217,92 @@ class TestCriStream(base.TestCase):
                          connect.call_args.kwargs['subprotocols'])
 
 
+class TestAStartTheRuntimeRefused(base.TestCase):
+    """`docker exec -w /nonexist c pwd`, as a sandbox's runtime tells it."""
+
+    SAID = (b'Others("failed to handle message handler TaskRequest\\n\\n'
+            b'Caused by:\\n    0: start process\\n    1: start\\n    '
+            b'4: rpc status: Status { code: INTERNAL, message: '
+            b'\\"ENOENT: No such file or directory\\\\n\\\\nStack '
+            b'backtrace:\\\\n   0: <unknown>\\\\n   6: <agent::kata::'
+            b'KataAgent as agent::Agent>::exec_process\\\\n\\" }")\r\n')
+
+    def _framed(self, payload, stream=1):
+        return struct.pack('>BxxxI', stream, len(payload)) + payload
+
+    def test_its_account_of_itself_is_kept_from_the_client(self):
+        refusal = exec_stream._Refusal(exec_stream._DockerFrames())
+
+        # However it is cut up on the way.
+        sent = []
+        whole = self._framed(self.SAID[:20]) + self._framed(self.SAID[20:])
+        for at in range(0, len(whole), 7):
+            sent += refusal.feed(whole[at:at + 7])
+
+        self.assertEqual([], sent)
+        self.assertIs(True, refusal.refused)
+        self.assertEqual(
+            b'OCI runtime exec failed: exec failed: unable to start '
+            b'container process: ENOENT: No such file or directory\r\n',
+            refusal.words())
+        self.assertNotIn(b'KataAgent', refusal.words())
+        self.assertEqual(126, refusal.code())
+
+    def test_a_command_that_is_not_there_is_127(self):
+        refusal = exec_stream._Refusal(exec_stream._Unframed())
+
+        refusal.feed(self.SAID.replace(
+            b'ENOENT: No such file or directory',
+            b'the file nosuchcmd was not found'))
+
+        self.assertEqual(127, refusal.code())
+        self.assertIn(b'the file nosuchcmd was not found', refusal.words())
+
+    def test_what_a_command_prints_is_passed_on_as_it_arrives(self):
+        refusal = exec_stream._Refusal(exec_stream._DockerFrames())
+
+        first = refusal.feed(self._framed(b'hello\n'))
+        second = refusal.feed(self._framed(b'world\n', stream=2))
+
+        self.assertEqual([channel.frame(channel.STDOUT, b'hello\n')], first)
+        self.assertEqual([channel.frame(channel.STDERR, b'world\n')],
+                         second)
+        self.assertIs(False, refusal.refused)
+
+    def test_output_that_only_begins_like_one_is_not_lost(self):
+        refusal = exec_stream._Refusal(exec_stream._DockerFrames())
+
+        self.assertEqual([], refusal.feed(self._framed(b'Others')))
+        # It went another way: all of it is the command's.
+        self.assertEqual(
+            [channel.frame(channel.STDOUT, b'Others'),
+             channel.frame(channel.STDOUT, b' are here\n')],
+            refusal.feed(self._framed(b' are here\n')))
+        # And one that ended while it could still have been.
+        short = exec_stream._Refusal(exec_stream._DockerFrames())
+        short.feed(self._framed(b'Oth'))
+        self.assertEqual([channel.frame(channel.STDOUT, b'Oth')],
+                         short.flush())
+
+    @mock.patch.object(exec_stream.DockerExecStream, '_exit_code')
+    def test_the_client_is_told_one_line_and_dockers_code(self, exit_code):
+        stream = exec_stream.DockerExecStream(
+            {'target': {'kind': 'docker', 'url': 'https://n:2376',
+                        'exec_id': 'e'}})
+        stream.exec_id, stream.timed_out = 'e', False
+        stream._to_client = mock.Mock()
+        stream._end_with = mock.Mock()
+        stream._frames().feed(self._framed(self.SAID))
+
+        stream._finish()
+
+        told = stream._to_client.call_args[0][0]
+        self.assertEqual(channel.STDERR, told[0][0])
+        self.assertIn(b'ENOENT', told[0])
+        stream._end_with.assert_called_once_with(channel.exit_code(126))
+        exit_code.assert_not_called()
+
+
 class TestDockerStream(base.TestCase):
 
     @mock.patch('zun.container.docker.utils.DockerHTTPClient')
@@ -252,7 +338,8 @@ class TestDockerStream(base.TestCase):
             {'target': {'kind': 'docker', 'url': 'https://n:2376',
                         'exec_id': 'e'}})
 
-        self.assertIsInstance(stream._frames(), exec_stream._DockerFrames)
+        self.assertIsInstance(stream._frames().frames,
+                              exec_stream._DockerFrames)
 
     def test_a_failed_connection_is_not_a_success(self):
         """Lost output said to be whole is what this must never do."""
