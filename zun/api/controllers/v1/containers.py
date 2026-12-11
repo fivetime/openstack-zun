@@ -1391,8 +1391,11 @@ class ContainersController(base.Controller):
         if stream is not None or logs is not None:
             api_utils.version_check('stream', '1.67')
             try:
-                stream = strutils.bool_from_string(stream, strict=True)
-                logs = strutils.bool_from_string(logs, strict=True)
+                # Left out is no, said wrongly is an error.
+                stream = strutils.bool_from_string(stream or 'false',
+                                                   strict=True)
+                logs = strutils.bool_from_string(logs or 'false',
+                                                 strict=True)
             except ValueError:
                 raise exception.InvalidValue(_(
                     'Valid stream or logs values are: %s') % ', '.join(
