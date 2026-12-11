@@ -45,6 +45,12 @@ LOG = logging.getLogger(__name__)
 
 #: How long to wait before listening again after the stream ended.
 RETRY_SECONDS = 5
+#: How often one event is looked into before it is left to the sync.
+LOOKS = 2
+#: How many containers are attended to at once. Each is a thread that may
+#: wait on the runtime for most of a minute; more than this at a time
+#: wait their turn, in the order they were heard of.
+LINES = 32
 
 
 class RuntimeWatch(object):
@@ -58,6 +64,9 @@ class RuntimeWatch(object):
         self._since = None
         #: What has been heard of each container and not yet acted on.
         self._waiting = {}
+        #: Containers heard of with nobody free to attend to them.
+        self._unattended = []
+        self._attending = 0
         self._lock = threading.Lock()
 
     def start(self):
@@ -118,8 +127,14 @@ class RuntimeWatch(object):
                 line.append(event)
                 return
             self._waiting[uuid] = [event]
+            if self._attending >= LINES:
+                # A node whose containers all fail at once is not given a
+                # thread for each of them.
+                self._unattended.append(uuid)
+                return
+            self._attending += 1
         threading.Thread(target=self._work_through, args=(context, uuid),
-                         daemon=True, name='runtime-watch-%s' % uuid).start()
+                         daemon=True, name='runtime-watch').start()
 
     def _work_through(self, context, uuid):
         while True:
@@ -127,7 +142,12 @@ class RuntimeWatch(object):
                 line = self._waiting.get(uuid)
                 if not line:
                     self._waiting.pop(uuid, None)
-                    return
+                    if not self._unattended:
+                        self._attending -= 1
+                        return
+                    # On to the one that has waited longest.
+                    uuid = self._unattended.pop(0)
+                    continue
                 event = line.pop(0)
             try:
                 self.heard(context, event)
@@ -137,7 +157,18 @@ class RuntimeWatch(object):
                                         'uuid': uuid, 'err': exc})
 
     def heard(self, context, event):
-        """Bring one container's record to what the runtime says now."""
+        """Bring one container's record to what the runtime says now.
+
+        Written only if the record is as it was when read. Asking the
+        runtime can take most of a minute, and a write made from what it
+        said then, over what somebody has since written, puts the record
+        back: so if it has changed, it is read and asked about once more.
+        """
+        for _again in range(LOOKS):
+            if self._look(context, event) is not False:
+                return
+
+    def _look(self, context, event):
         try:
             container = objects.Container.get_by_uuid(context,
                                                       event['uuid'])
@@ -162,4 +193,4 @@ class RuntimeWatch(object):
             # when that run ended does.
             container.exit_code = code
         if container.obj_what_changed():
-            container.save(context)
+            return container.save(context, if_unmoved=True)

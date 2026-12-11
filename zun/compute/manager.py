@@ -1245,7 +1245,11 @@ class Manager(periodic_task.PeriodicTasks):
                 current = self._fresh_record(container)
                 if current is not None and \
                         not self._owned_by_an_operation(current):
-                    container.save(context)
+                    if container.save(context, if_unmoved=True) is False:
+                        # Somebody wrote a later look while the runtime
+                        # was being asked: theirs is what the record
+                        # says, and what is shown.
+                        return current
             return container
         except exception.DockerError as e:
             LOG.error("Error occurred while calling Docker show API: %s",

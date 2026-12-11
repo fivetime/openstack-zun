@@ -615,7 +615,7 @@ class TestDockerDriver(base.DriverTestCase):
 
         self.assertEqual('Stopped', container.status)
         self.assertEqual(3, container.exit_code)
-        mock_save.assert_called_once_with(self.context)
+        mock_save.assert_called_once_with(self.context, if_unmoved=True)
 
     def test_heal_with_rebuilding_container(self):
         mock_compute_manager = mock.Mock()

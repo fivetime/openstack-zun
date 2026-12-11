@@ -61,6 +61,10 @@ _SEQUENCED_FIELDS = ('status', 'task_state', 'exit_code', 'restart_count',
                      'started_at', 'finished_at')
 
 
+#: For a write that does not care what the record has become since.
+ANY_SEQUENCE = object()
+
+
 def _moved(new, old):
     """Whether a write changes a value, a moment's zone aside."""
     if hasattr(new, 'tzinfo') and hasattr(old, 'tzinfo'):
@@ -294,7 +298,8 @@ class Connection(object):
             if count != 1:
                 raise exception.ContainerNotFound(container=container_id)
 
-    def update_container(self, context, container_type, container_id, values):
+    def update_container(self, context, container_type, container_id, values,
+                         if_sequence=ANY_SEQUENCE):
         # NOTE(dtantsur): this can lead to very strange errors
         if 'uuid' in values:
             msg = _("Cannot overwrite UUID for an existing Container.")
@@ -303,10 +308,12 @@ class Connection(object):
         if 'name' in values:
             self._validate_unique_container_name(context, values['name'])
 
-        return self._do_update_container(container_type, container_id, values)
+        return self._do_update_container(container_type, container_id, values,
+                                         if_sequence)
 
     @oslo_db_api.retry_on_deadlock
-    def _do_update_container(self, container_type, container_id, values):
+    def _do_update_container(self, container_type, container_id, values,
+                             if_sequence=ANY_SEQUENCE):
         with _session_for_write() as session:
             query = session.query(models.Container)
             query = self._add_container_type_filter(container_type, query)
@@ -320,6 +327,21 @@ class Connection(object):
             # these and the update: a versioned notification reports the
             # state a container moved from.
             previous = {k: ref[k] for k in _PREVIOUS_FIELDS}
+            # A writer that looked at the runtime and is writing what it
+            # saw says which change of the record it started from. If the
+            # record has changed since, somebody has written a later look
+            # -- or an operation its result -- and this one is behind:
+            # written, it put Running back over a container that had
+            # stopped, and Restarting over one that had ended for good,
+            # each then told as something the container had done
+            # (production, 2026-12-11). Judged here, under the lock, and
+            # not by holding a lock while the runtime is asked: the
+            # runtime can take most of a minute to answer.
+            if if_sequence is not ANY_SEQUENCE and \
+                    (ref['sequence'] or 0) != (if_sequence or 0):
+                ref.zun_previous = previous
+                ref.zun_refused = True
+                return ref
             # Numbered here, where the lock is: two writes cannot take the
             # same number, and the numbers go the way the writes went.
             if any(k in values and _moved(values[k], ref[k])

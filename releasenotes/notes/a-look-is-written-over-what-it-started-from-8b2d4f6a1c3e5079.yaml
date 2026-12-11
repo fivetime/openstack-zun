@@ -1,0 +1,13 @@
+---
+fixes:
+  - |
+    The state sync, a ``show`` and the runtime watch each ask the runtime
+    and write back what it said, and the asking can take most of a
+    minute. A write made from an earlier look, after somebody had written
+    a later one, put the record back: Running over a container that had
+    stopped, Restarting over one that had ended for good, each then
+    announced. Such a write is now made only if the record is as it was
+    when read; otherwise it is dropped, and nothing is announced.
+  - |
+    The runtime watch attends to at most 32 containers at once. It was a
+    thread for every container with something to say.

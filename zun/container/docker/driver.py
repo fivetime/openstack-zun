@@ -1632,7 +1632,12 @@ class DockerDriver(driver.BaseDriver, driver.ContainerDriver,
                     # found running again too: how often the runtime has
                     # restarted it is only in the answer.
                     self._record_exit_code(container)
-                container.save(context)
+                if container.save(context, if_unmoved=True) is False:
+                    # The list this works from was read before somebody
+                    # else wrote the record. Theirs is the later look.
+                    LOG.debug('Container %s changed while it was being '
+                              'synced; left as it is.', container.uuid)
+                    continue
                 LOG.info('Status of container %s changed from %s to %s',
                          container.uuid, old_status, container.status)
             elif (container.status == consts.RUNNING and
@@ -1645,7 +1650,8 @@ class DockerDriver(driver.BaseDriver, driver.ContainerDriver,
                 if container.obj_what_changed() & {
                         'restart_count', 'exit_code', 'finished_at',
                         'oom_killed', 'started_at'}:
-                    container.save(context)
+                    if container.save(context, if_unmoved=True) is False:
+                        continue
             # sync host
             # Note(kiennt): Current host.
             cur_host = CONF.host

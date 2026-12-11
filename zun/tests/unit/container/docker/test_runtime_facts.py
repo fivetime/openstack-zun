@@ -203,7 +203,7 @@ class TestTheSyncFindsARestart(base.DriverTestCase):
             'RestartCount': 2})
 
         self.assertEqual(2, container.restart_count)
-        save.assert_called_once_with(self.context)
+        save.assert_called_once_with(self.context, if_unmoved=True)
 
     def test_one_that_was_not_restarted_is_not_written(self):
         container = obj_utils.get_test_container(

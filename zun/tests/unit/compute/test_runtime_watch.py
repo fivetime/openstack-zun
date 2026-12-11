@@ -113,7 +113,7 @@ class TestActingOnIt(base.TestCase):
 
         self.driver.show.assert_called_once_with(mock.sentinel.context,
                                                  self.container)
-        self.container.save.assert_called_once_with(mock.sentinel.context)
+        self.container.save.assert_called_once_with(mock.sentinel.context, if_unmoved=True)
         self.assertEqual(3, self.container.exit_code)
 
     def test_one_already_up_again_keeps_the_code_the_run_ended_with(self):
@@ -124,7 +124,7 @@ class TestActingOnIt(base.TestCase):
         self._hear(exit_code=1)
 
         self.assertEqual(1, self.container.exit_code)
-        self.container.save.assert_called_once_with(mock.sentinel.context)
+        self.container.save.assert_called_once_with(mock.sentinel.context, if_unmoved=True)
 
     def test_one_that_stopped_for_good_has_the_runtimes_own_code(self):
         self._the_runtime_says(status=consts.STOPPED, exit_code=137)
@@ -171,6 +171,62 @@ class TestActingOnIt(base.TestCase):
         self._hear()
 
         self.driver.show.assert_not_called()
+
+
+class TestALookThatIsBehind(TestActingOnIt):
+    """A look is written only over the record it started from.
+
+    Asking the runtime took long enough for somebody else to write a
+    later look, and the earlier one written after it put the record
+    back: Running over a container that had stopped (production,
+    2026-12-11).
+    """
+
+    def test_the_container_is_read_and_asked_about_again(self):
+        self._the_runtime_says(status=consts.STOPPED, exit_code=3)
+        self.container.save.side_effect = [False, True]
+
+        self._hear(exit_code=3)
+
+        self.assertEqual(2, self.get.call_count)
+        self.assertEqual(2, self.driver.show.call_count)
+        self.assertEqual(2, self.container.save.call_count)
+
+    def test_and_then_left_to_the_sync(self):
+        self._the_runtime_says(status=consts.STOPPED, exit_code=3)
+        self.container.save.return_value = False
+
+        self._hear(exit_code=3)
+
+        self.assertEqual(runtime_watch.LOOKS, self.container.save.call_count)
+
+
+class TestNoMoreThanSoManyAtOnce(base.TestCase):
+
+    def test_the_rest_wait_their_turn_and_are_all_attended_to(self):
+        watch = runtime_watch.RuntimeWatch(mock.Mock(), 'node1')
+        watch._since = 1.0
+        many = runtime_watch.LINES * 3
+        watch.driver.runtime_events.return_value = iter(
+            [{'uuid': 'c%d' % n, 'action': 'die', 'time': 2.0}
+             for n in range(many)])
+        acted, most, lock = [], [0], threading.Lock()
+
+        def heard(context, event):
+            with lock:
+                most[0] = max(most[0], watch._attending)
+            time.sleep(0.01)
+            acted.append(event['uuid'])
+
+        with mock.patch.object(watch, 'heard', side_effect=heard):
+            watch._listen()
+            _until_idle(watch)
+
+        self.assertEqual(sorted('c%d' % n for n in range(many)),
+                         sorted(acted))
+        self.assertLessEqual(most[0], runtime_watch.LINES)
+        self.assertEqual(0, watch._attending)
+        self.assertEqual([], watch._unattended)
 
 
 def _until_idle(watch, seconds=5):

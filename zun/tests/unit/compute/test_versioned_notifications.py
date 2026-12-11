@@ -458,6 +458,48 @@ class TestSaveReportsThePreviousRow(base.DbTestCase):
         self.assertEqual(3, write({'started_at': began.replace(
             tzinfo=datetime.timezone.utc)}))
 
+    def test_a_look_that_is_behind_is_not_written(self):
+        record = utils.create_test_container(context=self.context,
+                                             status=consts.RUNNING,
+                                             task_state=None)
+        first = self.dbapi.update_container(
+            self.context, consts.TYPE_CONTAINER, record.uuid,
+            {'status': consts.STOPPED, 'exit_code': 3})
+        self.assertEqual(1, first.sequence)
+
+        # From a copy read before that write: it says the record was at
+        # no change at all.
+        late = self.dbapi.update_container(
+            self.context, consts.TYPE_CONTAINER, record.uuid,
+            {'status': consts.RUNNING}, if_sequence=None)
+
+        self.assertTrue(late.zun_refused)
+        self.assertEqual((consts.STOPPED, 1), (late.status, late.sequence))
+        # And one from where the record is, is.
+        fresh = self.dbapi.update_container(
+            self.context, consts.TYPE_CONTAINER, record.uuid,
+            {'status': consts.RUNNING}, if_sequence=1)
+        self.assertEqual((consts.RUNNING, 2), (fresh.status, fresh.sequence))
+
+    def test_a_refused_save_says_so_and_announces_nothing(self):
+        record = utils.create_test_container(context=self.context,
+                                             status=consts.RUNNING,
+                                             task_state=None)
+        behind = objects.Container.get_by_uuid(self.context, record.uuid)
+        ahead = objects.Container.get_by_uuid(self.context, record.uuid)
+        ahead.status = consts.STOPPED
+        ahead.save(self.context)
+
+        behind.status = consts.RESTARTING
+        with mock.patch.object(notifications,
+                               'notify_state_change') as told:
+            written = behind.save(self.context, if_unmoved=True)
+
+        self.assertIs(False, written)
+        told.assert_not_called()
+        self.assertEqual(consts.STOPPED, objects.Container.get_by_uuid(
+            self.context, record.uuid).status)
+
     def test_a_save_learns_the_number_its_write_took(self):
         record = utils.create_test_container(context=self.context,
                                              status=consts.RUNNING,

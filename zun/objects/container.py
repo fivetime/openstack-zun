@@ -296,11 +296,18 @@ class ContainerBase(base.ZunPersistentObject, base.ZunObject):
         self.obj_reset_changes()
 
     @base.remotable
-    def save(self, context=None):
+    def save(self, context=None, if_unmoved=False):
         """Save updates to this Container.
 
         Updates will be made column by column based on the result
         of self.what_changed().
+
+        :param if_unmoved: For a writer that looked at the runtime and is
+                           writing what it saw: write only if the record
+                           has not changed since this copy was read.
+                           Returns False, having written and announced
+                           nothing, when it has -- this copy is then
+                           behind and is to be read again, not used.
 
         :param context: Security context. NOTE: This should only
                         be used internally by the indirection_api.
@@ -321,8 +328,13 @@ class ContainerBase(base.ZunPersistentObject, base.ZunObject):
         if cni_metadata is not None:
             updates['cni_metadata'] = self.fields['cni_metadata'].to_primitive(
                 self, 'cni_metadata', self.cni_metadata)
+        only_if = {}
+        if if_unmoved and self.obj_attr_is_set('sequence'):
+            only_if['if_sequence'] = self.sequence
         row = dbapi.update_container(context, self.container_type,
-                                     self.uuid, updates)
+                                     self.uuid, updates, **only_if)
+        if getattr(row, 'zun_refused', False) is True:
+            return False
         # The number this write took, if it took one: this copy sends the
         # notification and has to say which it is.
         taken = getattr(row, 'sequence', None)
@@ -348,6 +360,7 @@ class ContainerBase(base.ZunPersistentObject, base.ZunObject):
                                           changes, before=before)
 
         self.obj_reset_changes()
+        return True
 
     @base.remotable
     def refresh(self, context=None):

@@ -120,18 +120,22 @@ def destroy_container(context, container_type, container_id):
 
 
 @profiler.trace("db")
-def update_container(context, container_type, container_id, values):
+def update_container(context, container_type, container_id, values,
+                     **only_if):
     """Update properties of a container.
 
     :param context: Request context
     :param container_type: The container type
     :param container_id: The id or uuid of a container.
     :param values: The properties to be updated
+    :param if_sequence: Write only if the record's sequence is still
+                        this; otherwise leave it and return it marked
+                        ``zun_refused``.
     :returns: A container.
     :raises: ContainerNotFound
     """
     return _get_dbdriver_instance().update_container(
-        context, container_type, container_id, values)
+        context, container_type, container_id, values, **only_if)
 
 
 @profiler.trace("db")
