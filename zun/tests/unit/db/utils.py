@@ -93,6 +93,8 @@ def get_test_container(**kwargs):
         'oom_killed': kwargs.get('oom_killed', None),
         'finished_at': kwargs.get('finished_at', None),
         'sequence': kwargs.get('sequence', None),
+        'health_log': kwargs.get('health_log', None),
+        'failing_streak': kwargs.get('failing_streak', None),
         'health': kwargs.get('health', None),
         'user': kwargs.get('user', None),
         'dns_options': kwargs.get('dns_options', None),

@@ -179,6 +179,11 @@ class Container(Base):
     restart_count = Column(Integer, nullable=True)
     oom_killed = Column(Boolean, nullable=True)
     finished_at = Column(DateTime, nullable=True)
+    # What the runtime's healthcheck last found, check by check: the
+    # verdict above says how it stands, these say why. The last five, as
+    # docker keeps them, and how many in a row have failed.
+    health_log = Column(JSONEncodedList, nullable=True)
+    failing_streak = Column(Integer, nullable=True)
     # Counts the changes a notification reports, under the row's lock, so
     # two of them can be put in order whatever order they arrive in.
     sequence = Column(Integer, nullable=True)

@@ -1,0 +1,13 @@
+---
+features:
+  - |
+    API microversion 1.66: a container says what its healthcheck last
+    found, check by check. ``health_log`` is the last five checks, oldest
+    first, each with ``start``, ``end``, ``exit_code`` and ``output``
+    (to 4096 characters); ``failing_streak`` is how many in a row have
+    failed. Both are as of the last look at the container: a ``show``
+    looks, and the node does once a minute and when the verdict changes.
+upgrade:
+  - |
+    Database migration ``d7f1a3c5e9b2`` adds ``health_log`` and
+    ``failing_streak`` to ``container``, both nullable.

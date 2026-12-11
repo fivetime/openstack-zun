@@ -343,3 +343,18 @@ user documentation.
   in its own virtual machine runs out of memory inside it, where the
   node's runtime does not see. ``finished_at`` is when the process last
   ended, null for one that never has.
+
+1.66
+----
+
+  Add ``health_log`` and ``failing_streak`` to the container.
+
+  ``health`` says how a container's healthcheck stands and nothing of
+  why: an unhealthy container could not be asked what its check had
+  printed. ``health_log`` is the last five checks, oldest first, each
+  with ``start`` and ``end`` (when it ran), ``exit_code`` (what it
+  returned) and ``output`` (what it printed, to 4096 characters).
+  ``failing_streak`` is how many in a row have failed. Both are null for
+  a container with no healthcheck, and are as of the last time the
+  container was looked at: a ``show`` looks, and so does the node once a
+  minute and whenever the verdict changes.

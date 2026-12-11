@@ -110,6 +110,8 @@ class ContainerBase(base.ZunPersistentObject, base.ZunObject):
         'finished_at': fields.DateTimeField(tzinfo_aware=False,
                                             nullable=True),
         'sequence': fields.IntegerField(nullable=True),
+        'health_log': z_fields.JsonField(nullable=True),
+        'failing_streak': fields.IntegerField(nullable=True),
         'user': fields.StringField(nullable=True),
         'dns': fields.ListOfStringsField(nullable=True),
         'dns_search': fields.ListOfStringsField(nullable=True),
@@ -496,8 +498,9 @@ class Container(ContainerBase):
     #               as, which was being asked for and answered with root
     # Version 1.52: Add dns_options, extra_hosts, ulimits, shm_size,
     #               read_only, init, group_add, oom_score_adj, tmpfs
-    # ⚠️ Still 1.52 with restart_count, oom_killed, finished_at and
-    #    sequence added (2026-12-11), on purpose. A node at 1.52 refuses a
+    # ⚠️ Still 1.52 with restart_count, oom_killed, finished_at,
+    #    sequence, health_log and failing_streak added (2026-12-11), on
+    #    purpose. A node at 1.52 refuses a
     #    1.53 outright -- nothing here backports one -- so for as long as
     #    a rollout takes, every request between an API and a node on
     #    different sides of it is lost. Under the same number the older

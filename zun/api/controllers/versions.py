@@ -161,6 +161,10 @@ REST_API_VERSION_HISTORY = """REST API Version History:
              restart policy, whether its process last ended for want of
              memory (null where the runtime cannot tell), and when it last
              ended.
+    * 1.66 - Add health_log and failing_streak to the container: the last
+             five checks its healthcheck made -- when each began and
+             ended, what it returned and what it printed -- and how many
+             in a row have failed.
 
     ⚠️ The fields this fork adds are served to every caller rather than
     gated on the requested version: a client asking for 1.40 still receives
@@ -173,7 +177,7 @@ REST_API_VERSION_HISTORY = """REST API Version History:
 """
 
 BASE_VER = '1.1'
-CURRENT_MAX_VER = '1.65'
+CURRENT_MAX_VER = '1.66'
 
 
 class Version(object):

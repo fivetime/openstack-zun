@@ -44,6 +44,8 @@ _basic_keys = (
     'oom_killed',
     'finished_at',
     'health',
+    'health_log',
+    'failing_streak',
     'user',
     'dns_options',
     'extra_hosts',

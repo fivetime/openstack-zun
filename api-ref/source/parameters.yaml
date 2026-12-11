@@ -1147,6 +1147,21 @@ finished_at:
   in: body
   required: true
   type: string
+health_log:
+  description: |
+    The last five checks the container's healthcheck made, oldest first:
+    ``start`` and ``end`` (when it ran), ``exit_code`` and ``output``.
+    Null for a container with no healthcheck. New in microversion 1.66.
+  in: body
+  required: true
+  type: array
+failing_streak:
+  description: |
+    How many of the healthcheck's checks in a row have failed. Null for
+    a container with no healthcheck. New in microversion 1.66.
+  in: body
+  required: true
+  type: integer
 user:
   description: |
     Which user the container's process runs as, in the shapes docker

@@ -228,3 +228,76 @@ class TestTheSyncFindsARestart(base.DriverTestCase):
         self._sync(container, 'Running', {})
 
         self.docker.inspect_container.assert_not_called()
+
+
+class TestWhatTheHealthcheckFound(base.DriverTestCase):
+    """The checks a verdict rests on.
+
+    `unhealthy` and nothing else: what the check printed stayed with
+    docker, and a dashboard's health detail was empty (2026-12-11).
+    """
+
+    def _health(self, health, **record):
+        return _populate({'State': {
+            'Status': 'running', 'Running': True, 'ExitCode': 0,
+            'StartedAt': '2026-12-11T01:39:28Z',
+            'FinishedAt': '0001-01-01T00:00:00Z', 'Health': health}},
+            health_log=None, failing_streak=None, **record)
+
+    def _check(self, n, code=0, output='ok'):
+        return {'Start': '2026-12-11T01:40:%02d.1Z' % n,
+                'End': '2026-12-11T01:40:%02d.3Z' % n,
+                'ExitCode': code, 'Output': output}
+
+    def test_each_check_is_kept_as_docker_has_it(self):
+        container = self._health({
+            'Status': 'unhealthy', 'FailingStreak': 2,
+            'Log': [self._check(1), self._check(6, 1, 'no /tmp/ok\n'),
+                    self._check(11, 1, 'no /tmp/ok\n')]})
+
+        self.assertEqual('unhealthy', container.health)
+        self.assertEqual(2, container.failing_streak)
+        self.assertEqual(3, len(container.health_log))
+        self.assertEqual({'start': '2026-12-11T01:40:11.1Z',
+                          'end': '2026-12-11T01:40:11.3Z',
+                          'exit_code': 1, 'output': 'no /tmp/ok\n'},
+                         container.health_log[-1])
+
+    def test_the_last_five_and_no_more(self):
+        container = self._health({
+            'Status': 'healthy', 'FailingStreak': 0,
+            'Log': [self._check(n) for n in range(1, 9)]})
+
+        self.assertEqual(
+            ['2026-12-11T01:40:%02d.1Z' % n for n in range(4, 9)],
+            [check['start'] for check in container.health_log])
+
+    def test_what_a_check_printed_is_kept_to_a_length(self):
+        container = self._health({
+            'Status': 'healthy', 'FailingStreak': 0,
+            'Log': [self._check(1, output='x' * 9000)]})
+
+        self.assertEqual(4096, len(container.health_log[0]['output']))
+
+    def test_a_container_with_no_healthcheck_has_neither(self):
+        container = self._health(None)
+
+        self.assertIsNone(container.health_log)
+        self.assertIsNone(container.failing_streak)
+
+    def test_checked_and_found_the_same_it_is_not_written_again(self):
+        log = [{'start': '2026-12-11T01:40:01.1Z',
+                'end': '2026-12-11T01:40:01.3Z', 'exit_code': 0,
+                'output': 'ok'}]
+        container = obj_utils.get_test_container(
+            self.context, status='Running', health='healthy',
+            health_log=list(log), failing_streak=0)
+        container.obj_reset_changes()
+        driver = docker_driver.DockerDriver.__new__(
+            docker_driver.DockerDriver)
+
+        driver._populate_health_checks(container, {
+            'Status': 'healthy', 'FailingStreak': 0,
+            'Log': [self._check(1)]})
+
+        self.assertEqual(set(), container.obj_what_changed())

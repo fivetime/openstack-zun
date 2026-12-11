@@ -1893,6 +1893,49 @@ class DockerDriver(driver.BaseDriver, driver.ContainerDriver,
         if killed != held('oom_killed'):
             container.oom_killed = killed
 
+    #: How many of a healthcheck's results are kept, and how much of what
+    #: each printed: docker's own five, and its own 4096.
+    _CHECKS_KEPT = 5
+    _CHECK_OUTPUT = 4096
+
+    def _populate_health_checks(self, container, health):
+        """The checks the verdict rests on, as the runtime has them.
+
+        The verdict alone says a container is unhealthy and not why. Read
+        at every look and written only when it differs, which for a
+        container being checked is most looks: the cost is one write a
+        minute for such a container, and no notification -- nothing a
+        notification reports has moved.
+        """
+        def held(field):
+            try:
+                if not container.obj_attr_is_set(field):
+                    return None
+            except AttributeError:
+                pass
+            return getattr(container, field, None)
+
+        if type(health) is not dict:
+            checks, streak = None, None
+        else:
+            checks = []
+            for check in (health.get('Log') or [])[-self._CHECKS_KEPT:]:
+                if type(check) is not dict:
+                    continue
+                checks.append({
+                    'start': check.get('Start'),
+                    'end': check.get('End'),
+                    'exit_code': check.get('ExitCode'),
+                    'output': str(check.get('Output') or '')[
+                        :self._CHECK_OUTPUT]})
+            streak = health.get('FailingStreak')
+            if not isinstance(streak, int):
+                streak = None
+        if checks != held('health_log'):
+            container.health_log = checks
+        if streak != held('failing_streak'):
+            container.failing_streak = streak
+
     def _populate_container_state(self, container, state, force):
         if container.task_state and not force:
             # NOTE(hongbin): we don't want to populate container state
@@ -1918,6 +1961,7 @@ class DockerDriver(driver.BaseDriver, driver.ContainerDriver,
             # docker's own words -- starting, healthy, unhealthy -- which is
             # what a caller waiting for a dependency reads.
             container.health = (state.get('Health') or {}).get('Status')
+            self._populate_health_checks(container, state.get('Health'))
             # Recorded whatever the container went on to become: the exit
             # code is what a caller scripts against, and reading it only in
             # the branch that formats a message would lose it for every
