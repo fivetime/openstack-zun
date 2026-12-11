@@ -16,8 +16,8 @@ import errno
 import functools
 import io
 import os
-import re
 import posixpath
+import re
 import time
 import shutil
 import socket
