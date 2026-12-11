@@ -284,6 +284,20 @@ class TestAStartTheRuntimeRefused(base.TestCase):
         self.assertEqual([channel.frame(channel.STDOUT, b'Oth')],
                          short.flush())
 
+    def test_a_directory_asked_for_and_not_there_is_named(self):
+        # `docker exec -w /nonexist c pwd` said only "No such file or
+        # directory", of nothing.
+        refusal = exec_stream._Refusal(exec_stream._DockerFrames(),
+                                       workdir='/nonexist')
+        refusal.feed(self._framed(self.SAID))
+
+        self.assertEqual(
+            b'OCI runtime exec failed: exec failed: unable to start '
+            b'container process: chdir to cwd ("/nonexist") set in '
+            b'config.json failed: no such file or directory\r\n',
+            refusal.words())
+        self.assertEqual(126, refusal.code())
+
     def test_a_command_that_ran_and_printed_those_words_keeps_them(self):
         # `sh -c 'echo "Others(\"failed to handle message ...\")"'`
         # printed nothing and exited 126.

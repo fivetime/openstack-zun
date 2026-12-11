@@ -2327,6 +2327,11 @@ class DockerDriver(driver.BaseDriver, driver.ContainerDriver,
             # On a terminal the daemon sends one stream, unframed, and
             # the proxy has to start the exec saying so.
             target['tty'] = True
+        if workdir:
+            # So that a start refused over it can be said to be: the
+            # runtime's own word for a directory that is not there
+            # names no directory.
+            target['workdir'] = workdir
         return target
 
     def attach_stream_target(self, context, container, logs=False):

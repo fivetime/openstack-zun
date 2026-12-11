@@ -407,8 +407,11 @@ class _Refusal(object):
     #: The reason within it: the first line of what the sandbox said.
     REASON = re.compile(rb'message: \\"(.*?)(?:\\\\n|\\")')
 
-    def __init__(self, frames, started=None):
+    def __init__(self, frames, started=None, workdir=None):
         self.frames = frames
+        # The directory the command was to start in, where one was
+        # asked for.
+        self.workdir = workdir
         # Whether the runtime started a process for this exec. Asked
         # once, and only of a stream that begins as a refusal does.
         self.started = started or (lambda: False)
@@ -449,6 +452,12 @@ class _Refusal(object):
         found = self.REASON.search(self.seen)
         said = found.group(1).decode('utf-8', 'replace') if found else ''
         said = ''.join(c for c in said if c.isprintable())[:200].strip()
+        if self.workdir and said.startswith('ENOENT'):
+            # A command that is not there is said by its name; with a
+            # directory asked for, what is missing is the directory.
+            # docker's sentence for it.
+            return ('chdir to cwd ("%s") set in config.json failed: no '
+                    'such file or directory' % self.workdir)
         return said or 'the runtime gave no reason'
 
     def code(self):
@@ -506,7 +515,8 @@ class DockerExecStream(ExecStream):
         # On a terminal there is one stream and no frames around it.
         self._refusal = _Refusal(
             _Unframed() if self.target.get('tty') else _DockerFrames(),
-            started=self._was_started)
+            started=self._was_started,
+            workdir=self.target.get('workdir'))
         return self._refusal
 
     def _was_started(self):

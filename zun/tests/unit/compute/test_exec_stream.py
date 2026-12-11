@@ -148,6 +148,8 @@ class TestDrivers(base.TestCase):
             environment={'X': '1'})
         # The proxy starts it the same way, and reads it unframed.
         self.assertIs(True, target['tty'])
+        # And can name the directory, should the start be refused.
+        self.assertEqual('/srv', target['workdir'])
 
     @mock.patch('zun.container.docker.utils.docker_client')
     def test_a_user_the_image_has_not_is_the_requests_fault(self, client):

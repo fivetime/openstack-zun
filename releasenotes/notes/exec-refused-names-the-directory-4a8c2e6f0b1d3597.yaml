@@ -1,0 +1,6 @@
+---
+fixes:
+  - |
+    A streamed exec whose working directory is not in the container is
+    refused in docker's words, which name the directory. The runtime's
+    own word for it said only that there was no such file or directory.
