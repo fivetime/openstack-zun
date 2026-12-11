@@ -1381,5 +1381,6 @@ containerd 不是生成一个,而是写节点自己的主机名(`internal/cri/se
   - 事件监听同时最多照看 `LINES = 32` 个容器(每个一个线程,可能在等运行时);超出的按听到的先后排队。
   - `save` 是 remotable 方法,签名变了所以对象指纹变了;没有 indirection API,滚动期间无影响。
 - **attach 也可以走 wsproxy 的流式通道(API 1.67,2026-12-11):** `GET /containers/{id}/attach?stream=true` 返回 `proxy_url`/`protocol`,和流式 exec(1.59)同一个代理、同一种封口令牌、同一种分通道帧。原因:dockerd 的 attach websocket 只能传字节,客户端没法说"输入结束了"——`tar cf - . | docker run -i … 'tar xf -; …'` 里 tar 一直等到客户端放弃(网关 30 秒)才收到 EOF,之后的输出无处可送(生产实测)。wsproxy 改用 dockerd 自己的 attach 流(HTTP 升级),收到关闭输入的帧就半关闭,输出照常读。无终端的容器 stdout/stderr 分开;结束时的 Status 带容器退出码。客户端离开不停容器。
+- **流式 exec 可以带终端、用户、工作目录、环境变量(API 1.68,2026-12-11):** `POST /containers/{id}/execute?stream=true` 多了 `tty`、`user`、`workdir` 三个查询参数,请求体可带 `{"environment": {...}}`(放请求体而不是地址:地址会进访问日志,环境变量里常有口令)。原因:流式 exec(1.59)建 exec 时写死 `tty=False`,`docker exec -it c sh` 进去没有提示符、`vi`/`top` 起不来(生产实测 `tty` 返回 not a tty);exec 也没法指定用户、目录、环境变量。带终端时 wsproxy 以 `Tty: true` 启动 exec、输出不拆帧原样转发;终端大小用已有的 `execute_resize` 加返回的 `exec_id` 调。四项都只对 `stream=true` 有效,否则 400;CRI 驱动的容器拒绝。只有请求里带了这些才会传给节点,所以滚动期间旧节点收到的请求和以前一样;**先滚 zun-compute 再滚 zun-api**。
   - 令牌不是一次性的(exec 靠"docker 的 exec 只能启动一次"防重放,attach 没有这个性质):在 `exec_token_ttl` 内可重复连接,持有者本来就能再要一个。
   - 只有 docker 驱动有;`DockerAttachStream` 在 `zun/websocket/exec_stream.py`,目标类型 `docker-attach`。
