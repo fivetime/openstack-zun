@@ -290,7 +290,7 @@ class API(object):
     def container_update(self, context, container, *args):
         return self.rpcapi.container_update(context, container, *args)
 
-    def container_attach_stream(self, context, container):
+    def container_attach_stream(self, context, container, logs=False):
         """Where a container is attached to over the proxy's stream (1.67).
 
         The same proxy and the same sealed token as a streamed exec, and
@@ -299,7 +299,8 @@ class API(object):
         websocket, the other attach, has no way to say.
         """
         exec_token.ensure_enabled()
-        data = self.rpcapi.container_attach_stream(context, container)
+        data = self.rpcapi.container_attach_stream(context, container,
+                                                   logs=logs)
         token = exec_token.seal({
             'uuid': container.uuid,
             'host': container.host,

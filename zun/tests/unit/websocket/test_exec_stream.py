@@ -330,7 +330,7 @@ class TestAttachStream(base.TestCase):
             stream.run(client)
         thread.join(5)
 
-        start.assert_called_once_with(stream.docker, 'c1')
+        start.assert_called_once_with(stream.docker, 'c1', logs=False)
         self.assertEqual(b'a tar', seen['input'])
         self.assertEqual([channel.frame(channel.STDOUT, b'done\n'),
                           channel.frame(channel.STDERR, b'err\n'),

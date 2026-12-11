@@ -375,4 +375,6 @@ user documentation.
   output arrives as standard output and standard error apart for a
   container without a terminal; the session ends with a Status carrying
   the container's exit code. A client that leaves does not stop the
-  container.
+  container. With ``logs=true`` as well, the stream begins with what the
+  container has written so far: for a client that could only attach once
+  the container was running, and would have missed its first lines.

@@ -2307,7 +2307,7 @@ class DockerDriver(driver.BaseDriver, driver.ContainerDriver,
                                        CONF.docker.docker_remote_api_port),
                 'exec_id': exec_id}
 
-    def attach_stream_target(self, context, container):
+    def attach_stream_target(self, context, container, logs=False):
         """Where zun-wsproxy attaches to a container over the daemon's
         own stream (1.67), which unlike its websocket can end the input
         and go on carrying the output.
@@ -2318,7 +2318,10 @@ class DockerDriver(driver.BaseDriver, driver.ContainerDriver,
                                        CONF.docker.docker_remote_api_host,
                                        CONF.docker.docker_remote_api_port),
                 'container_id': container.container_id,
-                'tty': bool(container.tty)}
+                'tty': bool(container.tty),
+                # What it has written so far, first: for a client that
+                # could only attach once the container was running.
+                'logs': bool(logs)}
 
     def execute_kill(self, exec_id):
         with docker_utils.docker_client() as docker:

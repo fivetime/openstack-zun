@@ -196,9 +196,9 @@ class API(rpc_service.API):
                           container=container)
 
     @check_container_host
-    def container_attach_stream(self, context, container):
+    def container_attach_stream(self, context, container, logs=False):
         return self._call(container.host, 'container_attach_stream',
-                          container=container)
+                          container=container, logs=logs)
 
     @check_container_host
     def container_resize(self, context, container, height, width):

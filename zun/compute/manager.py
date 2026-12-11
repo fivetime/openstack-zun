@@ -1624,7 +1624,7 @@ class Manager(periodic_task.PeriodicTasks):
                 'proxy_base': CONF.websocket_proxy.base_url}
 
     @translate_exception
-    def container_attach_stream(self, context, container):
+    def container_attach_stream(self, context, container, logs=False):
         """Where zun-wsproxy attaches to a container (1.67)."""
         LOG.debug('Naming the attach stream of container: %s',
                   container.uuid)
@@ -1633,7 +1633,7 @@ class Manager(periodic_task.PeriodicTasks):
         if target is None:
             raise exception.Invalid(_(
                 'this container\'s runtime has no attach stream'))
-        return {'target': target(context, container),
+        return {'target': target(context, container, logs=logs),
                 'proxy_base': CONF.websocket_proxy.base_url}
 
     def container_exec_kill(self, context, exec_id):

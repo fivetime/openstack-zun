@@ -1374,32 +1374,39 @@ class ContainersController(base.Controller):
 
     @pecan.expose('json')
     @exception.wrap_pecan_controller_exception
-    def attach(self, container_ident, stream=None):
+    def attach(self, container_ident, stream=None, logs=None):
         """Attach to a running container.
 
         :param container_ident: UUID or Name of a container.
         :param stream: Answer where zun-wsproxy carries the session in
                        the framing of a streamed exec, in which the input
                        can be ended and the output still read (1.67).
+        :param logs: With stream, begin with what the container has
+                     written so far (1.67).
         """
         container = api_utils.get_resource('Container', container_ident)
         check_policy_on_container(container.as_dict(), "container:attach")
         utils.validate_container_state(container, 'attach')
         LOG.debug('Checking the status for attach with %s', container.uuid)
-        if stream is not None:
+        if stream is not None or logs is not None:
             api_utils.version_check('stream', '1.67')
             try:
                 stream = strutils.bool_from_string(stream, strict=True)
+                logs = strutils.bool_from_string(logs, strict=True)
             except ValueError:
                 raise exception.InvalidValue(_(
-                    'Valid stream values are: %s') % ', '.join(
+                    'Valid stream or logs values are: %s') % ', '.join(
                         strutils.TRUE_STRINGS + strutils.FALSE_STRINGS))
+            if logs and not stream:
+                raise exception.InvalidValue(_(
+                    'logs is what a stream begins with; ask for '
+                    'stream=true as well'))
         if container.interactive:
             context = pecan.request.context
             compute_api = pecan.request.compute_api
             if stream:
-                return compute_api.container_attach_stream(context,
-                                                           container)
+                return compute_api.container_attach_stream(
+                    context, container, logs=bool(logs))
             url = compute_api.container_attach(context, container)
             return url
         msg = _("Container doesn't support to be attached, "

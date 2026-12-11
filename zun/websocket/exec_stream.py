@@ -639,8 +639,8 @@ class DockerAttachStream(DockerExecStream):
         self._started = False
 
     def _start(self):
-        sock, self.head = docker_utils.start_attach(self.docker,
-                                                    self.exec_id)
+        sock, self.head = docker_utils.start_attach(
+            self.docker, self.exec_id, logs=bool(self.target.get('logs')))
         self._keep = sock
         self.sock = getattr(sock, '_sock', sock)
         self.sock.setblocking(False)

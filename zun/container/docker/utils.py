@@ -51,17 +51,19 @@ def start_exec(docker, exec_id):
     return _taken_over(docker, response)
 
 
-def start_attach(docker, container_id):
+def start_attach(docker, container_id, logs=False):
     """Attach to a container and take the connection over: (sock, head).
 
     The daemon's own stream and not its websocket: on this one the input
     can be shut and the output still read, which is how `docker run -i`
-    of a pipe tells the command its input has ended.
+    of a pipe tells the command its input has ended. With `logs`, what
+    the container has written so far comes first.
     """
     response = docker._post(
         docker._url('/containers/{0}/attach', container_id),
         headers={'Connection': 'Upgrade', 'Upgrade': 'tcp'},
-        params={'stream': 1, 'stdin': 1, 'stdout': 1, 'stderr': 1},
+        params={'stream': 1, 'stdin': 1, 'stdout': 1, 'stderr': 1,
+                'logs': 1 if logs else 0},
         stream=True)
     docker._raise_for_status(response)
     return _taken_over(docker, response)

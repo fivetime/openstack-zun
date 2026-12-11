@@ -1917,8 +1917,13 @@ class TestContainerController(api_base.FunctionalTest):
                                           'container 1.67'})
 
         self.assertEqual(mock_stream.return_value, response.json)
-        mock_stream.assert_called_once_with(mock.ANY, test_container_obj)
+        mock_stream.assert_called_once_with(mock.ANY, test_container_obj,
+                                            logs=False)
         mock_attach.assert_not_called()
+        self.get(url + '&logs=true', headers={'OpenStack-API-Version':
+                                              'container 1.67'})
+        mock_stream.assert_called_with(mock.ANY, test_container_obj,
+                                       logs=True)
         # And not for one that asked for a version before it.
         old = self.get(url, headers={'OpenStack-API-Version':
                                      'container 1.66'}, expect_errors=True)
