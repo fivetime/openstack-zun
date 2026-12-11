@@ -91,6 +91,8 @@ def open_stream(payload):
         stream = CriExecStream(payload)
     elif kind == 'docker':
         stream = DockerExecStream(payload)
+    elif kind == 'docker-attach':
+        stream = DockerAttachStream(payload)
     else:
         raise StreamRefused(400, 'unknown exec target')
     stream.connect()
@@ -381,6 +383,8 @@ class _DockerFrames(object):
 class DockerExecStream(ExecStream):
     """An exec on a docker daemon, translated to the channel protocol."""
 
+    NO_CODE = 'the command ended but its exit code could not be read'
+
     def connect(self):
         url = self.target['url']
         kwargs = {}
@@ -413,6 +417,9 @@ class DockerExecStream(ExecStream):
         self.sock = getattr(sock, '_sock', sock)
         self.sock.setblocking(False)
         self._started = True
+
+    def _frames(self):
+        return _DockerFrames()
 
     def end_command(self):
         # The daemon has no call that stops an exec; the node does, see
@@ -483,7 +490,7 @@ class DockerExecStream(ExecStream):
             self._end_with(channel.failure('the command could not be '
                                            'started'))
             return
-        frames = _DockerFrames()
+        frames = self._frames()
         # The start of the output, read with the upgrade's headers.
         self._to_client(frames.feed(self.head))
         # What the daemon sent, said when it ends: the daemon has been seen
@@ -567,8 +574,7 @@ class DockerExecStream(ExecStream):
                  {'id': self.exec_id, 'secs': time.time() - self.started_at,
                   'bytes': self.received, 'code': code})
         if code is None:
-            self._end_with(channel.failure(
-                'the command ended but its exit code could not be read'))
+            self._end_with(channel.failure(self.NO_CODE))
         else:
             self._end_with(channel.exit_code(code))
 
@@ -582,6 +588,82 @@ class DockerExecStream(ExecStream):
             self.docker.close()
         except Exception:
             pass
+
+
+class _Unframed(object):
+    """What a container with a terminal writes: one stream, no frames."""
+
+    @staticmethod
+    def feed(data):
+        return [channel.frame(channel.STDOUT, bytes(data))] if data else []
+
+
+class DockerAttachStream(DockerExecStream):
+    """A container's own process, attached to over the daemon's stream.
+
+    The daemon serves an attach two ways. Its websocket, which the other
+    attach hands out, carries bytes and has no way to end the input but
+    to close: a client piping a file into `tar xf -` could not say the
+    file had ended, the command waited until the client gave up, and what
+    it printed after that had nowhere to go. On the daemon's own stream
+    the input is shut and the output read on, so that is the one used
+    here, in the framing of a streamed exec.
+    """
+
+    NO_CODE = ('the session ended and the container did not: it can be '
+               'attached to again')
+
+    def connect(self):
+        url = self.target['url']
+        kwargs = {}
+        if url.startswith('https'):
+            kwargs = {'ca_cert': CONF.docker.ca_file,
+                      'client_key': CONF.docker.key_file,
+                      'client_cert': CONF.docker.cert_file}
+        # Named as the exec is, for what the two share to log it by.
+        self.exec_id = self.target['container_id']
+        try:
+            self.docker = docker_utils.DockerHTTPClient(
+                url, CONF.docker.docker_remote_api_version,
+                CONF.docker.default_timeout, **kwargs)
+            state = self.docker.inspect_container(self.exec_id)['State']
+        except Exception as e:
+            LOG.warning('Could not reach the docker daemon for an attach '
+                        'stream: %s', e)
+            raise StreamRefused(502, 'the container runtime could not be '
+                                     'reached, or no longer has this '
+                                     'container')
+        if not state.get('Running'):
+            raise StreamRefused(409, 'the container is not running')
+        self.sock = None
+        self._started = False
+
+    def _start(self):
+        sock, self.head = docker_utils.start_attach(self.docker,
+                                                    self.exec_id)
+        self._keep = sock
+        self.sock = getattr(sock, '_sock', sock)
+        self.sock.setblocking(False)
+        self._started = True
+
+    def _frames(self):
+        return _Unframed() if self.target.get('tty') else _DockerFrames()
+
+    def end_command(self):
+        # A client that leaves an attach has not asked the container to
+        # stop. Its end of the daemon's stream is closed with it, which
+        # ends the input of a container made to take one client's.
+        pass
+
+    def _exit_code(self):
+        deadline = time.time() + EXIT_CODE_WAIT
+        while True:
+            state = self.docker.inspect_container(self.exec_id)['State']
+            if not state.get('Running') and not state.get('Restarting'):
+                return state.get('ExitCode')
+            if time.time() >= deadline:
+                return None
+            time.sleep(0.1)
 
 
 def refuse(handler, error):

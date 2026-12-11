@@ -165,6 +165,9 @@ REST_API_VERSION_HISTORY = """REST API Version History:
              five checks its healthcheck made -- when each began and
              ended, what it returned and what it printed -- and how many
              in a row have failed.
+    * 1.67 - Add stream to the attach of a container: where zun-wsproxy
+             carries the session in the framing of a streamed exec, in
+             which the input can be ended and the output still read.
 
     ⚠️ The fields this fork adds are served to every caller rather than
     gated on the requested version: a client asking for 1.40 still receives
@@ -177,7 +180,7 @@ REST_API_VERSION_HISTORY = """REST API Version History:
 """
 
 BASE_VER = '1.1'
-CURRENT_MAX_VER = '1.66'
+CURRENT_MAX_VER = '1.67'
 
 
 class Version(object):

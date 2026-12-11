@@ -290,6 +290,32 @@ class API(object):
     def container_update(self, context, container, *args):
         return self.rpcapi.container_update(context, container, *args)
 
+    def container_attach_stream(self, context, container):
+        """Where a container is attached to over the proxy's stream (1.67).
+
+        The same proxy and the same sealed token as a streamed exec, and
+        the same framing: a channel byte before each message, and one that
+        ends the input while the output goes on -- which the daemon's
+        websocket, the other attach, has no way to say.
+        """
+        exec_token.ensure_enabled()
+        data = self.rpcapi.container_attach_stream(context, container)
+        token = exec_token.seal({
+            'uuid': container.uuid,
+            'host': container.host,
+            'target': data['target'],
+            'stdin': True,
+            'timeout': None,
+        })
+        token = console_token.wrap(console_token.STREAM, container.uuid, token,
+                                   ttl=CONF.websocket_proxy.exec_token_ttl)
+        base = data.get('proxy_base') or CONF.websocket_proxy.base_url
+        return {
+            'proxy_url': '%s?stream=exec&uuid=%s&token=%s' % (
+                base, container.uuid, token),
+            'protocol': channel.V5,
+        }
+
     def container_attach(self, context, container):
         answer = self.rpcapi.container_attach(context, container)
         # Older computes answer with the token alone; newer ones name the

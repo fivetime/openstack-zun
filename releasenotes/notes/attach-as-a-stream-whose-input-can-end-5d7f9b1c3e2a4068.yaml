@@ -1,0 +1,11 @@
+---
+features:
+  - |
+    API 1.67: ``GET /containers/{id}/attach?stream=true`` answers where
+    zun-wsproxy carries the session in the framing of a streamed exec.
+    The input can be ended and the output still read, which the
+    runtime's own websocket cannot say: a command that reads its input
+    to the end, fed from a pipe, waited until its client gave up and
+    lost what it printed afterwards. Standard output and standard error
+    arrive apart for a container without a terminal, and the session
+    ends with the container's exit code.

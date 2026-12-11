@@ -48,6 +48,26 @@ def start_exec(docker, exec_id):
         docker._url('/exec/{0}/start', exec_id),
         headers={'Connection': 'Upgrade', 'Upgrade': 'tcp'},
         data={'Tty': False, 'Detach': False}, stream=True)
+    return _taken_over(docker, response)
+
+
+def start_attach(docker, container_id):
+    """Attach to a container and take the connection over: (sock, head).
+
+    The daemon's own stream and not its websocket: on this one the input
+    can be shut and the output still read, which is how `docker run -i`
+    of a pipe tells the command its input has ended.
+    """
+    response = docker._post(
+        docker._url('/containers/{0}/attach', container_id),
+        headers={'Connection': 'Upgrade', 'Upgrade': 'tcp'},
+        params={'stream': 1, 'stdin': 1, 'stdout': 1, 'stderr': 1},
+        stream=True)
+    docker._raise_for_status(response)
+    return _taken_over(docker, response)
+
+
+def _taken_over(docker, response):
     sock = docker._get_raw_response_socket(response)
     raw = getattr(sock, '_sock', sock)
     try:

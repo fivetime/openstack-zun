@@ -13,7 +13,9 @@
 """API 1.59: a streamed exec's token, frames and handshake."""
 
 import json
+import socket
 import struct
+import threading
 import time
 from unittest import mock
 
@@ -250,6 +252,115 @@ class TestDockerStream(base.TestCase):
 
         rpc.return_value.container_exec_kill.assert_called_once_with(
             mock.ANY, 'node1', 'e')
+
+
+class _Client(object):
+    """The proxy's client: says what it was scripted to, keeps the rest."""
+
+    def __init__(self, says):
+        self.request, self._far = socket.socketpair()
+        self._says = list(says)
+        self.send_parts = []
+        self.got = []
+        self._far.send(b'!')
+
+    def recv_frames(self):
+        self.request.recv(1)
+        return self._says, False
+
+    def send_frames(self, bufs=None):
+        self.got.extend(bufs or [])
+
+
+class TestAttachStream(base.TestCase):
+    """An attach in which the input ends and the output goes on.
+
+    `tar xf -` fed through the daemon's websocket never saw its input end
+    until the client gave up, and what it printed then was lost
+    (production, 2026-12-11).
+    """
+
+    TARGET = {'kind': 'docker-attach', 'url': 'http://n:2375',
+              'container_id': 'c1', 'tty': False}
+
+    def _stream(self, state, target=None):
+        patcher = mock.patch(
+            'zun.container.docker.utils.DockerHTTPClient')
+        client = patcher.start()
+        self.addCleanup(patcher.stop)
+        client.return_value.inspect_container.side_effect = (
+            lambda _id: {'State': dict(state)})
+        stream = exec_stream.open_stream(
+            {'uuid': 'u', 'host': 'node1', 'stdin': True,
+             'target': target or self.TARGET})
+        return stream
+
+    def test_one_that_is_not_running_is_refused(self):
+        e = self.assertRaises(exec_stream.StreamRefused, self._stream,
+                              {'Running': False})
+        self.assertEqual(409, e.code)
+
+    def test_the_input_is_ended_and_the_output_still_carried(self):
+        state = {'Running': True}
+        stream = self._stream(state)
+        ours, daemon = socket.socketpair()
+        self.addCleanup(daemon.close)
+        seen = {}
+
+        def the_command():
+            # Reads to the end of its input, and only then prints.
+            taken = b''
+            while True:
+                data = daemon.recv(4096)
+                if not data:
+                    break
+                taken += data
+            seen['input'] = taken
+            daemon.sendall(struct.pack('>BxxxL', 1, 5) + b'done\n')
+            daemon.sendall(struct.pack('>BxxxL', 2, 4) + b'err\n')
+            state.update(Running=False, ExitCode=7)
+            daemon.shutdown(socket.SHUT_WR)
+
+        thread = threading.Thread(target=the_command, daemon=True)
+        thread.start()
+        client = _Client([channel.frame(channel.STDIN, b'a tar'),
+                          bytes((channel.CLOSE, channel.STDIN))])
+        with mock.patch.object(exec_stream.docker_utils, 'start_attach',
+                               return_value=(ours, b'')) as start:
+            stream.run(client)
+        thread.join(5)
+
+        start.assert_called_once_with(stream.docker, 'c1')
+        self.assertEqual(b'a tar', seen['input'])
+        self.assertEqual([channel.frame(channel.STDOUT, b'done\n'),
+                          channel.frame(channel.STDERR, b'err\n'),
+                          channel.exit_code(7)], client.got)
+
+    def test_a_terminal_writes_one_stream_and_no_frames(self):
+        stream = self._stream({'Running': True},
+                              dict(self.TARGET, tty=True))
+
+        self.assertEqual([channel.frame(channel.STDOUT, b'\x01\x00raw')],
+                         stream._frames().feed(b'\x01\x00raw'))
+
+    @mock.patch('zun.compute.rpcapi.API')
+    def test_a_client_that_leaves_stops_nothing(self, rpc):
+        stream = self._stream({'Running': True})
+
+        stream.end_command()
+
+        rpc.assert_not_called()
+
+    def test_a_session_that_ends_with_the_container_running_says_so(self):
+        stream = self._stream({'Running': True})
+        stream.handler = mock.Mock(send_parts=[])
+        stream.received, stream.started_at = 0, time.time()
+
+        with mock.patch.object(exec_stream, 'EXIT_CODE_WAIT', 0):
+            stream._finish()
+
+        (sent,), _kw = stream.handler.send_frames.call_args
+        self.assertIn(b'can be attached to again', sent[0])
 
 
 class TestHandshake(base.TestCase):

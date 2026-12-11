@@ -1623,6 +1623,19 @@ class Manager(periodic_task.PeriodicTasks):
                 # This node's proxy, as for an interactive session.
                 'proxy_base': CONF.websocket_proxy.base_url}
 
+    @translate_exception
+    def container_attach_stream(self, context, container):
+        """Where zun-wsproxy attaches to a container (1.67)."""
+        LOG.debug('Naming the attach stream of container: %s',
+                  container.uuid)
+        driver = self._get_driver(container)
+        target = getattr(driver, 'attach_stream_target', None)
+        if target is None:
+            raise exception.Invalid(_(
+                'this container\'s runtime has no attach stream'))
+        return {'target': target(context, container),
+                'proxy_base': CONF.websocket_proxy.base_url}
+
     def container_exec_kill(self, context, exec_id):
         """Kill a streamed command its client left, or that ran too long.
 

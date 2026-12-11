@@ -358,3 +358,21 @@ user documentation.
   a container with no healthcheck, and are as of the last time the
   container was looked at: a ``show`` looks, and so does the node once a
   minute and whenever the verdict changes.
+
+1.67
+----
+
+  Add ``stream`` to the attach of a container.
+
+  The websocket an attach answers with is the runtime's own, and carries
+  bytes each way and nothing else: a client whose input has ended cannot
+  say so without closing it, and closing it gives up the output. A
+  command that reads its input to the end -- ``tar xf -`` -- then waits
+  for as long as the client holds on, and what it prints afterwards has
+  nowhere to go. ``GET /containers/{id}/attach?stream=true`` answers
+  ``proxy_url`` and ``protocol`` as a streamed exec does (1.59): the same
+  proxy, token and framing, with the channel that ends the input. The
+  output arrives as standard output and standard error apart for a
+  container without a terminal; the session ends with a Status carrying
+  the container's exit code. A client that leaves does not stop the
+  container.

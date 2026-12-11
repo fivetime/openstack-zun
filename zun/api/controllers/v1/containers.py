@@ -1374,18 +1374,32 @@ class ContainersController(base.Controller):
 
     @pecan.expose('json')
     @exception.wrap_pecan_controller_exception
-    def attach(self, container_ident):
+    def attach(self, container_ident, stream=None):
         """Attach to a running container.
 
         :param container_ident: UUID or Name of a container.
+        :param stream: Answer where zun-wsproxy carries the session in
+                       the framing of a streamed exec, in which the input
+                       can be ended and the output still read (1.67).
         """
         container = api_utils.get_resource('Container', container_ident)
         check_policy_on_container(container.as_dict(), "container:attach")
         utils.validate_container_state(container, 'attach')
         LOG.debug('Checking the status for attach with %s', container.uuid)
+        if stream is not None:
+            api_utils.version_check('stream', '1.67')
+            try:
+                stream = strutils.bool_from_string(stream, strict=True)
+            except ValueError:
+                raise exception.InvalidValue(_(
+                    'Valid stream values are: %s') % ', '.join(
+                        strutils.TRUE_STRINGS + strutils.FALSE_STRINGS))
         if container.interactive:
             context = pecan.request.context
             compute_api = pecan.request.compute_api
+            if stream:
+                return compute_api.container_attach_stream(context,
+                                                           container)
             url = compute_api.container_attach(context, container)
             return url
         msg = _("Container doesn't support to be attached, "

@@ -1900,6 +1900,31 @@ class TestContainerController(api_base.FunctionalTest):
             mock.ANY, test_container_obj)
 
     @patch('zun.common.utils.validate_container_state')
+    @patch('zun.compute.api.API.container_attach_stream')
+    @patch('zun.compute.api.API.container_attach')
+    @patch('zun.objects.Container.get_by_uuid')
+    def test_attach_as_a_stream(self, mock_get_by_uuid, mock_attach,
+                                mock_stream, mock_validate):
+        mock_stream.return_value = {'proxy_url': 'ws://proxy/?stream=exec',
+                                    'protocol': 'v5.channel.k8s.io'}
+        test_container = utils.get_test_container()
+        test_container_obj = objects.Container(self.context,
+                                               **test_container)
+        mock_get_by_uuid.return_value = test_container_obj
+        url = '/v1/containers/%s/attach/?stream=true' % test_container['uuid']
+
+        response = self.get(url, headers={'OpenStack-API-Version':
+                                          'container 1.67'})
+
+        self.assertEqual(mock_stream.return_value, response.json)
+        mock_stream.assert_called_once_with(mock.ANY, test_container_obj)
+        mock_attach.assert_not_called()
+        # And not for one that asked for a version before it.
+        old = self.get(url, headers={'OpenStack-API-Version':
+                                     'container 1.66'}, expect_errors=True)
+        self.assertEqual(400, old.status_int)
+
+    @patch('zun.common.utils.validate_container_state')
     @patch('zun.compute.api.API.container_attach')
     @patch('zun.objects.Container.get_by_uuid')
     def test_attach_container_with_exception(self,

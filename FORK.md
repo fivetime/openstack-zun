@@ -1380,3 +1380,6 @@ containerd 不是生成一个,而是写节点自己的主机名(`internal/cri/se
 - **查看类写入只在记录没被别人改过时才写(2026-12-11):** 同步、`show`、事件监听这三处都是"先问运行时、再把看到的写回",而问运行时可能要几十秒。期间别人写了更新的结果,这边再把旧的写回去,记录就倒退了(实测:Running 写回已退出的容器;退出后被写回 Restarting,又报一次 `exited`)。`update_container` 新增 `if_sequence`:在行锁里比 `sequence`,不一致就不写,返回的行带 `zun_refused`;`Container.save(context, if_unmoved=True)` 这时返回 False、不发通知。不是加锁:问运行时期间不持有任何东西。事件监听被拒后重读重问一次(`LOOKS = 2`),同步直接跳过等下一轮,`show` 返回记录里的值。操作类写入不带条件,行为不变。
   - 事件监听同时最多照看 `LINES = 32` 个容器(每个一个线程,可能在等运行时);超出的按听到的先后排队。
   - `save` 是 remotable 方法,签名变了所以对象指纹变了;没有 indirection API,滚动期间无影响。
+- **attach 也可以走 wsproxy 的流式通道(API 1.67,2026-12-11):** `GET /containers/{id}/attach?stream=true` 返回 `proxy_url`/`protocol`,和流式 exec(1.59)同一个代理、同一种封口令牌、同一种分通道帧。原因:dockerd 的 attach websocket 只能传字节,客户端没法说"输入结束了"——`tar cf - . | docker run -i … 'tar xf -; …'` 里 tar 一直等到客户端放弃(网关 30 秒)才收到 EOF,之后的输出无处可送(生产实测)。wsproxy 改用 dockerd 自己的 attach 流(HTTP 升级),收到关闭输入的帧就半关闭,输出照常读。无终端的容器 stdout/stderr 分开;结束时的 Status 带容器退出码。客户端离开不停容器。
+  - 令牌不是一次性的(exec 靠"docker 的 exec 只能启动一次"防重放,attach 没有这个性质):在 `exec_token_ttl` 内可重复连接,持有者本来就能再要一个。
+  - 只有 docker 驱动有;`DockerAttachStream` 在 `zun/websocket/exec_stream.py`,目标类型 `docker-attach`。
