@@ -1693,6 +1693,11 @@ class Manager(periodic_task.PeriodicTasks):
         # changes what a container costs while it lives. A meter reading
         # allocation from the lifecycle then needs no state-change update,
         # which also fires for a record not yet placed or never started.
+        if patch and set(patch) <= {'restart_policy'}:
+            # A restart policy alone: nothing of what the container
+            # costs has changed, and a resize told of it would be read
+            # as one.
+            return self._do_container_update(context, container, patch)
         with notifications.lifecycle(context, container, 'resize',
                                      host=self.host):
             return self._do_container_update(context, container, patch)

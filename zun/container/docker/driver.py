@@ -2410,6 +2410,14 @@ class DockerDriver(driver.BaseDriver, driver.ContainerDriver,
         cpu = patch.get('cpu')
         if cpu is not None:
             args.update(_cpu_limits(cpu))
+        policy = patch.get('restart_policy')
+        if policy:
+            # `docker update --restart`: the runtime's to act on from
+            # here, running or not, with no need to make it again.
+            args['restart_policy'] = {
+                'Name': policy['Name'],
+                'MaximumRetryCount': int(
+                    policy.get('MaximumRetryCount') or 0)}
 
         with docker_utils.docker_client() as docker:
             return docker.update_container(container.container_id, **args)

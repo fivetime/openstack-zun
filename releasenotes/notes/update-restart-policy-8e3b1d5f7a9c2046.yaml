@@ -1,0 +1,9 @@
+---
+features:
+  - |
+    API microversion 1.69: ``PATCH /v1/containers/{id}`` takes
+    ``restart_policy``, in the form the create does. The docker driver
+    hands it to the runtime, which acts on it from then on whether the
+    container is running or not: ``docker update --restart``, without
+    making the container again. A change of the policy alone sends no
+    resize notification.

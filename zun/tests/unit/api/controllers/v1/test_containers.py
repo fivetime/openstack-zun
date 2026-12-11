@@ -1214,6 +1214,72 @@ class TestContainerController(api_base.FunctionalTest):
         self.assertTrue(mock_update.called)
         self.assertNotIn('host', response.json)
 
+    def _patch_restart_policy(self, policy, version='1.69', **container):
+        test_container = utils.get_test_container(**container)
+        test_container_obj = objects.Container(self.context, **test_container)
+        with patch('zun.objects.Container.get_by_uuid',
+                   return_value=test_container_obj), \
+                patch('zun.compute.api.API.container_update',
+                      return_value=test_container_obj) as mock_update, \
+                patch('zun.api.controllers.v1.containers.'
+                      'ContainersController._check_container_quotas'):
+            response = self.patch_json(
+                '/containers/%s/' % test_container.get('uuid'),
+                params={'restart_policy': policy},
+                headers={'OpenStack-API-Version': 'container %s' % version},
+                expect_errors=True)
+        return response, mock_update
+
+    def test_patch_restart_policy(self):
+        # `docker update --restart unless-stopped c`.
+        response, mock_update = self._patch_restart_policy(
+            {'Name': 'unless-stopped'})
+
+        self.assertEqual(200, response.status_int)
+        self.assertEqual({'restart_policy': {'Name': 'unless-stopped',
+                                             'MaximumRetryCount': '0'}},
+                         mock_update.call_args[0][2])
+
+    def test_patch_restart_policy_on_failure_keeps_its_count(self):
+        response, mock_update = self._patch_restart_policy(
+            {'Name': 'on-failure', 'MaximumRetryCount': 3})
+
+        self.assertEqual(200, response.status_int)
+        self.assertEqual({'Name': 'on-failure', 'MaximumRetryCount': '3'},
+                         mock_update.call_args[0][2]['restart_policy'])
+
+    def test_patch_restart_policy_null_is_no_policy(self):
+        response, mock_update = self._patch_restart_policy(None)
+
+        self.assertEqual(200, response.status_int)
+        self.assertEqual({'Name': 'no', 'MaximumRetryCount': '0'},
+                         mock_update.call_args[0][2]['restart_policy'])
+
+    def test_patch_restart_policy_old_version(self):
+        response, mock_update = self._patch_restart_policy(
+            {'Name': 'always'}, version='1.68')
+
+        self.assertEqual(400, response.status_int)
+        self.assertFalse(mock_update.called)
+
+    def test_patch_restart_policy_checked_as_at_the_create(self):
+        response, mock_update = self._patch_restart_policy(
+            {'Name': 'always', 'MaximumRetryCount': 2})
+
+        self.assertEqual(400, response.status_int)
+        self.assertFalse(mock_update.called)
+
+    def test_patch_restart_policy_of_an_auto_remove_container(self):
+        response, mock_update = self._patch_restart_policy(
+            {'Name': 'always'}, auto_remove=True)
+
+        self.assertEqual(400, response.status_int)
+        self.assertFalse(mock_update.called)
+        # Taking one away is nothing to refuse.
+        response, mock_update = self._patch_restart_policy(
+            {'Name': 'no'}, auto_remove=True)
+        self.assertEqual(200, response.status_int)
+
     @patch('zun.objects.Container.save')
     @patch('zun.compute.api.API.container_update')
     @patch('zun.objects.Container.get_by_uuid')

@@ -395,3 +395,18 @@ user documentation.
   ``{"environment": {"NAME": "value"}}``: variables set for the command
   over those of the container. In the body and not the address, which
   is written to logs. All four are refused without ``stream=true``.
+
+1.69
+----
+
+  Add ``restart_policy`` to the update of a container.
+
+  A restart policy could be given only when a container was created;
+  changing it meant making the container again. ``PATCH
+  /v1/containers/{id}`` takes ``restart_policy`` in the form the create
+  does -- ``{"Name": "unless-stopped"}``, with ``MaximumRetryCount`` for
+  ``on-failure`` -- and the runtime acts on the new policy from then on,
+  whether the container is running or not. ``null`` and ``{"Name":
+  "no"}`` both mean none. A container created to be removed when it
+  stops is refused any other policy.
+

@@ -1005,6 +1005,26 @@ class ContainersController(base.Controller):
                                           security_group_id)
         pecan.response.status = 202
 
+    @staticmethod
+    def _restart_policy_to_set(container, asked):
+        """A restart policy for a container that exists, as it is kept.
+
+        Checked as at the create. None is no policy, which is `no`. A
+        container removed when it stops has nothing to restart, and the
+        runtime refuses it one.
+        """
+        wanted = {'restart_policy': dict(asked or {'Name': 'no'})}
+        utils.check_for_restart_policy(wanted)
+        policy = {key: str(value)
+                  for key, value in wanted['restart_policy'].items()
+                  if value is not None}
+        policy.setdefault('MaximumRetryCount', '0')
+        if container.auto_remove and policy['Name'] != 'no':
+            raise exception.InvalidValue(_(
+                "A container that is removed when it stops cannot be "
+                "given a restart policy"))
+        return policy
+
     @pecan.expose('json')
     @exception.wrap_pecan_controller_exception
     @validation.validated(schema.container_update)
@@ -1035,11 +1055,16 @@ class ContainersController(base.Controller):
             container_deltas['cpu'] = patch['cpu'] - container.cpu
         if 'name' in patch:
             patch['name'] = str(patch['name'])
+        if 'restart_policy' in patch:
+            api_utils.version_check('restart_policy', '1.69')
+            patch['restart_policy'] = self._restart_policy_to_set(
+                container, patch['restart_policy'])
 
         # swap joins cpu and memory in going through the compute service:
         # saving the row would leave the container running on the limit it
-        # was created with, and nothing would ever reconcile the two.
-        runtime_fields = ('memory', 'cpu', 'swap')
+        # was created with, and nothing would ever reconcile the two. The
+        # restart policy is the runtime's to act on as well.
+        runtime_fields = ('memory', 'cpu', 'swap', 'restart_policy')
         if not any(f in patch for f in runtime_fields):
             for field, patch_val in patch.items():
                 if getattr(container, field) != patch_val:

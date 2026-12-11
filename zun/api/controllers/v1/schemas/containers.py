@@ -115,7 +115,9 @@ _container_update_properties = {
     'swap': parameter_types.swap,
     'name': parameter_types.container_name,
     'auto_heal': parameter_types.boolean,
-    'labels': parameter_types.labels_update
+    'labels': parameter_types.labels_update,
+    # 1.69: `docker update --restart`.
+    'restart_policy': parameter_types.restart_policy
 }
 
 container_update = {

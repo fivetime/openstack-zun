@@ -1124,6 +1124,21 @@ class TestDockerDriver(base.DriverTestCase):
         self.driver.update(self.context, container)
         return self.mock_docker.update_container.call_args
 
+    def test_update_restart_policy_is_the_runtimes_to_act_on(self):
+        # `docker update --restart on-failure:3 c`.
+        container = self.mock_default_container
+        container.container_id = 'abc123'
+        container.obj_reset_changes()
+        container.restart_policy = {'Name': 'on-failure',
+                                    'MaximumRetryCount': '3'}
+        self.mock_docker.update_container = mock.Mock()
+
+        self.driver.update(self.context, container)
+
+        self.mock_docker.update_container.assert_called_once_with(
+            'abc123', restart_policy={'Name': 'on-failure',
+                                      'MaximumRetryCount': 3})
+
     def test_update_cpu_sends_shares_alone_without_hard_limit(self):
         CONF.set_override('cpu_hard_limit', False, 'docker')
         call = self._update_cpu(2.0)

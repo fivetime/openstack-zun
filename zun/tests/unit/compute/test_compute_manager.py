@@ -1500,6 +1500,22 @@ class TestManager(base.TestCase):
                           ('container.resize.end', '512')], sent)
 
     @mock.patch('zun.compute.notifications.rpc.get_notifier')
+    @mock.patch.object(Container, 'save')
+    @mock.patch.object(fake_driver, 'update')
+    def test_a_restart_policy_alone_is_no_resize(self, mock_update,
+                                                 mock_save, get_notifier):
+        container = Container(self.context, **utils.get_test_container())
+        policy = {'Name': 'always', 'MaximumRetryCount': '0'}
+
+        self.compute_manager.container_update(
+            self.context, container, {'restart_policy': policy})
+
+        self.assertEqual(policy, container.restart_policy)
+        mock_update.assert_called_once_with(self.context, container)
+        mock_save.assert_called_with(self.context)
+        get_notifier.return_value.info.assert_not_called()
+
+    @mock.patch('zun.compute.notifications.rpc.get_notifier')
     @mock.patch.object(fake_driver, 'update')
     def test_a_resize_that_failed_says_so(self, mock_update, get_notifier):
         container = Container(self.context, **utils.get_test_container())
