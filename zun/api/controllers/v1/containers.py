@@ -30,6 +30,7 @@ from zun.api.controllers.v1.schemas import containers as schema
 from zun.api.controllers.v1.schemas import parameter_types
 from zun.api.controllers.v1.views import actions_view
 from zun.api.controllers.v1.views import containers_view as view
+from zun.api.controllers import versions
 from zun.api import utils as api_utils
 from zun.api import validation
 from zun.common import consts
@@ -1463,10 +1464,13 @@ class ContainersController(base.Controller):
                        can be ended and the output still read (1.67).
         :param logs: With stream, begin with what the container has
                      written so far (1.67).
+
+        With stream, the container may be one that is not running yet
+        (1.70): attached to before its start, its first words are read
+        and not lost.
         """
         container = api_utils.get_resource('Container', container_ident)
         check_policy_on_container(container.as_dict(), "container:attach")
-        utils.validate_container_state(container, 'attach')
         LOG.debug('Checking the status for attach with %s', container.uuid)
         if stream is not None or logs is not None:
             api_utils.version_check('stream', '1.67')
@@ -1484,6 +1488,10 @@ class ContainersController(base.Controller):
                 raise exception.InvalidValue(_(
                     'logs is what a stream begins with; ask for '
                     'stream=true as well'))
+        early = stream and pecan.request.version >= versions.Version(
+            '', '', '', '1.70')
+        utils.validate_container_state(
+            container, 'attach_stream' if early else 'attach')
         if container.interactive:
             context = pecan.request.context
             compute_api = pecan.request.compute_api

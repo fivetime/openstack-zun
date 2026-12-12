@@ -461,6 +461,35 @@ class TestAttachStream(base.TestCase):
                               {'Running': False})
         self.assertEqual(409, e.code)
 
+    def test_one_about_to_be_started_is_attached_to_at_once(self):
+        # Before the upgrade is answered: the client starts it then.
+        ours, daemon = socket.socketpair()
+        self.addCleanup(daemon.close)
+        state = {'Running': False}
+        with mock.patch.object(exec_stream.docker_utils, 'start_attach',
+                               return_value=(ours, b'')) as start:
+            stream = self._stream(state, dict(self.TARGET, tty=True,
+                                              before_start=True))
+            start.assert_called_once_with(stream.docker, 'c1', logs=False)
+            daemon.sendall(b'/ # ')
+            state.update(ExitCode=3)
+            daemon.shutdown(socket.SHUT_WR)
+            client = _Client([])
+            stream.run(client)
+
+            # Once: the relay goes on with the connection there is.
+            self.assertEqual(1, start.call_count)
+        self.assertEqual([channel.frame(channel.STDOUT, b'/ # '),
+                          channel.exit_code(3)], client.got)
+
+    def test_one_that_cannot_be_attached_to_is_refused(self):
+        with mock.patch.object(exec_stream.docker_utils, 'start_attach',
+                               side_effect=OSError('no')):
+            e = self.assertRaises(exec_stream.StreamRefused, self._stream,
+                                  {'Running': False},
+                                  dict(self.TARGET, before_start=True))
+        self.assertEqual(502, e.code)
+
     def test_the_input_is_ended_and_the_output_still_carried(self):
         state = {'Running': True}
         stream = self._stream(state)

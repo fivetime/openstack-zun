@@ -558,3 +558,18 @@ class TestAPI(base.TestCase):
         network = self.network
         self.compute_api.network_create(self.context, network)
         self.assertTrue(mock_network_create.called)
+
+    @mock.patch('zun.compute.api.console_token.wrap', return_value='t')
+    @mock.patch('zun.compute.api.exec_token')
+    @mock.patch('zun.compute.rpcapi.API.container_attach_stream')
+    def test_attach_stream_says_which_is_not_started(self, mock_rpc,
+                                                     mock_token, _wrap):
+        for status, early in ((consts.CREATED, True), (consts.STOPPED, True),
+                              (consts.RUNNING, None)):
+            mock_rpc.return_value = {'target': {'kind': 'docker-attach'},
+                                     'proxy_base': 'ws://p'}
+            self.container.status = status
+            self.compute_api.container_attach_stream(self.context,
+                                                     self.container)
+            sealed = mock_token.seal.call_args[0][0]
+            self.assertIs(early, sealed['target'].get('before_start'))

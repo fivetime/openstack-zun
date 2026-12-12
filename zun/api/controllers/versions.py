@@ -173,6 +173,8 @@ REST_API_VERSION_HISTORY = """REST API Version History:
              user, in a directory, with variables set.
     * 1.69 - Add restart_policy to the update of a container: the
              policy changed where it runs, without making it again.
+    * 1.70 - Attach to a container as a stream before it is started, so
+             that its first output is carried.
 
     ⚠️ The fields this fork adds are served to every caller rather than
     gated on the requested version: a client asking for 1.40 still receives
@@ -185,7 +187,7 @@ REST_API_VERSION_HISTORY = """REST API Version History:
 """
 
 BASE_VER = '1.1'
-CURRENT_MAX_VER = '1.69'
+CURRENT_MAX_VER = '1.70'
 
 
 class Version(object):

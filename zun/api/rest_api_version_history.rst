@@ -410,3 +410,16 @@ user documentation.
   "no"}`` both mean none. A container created to be removed when it
   stops is refused any other policy.
 
+1.70
+----
+
+  Attach to a container as a stream before it is started.
+
+  ``GET /v1/containers/{id}/attach?stream=true`` (1.67) was refused
+  unless the container was running, so what it wrote between its start
+  and the attach was lost: the first prompt of a shell, and everything
+  a short command said. It is now answered for a container in
+  ``Created`` or ``Stopped`` as well. The runtime is attached to before
+  the websocket's upgrade is answered, so a client that starts the
+  container after that misses nothing, and is given nothing an earlier
+  run wrote. An attach that is not a stream still needs a running one.

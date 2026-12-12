@@ -1,0 +1,9 @@
+---
+features:
+  - |
+    API microversion 1.70: ``GET /v1/containers/{id}/attach?stream=true``
+    is answered for a container in ``Created`` or ``Stopped``. The
+    runtime is attached to before the websocket's upgrade is answered, so
+    a client that then starts the container is given its first output --
+    a shell's prompt, all that a short command says -- and nothing of an
+    earlier run.

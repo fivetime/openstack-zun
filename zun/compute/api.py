@@ -301,6 +301,11 @@ class API(object):
         exec_token.ensure_enabled()
         data = self.rpcapi.container_attach_stream(context, container,
                                                    logs=logs)
+        if container.status != consts.RUNNING:
+            # For the proxy, which otherwise refuses one not running
+            # (1.70). Said here and not by the node, whose answer is the
+            # same either way.
+            data['target']['before_start'] = True
         token = exec_token.seal({
             'uuid': container.uuid,
             'host': container.host,

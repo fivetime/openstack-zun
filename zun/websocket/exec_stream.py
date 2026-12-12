@@ -596,7 +596,8 @@ class DockerExecStream(ExecStream):
 
     def relay(self):
         try:
-            self._start()
+            if not self._started:
+                self._start()
         except Exception as e:
             LOG.warning('Could not start streamed exec %(id)s: %(err)s',
                         {'id': self.exec_id, 'err': e})
@@ -757,10 +758,22 @@ class DockerAttachStream(DockerExecStream):
             raise StreamRefused(502, 'the container runtime could not be '
                                      'reached, or no longer has this '
                                      'container')
-        if not state.get('Running'):
-            raise StreamRefused(409, 'the container is not running')
         self.sock = None
         self._started = False
+        if self.target.get('before_start'):
+            # About to be started by whoever asked, who does that once
+            # this is answered: attached to now and not after the
+            # upgrade, so that nothing it writes is missed.
+            try:
+                self._start()
+            except Exception as e:
+                LOG.warning('Could not attach to container %(id)s before '
+                            'its start: %(err)s',
+                            {'id': self.exec_id, 'err': e})
+                raise StreamRefused(502, 'the container could not be '
+                                         'attached to')
+        elif not state.get('Running'):
+            raise StreamRefused(409, 'the container is not running')
 
     def _start(self):
         sock, self.head = docker_utils.start_attach(

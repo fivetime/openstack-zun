@@ -84,6 +84,9 @@ VALID_STATES = {
     'execute_resize': [consts.RUNNING],
     'update': [consts.CREATED, consts.RUNNING, consts.STOPPED, consts.PAUSED],
     'attach': [consts.RUNNING],
+    # As a stream (1.70): the runtime takes an attach to a container
+    # that is about to be started, as docker's own client makes it.
+    'attach_stream': [consts.CREATED, consts.RUNNING, consts.STOPPED],
     'resize': [consts.RUNNING],
     'top': [consts.RUNNING],
     'get_archive': [consts.CREATED, consts.PAUSED, consts.RUNNING,

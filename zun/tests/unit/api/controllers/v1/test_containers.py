@@ -1995,6 +1995,31 @@ class TestContainerController(api_base.FunctionalTest):
                                      'container 1.66'}, expect_errors=True)
         self.assertEqual(400, old.status_int)
 
+    @patch('zun.compute.api.API.container_attach_stream')
+    @patch('zun.objects.Container.get_by_uuid')
+    def test_attach_as_a_stream_before_the_start(self, mock_get_by_uuid,
+                                                 mock_stream):
+        mock_stream.return_value = {'proxy_url': 'ws://proxy/?stream=exec'}
+
+        def attach(status, version, query='?stream=true'):
+            mock_stream.reset_mock()
+            container = utils.get_test_container(status=status)
+            mock_get_by_uuid.return_value = objects.Container(
+                self.context, **container)
+            return self.get(
+                '/v1/containers/%s/attach/%s' % (container['uuid'], query),
+                headers={'OpenStack-API-Version': 'container %s' % version},
+                expect_errors=True).status_int
+
+        for status in ('Created', 'Stopped', 'Running'):
+            self.assertEqual(200, attach(status, '1.70'))
+            self.assertEqual(1, mock_stream.call_count)
+        for refused in (('Created', '1.69'), ('Paused', '1.70'),
+                        ('Created', '1.70', ''),
+                        ('Created', '1.70', '?stream=false')):
+            self.assertEqual(409, attach(*refused), refused)
+            mock_stream.assert_not_called()
+
     @patch('zun.common.utils.validate_container_state')
     @patch('zun.compute.api.API.container_attach')
     @patch('zun.objects.Container.get_by_uuid')
