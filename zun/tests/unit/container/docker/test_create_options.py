@@ -82,6 +82,30 @@ class TestCreateOptions(base.TestCase):
         self.assertEqual([{'Name': 'nofile', 'Soft': 1, 'Hard': 2}],
                          built['Ulimits'])
 
+    def test_default_ulimits_go_to_a_container_that_sets_none(self):
+        self.config(default_ulimits=['nofile=1024:1048576', 'core=0'],
+                    group='docker')
+
+        self.assertEqual(
+            [docker_types.Ulimit(name='nofile', soft=1024, hard=1048576),
+             docker_types.Ulimit(name='core', soft=0, hard=0)],
+            self._host_config(_container())['ulimits'])
+
+    def test_a_ulimit_of_the_container_wins_over_the_default(self):
+        self.config(default_ulimits=['nofile=1048576'], group='docker')
+
+        self.assertEqual(
+            [docker_types.Ulimit(name='nofile', soft=2000000, hard=2000000),
+             docker_types.Ulimit(name='nproc', soft=10, hard=20)],
+            self._host_config(_container(ulimits=[
+                {'name': 'nofile', 'soft': 2000000, 'hard': 2000000},
+                {'name': 'nproc', 'soft': 10, 'hard': 20}]))['ulimits'])
+
+    def test_a_default_ulimit_docker_would_not_read_is_refused(self):
+        for wrong in ('nofile', 'nofile=', 'nofile=many', 'nofile=1:2:3'):
+            self.assertRaises(ValueError, self.config,
+                              default_ulimits=[wrong], group='docker')
+
     def test_init_false_is_said_rather_than_left_to_the_daemon(self):
         self.assertFalse(self._host_config(_container(init=False))['init'])
 

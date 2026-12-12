@@ -71,6 +71,16 @@ _CPU_PERIOD_US = 100000
 _CPU_QUOTA_MIN_US = 1000
 
 
+def _default_ulimits():
+    """[docker] default_ulimits as {name: (soft, hard)}."""
+    limits = {}
+    for entry in CONF.docker.default_ulimits:
+        name, _eq, values = entry.partition('=')
+        soft, _colon, hard = values.partition(':')
+        limits[name] = (int(soft), int(hard or soft))
+    return limits
+
+
 def _cpu_limits(cpu):
     """What docker is told for a container's cpu.
 
@@ -774,12 +784,15 @@ class DockerDriver(driver.BaseDriver, driver.ContainerDriver,
         extra_hosts = typed('extra_hosts', (list, tuple))
         if extra_hosts:
             host_config['extra_hosts'] = list(extra_hosts)
-        ulimits = typed('ulimits', (list, tuple))
+        # The one field with a default from the configuration; a limit the
+        # container sets itself wins over the default of the same name.
+        ulimits = _default_ulimits()
+        for u in typed('ulimits', (list, tuple)) or []:
+            ulimits[u['name']] = (int(u['soft']), int(u['hard']))
         if ulimits:
             host_config['ulimits'] = [
-                docker_types.Ulimit(name=u['name'], soft=int(u['soft']),
-                                    hard=int(u['hard']))
-                for u in ulimits]
+                docker_types.Ulimit(name=name, soft=soft, hard=hard)
+                for name, (soft, hard) in ulimits.items()]
         shm_size = typed('shm_size', int)
         if shm_size:
             host_config['shm_size'] = shm_size * units.Mi

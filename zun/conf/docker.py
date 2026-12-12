@@ -113,6 +113,18 @@ docker_opts = [
                     'container exhausts the host PID table and scheduler '
                     'with it, so a node serving untrusted tenants should '
                     'set this. -1 leaves the runtime default (unlimited).'),
+    cfg.ListOpt('default_ulimits',
+                item_type=cfg.types.String(
+                    regex=r'^[a-z]+=(-1|\d+)(:(-1|\d+))?$'),
+                default=[],
+                help='Resource limits applied to containers that do not set '
+                     'the one of that name themselves, each written as '
+                     'docker writes it: name=soft[:hard], for example '
+                     'nofile=1048576:1048576. Empty leaves the default of '
+                     'the runtime. The guest agent of Kata Containers hands '
+                     'a container its own nofile limit of 1073741824, and a '
+                     'program that closes every descriptor up to its limit '
+                     'when it starts takes ten seconds over that.'),
     cfg.BoolOpt('cpu_hard_limit',
                 default=True,
                 help='Hold a container to the CPUs it asked for. The cpu of '

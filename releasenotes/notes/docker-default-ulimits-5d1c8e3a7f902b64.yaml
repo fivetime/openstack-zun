@@ -1,0 +1,11 @@
+---
+features:
+  - |
+    ``[docker] default_ulimits`` sets resource limits for containers that do
+    not set the one of that name themselves, each written as docker writes
+    it: ``name=soft[:hard]``, for example ``nofile=1048576:1048576``. It is
+    empty by default, which leaves the default of the runtime. The guest
+    agent of Kata Containers hands a container its own ``nofile`` limit of
+    1073741824, and a program that closes every descriptor up to its limit
+    when it starts takes ten seconds over that. Containers that exist
+    already keep the limits they were created with.
