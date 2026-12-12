@@ -1,0 +1,34 @@
+---
+upgrade:
+  - |
+    Run the database migration before the new ``zun-api``. It keeps one row
+    for each project and resource in ``quotas`` -- the last one set --
+    gives ``quota_usages`` a primary key, and adds the tables
+    ``quota_locks`` and ``quota_reservations``.
+  - |
+    A container created without a disk size is counted against the disk
+    quota with ``[DEFAULT] default_disk`` from its create on, if any
+    compute node supports disk quotas. It was counted as nothing until its
+    node had chosen the size.
+fixes:
+  - |
+    Containers created at the same moment could take a project over its
+    quota: each request counted before any of the others was recorded. The
+    count and the record are now one step for each project, on every node
+    of a Galera cluster.
+  - |
+    ``POST /v1/containers/{id}/resize_container`` did not look at the quota
+    at all, and two ``PATCH`` requests at once could both take the room one
+    of them needed. Both routes now hold what a resize adds until the
+    container's record has it.
+  - |
+    A container with no cpu or memory given was checked as if it took none,
+    and recorded with the defaults.
+  - |
+    Changing a project's quota a second time added a row instead of
+    changing the first, and which of the two counted was not defined.
+  - |
+    Deleting a project's quotas failed on a Galera cluster in strict mode.
+  - |
+    A project over its quota can make a container smaller, or change its
+    restart policy.

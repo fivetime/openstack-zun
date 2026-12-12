@@ -242,9 +242,164 @@ class Connection(object):
                 raise exception.ContainerAlreadyExists(field='name',
                                                        value=lowername)
 
+    def _ensure_quota_lock(self, project_id):
+        """The project's row in quota_locks, in a transaction of its own.
+
+        Two requests that find none both insert, and one of them fails.
+        """
+        try:
+            with _session_for_write() as session:
+                if not session.query(models.QuotaLock).filter_by(
+                        project_id=project_id).first():
+                    session.add(models.QuotaLock(project_id=project_id,
+                                                 serial=0))
+                    session.flush()
+        except db_exc.DBDuplicateEntry:
+            pass
+
+    @staticmethod
+    def _lock_quota(session, project_id):
+        """Keep others from taking from the project's quota until commit.
+
+        Has to come before anything is read in the transaction: what it
+        reads is fixed by the first read, and has to be what the request
+        before this one left. It has to change the row, too -- a write
+        that changes nothing is no conflict to another Galera node.
+        """
+        if not session.query(models.QuotaLock).filter_by(
+                project_id=project_id).update(
+                    {'serial': models.QuotaLock.serial + 1},
+                    synchronize_session=False):
+            # Made through another node and not here yet. Run again.
+            raise db_exc.DBDeadlock()
+
+    @staticmethod
+    def _resizes_reserved(session, project_id):
+        """{container uuid: (cpu, memory)} still to come, over the record."""
+        rows = session.query(models.QuotaReservation,
+                             models.Container.cpu,
+                             models.Container.memory).\
+            join(models.Container,
+                 models.Container.uuid ==
+                 models.QuotaReservation.container_uuid).\
+            filter(models.QuotaReservation.project_id == project_id).\
+            filter(models.QuotaReservation.expires_at >
+                   timeutils.utcnow()).all()
+        extra = {}
+        for asked, cpu, memory in rows:
+            before = extra.get(asked.container_uuid, (0, 0))
+            extra[asked.container_uuid] = (
+                max(before[0], (asked.cpu or 0) - (cpu or 0)),
+                max(before[1], (asked.memory or 0) - int(memory or 0)))
+        return extra
+
+    @staticmethod
+    def _disk_not_asked_for(session):
+        """What a container with no disk size gets from its node.
+
+        The node writes it into the record, some time after the create.
+        """
+        if session.query(models.ComputeNode.uuid).filter(
+                models.ComputeNode.disk_quota_supported.is_(True)).first():
+            return CONF.default_disk or 0
+        return 0
+
+    def _refuse_over_quota(self, session, project_id, adding, limits):
+        """Raise if the project would have more than its limits.
+
+        Under the project's lock. Only what is being added to is looked
+        at: a project over its limit can still make a container smaller.
+        """
+        mine = session.query(
+            func.count(models.Container.id),
+            func.sum(models.Container.cpu),
+            func.sum(models.Container.memory),
+            func.sum(models.Container.disk)).\
+            filter_by(project_id=project_id).\
+            filter_by(container_type=consts.TYPE_CONTAINER).one()
+        used = dict(zip(('containers', 'cpu', 'memory', 'disk'),
+                        (float(value or 0) for value in mine)))
+        for cpu, memory in self._resizes_reserved(session,
+                                                  project_id).values():
+            used['cpu'] += cpu
+            used['memory'] += memory
+        if adding.get('disk'):
+            sizeless = session.query(models.Container.id).\
+                filter_by(project_id=project_id).\
+                filter_by(container_type=consts.TYPE_CONTAINER).\
+                filter_by(status=consts.CREATING).\
+                filter(func.coalesce(models.Container.disk, 0) == 0).count()
+            if sizeless:
+                used['disk'] += sizeless * self._disk_not_asked_for(session)
+        overs = []
+        for resource, more in adding.items():
+            limit = limits.get(resource)
+            if not more or limit is None or limit < 0:
+                continue
+            if round(used[resource] + float(more), 3) > limit:
+                overs.append(resource)
+        if overs:
+            raise exception.OverQuota(overs=sorted(overs))
+
     @oslo_db_api.retry_on_deadlock
-    def create_container(self, context, values):
+    def reserve_container_resize(self, context, container_uuid, cpu, memory,
+                                 limits, expires_at):
+        with _session_for_read() as session:
+            row = session.query(models.Container.project_id).filter_by(
+                uuid=container_uuid).first()
+        if not row:
+            raise exception.ContainerNotFound(container=container_uuid)
+        project_id = row.project_id
+        self._ensure_quota_lock(project_id)
         with _session_for_write() as session:
+            self._lock_quota(session, project_id)
+            session.query(models.QuotaReservation).\
+                filter_by(project_id=project_id).\
+                filter(models.QuotaReservation.expires_at <=
+                       timeutils.utcnow()).\
+                delete(synchronize_session=False)
+            now = session.query(models.Container.cpu,
+                                models.Container.memory).filter_by(
+                                    uuid=container_uuid).first()
+            if not now:
+                raise exception.ContainerNotFound(container=container_uuid)
+            coming = self._resizes_reserved(session, project_id).get(
+                container_uuid, (0, 0))
+            more = {
+                'cpu': (cpu or 0) - (now.cpu or 0) - coming[0],
+                'memory': (memory or 0) - int(now.memory or 0) - coming[1]}
+            self._refuse_over_quota(
+                session, project_id,
+                {key: value for key, value in more.items() if value > 0},
+                limits)
+            reservation = models.QuotaReservation(
+                project_id=project_id, container_uuid=container_uuid,
+                cpu=cpu, memory=memory, expires_at=expires_at)
+            session.add(reservation)
+            session.flush()
+            return reservation.id
+
+    @oslo_db_api.retry_on_deadlock
+    def release_container_resize(self, context, reservation_id):
+        with _session_for_write() as session:
+            session.query(models.QuotaReservation).filter_by(
+                id=reservation_id).delete(synchronize_session=False)
+
+    @oslo_db_api.retry_on_deadlock
+    def create_container(self, context, values, quota_limits=None):
+        if quota_limits is not None:
+            self._ensure_quota_lock(values['project_id'])
+        with _session_for_write() as session:
+            if quota_limits is not None:
+                self._lock_quota(session, values['project_id'])
+                self._refuse_over_quota(
+                    session, values['project_id'],
+                    {'containers': 1,
+                     'cpu': float(values.get('cpu') or 0),
+                     'memory': int(values.get('memory') or 0),
+                     'disk': (int(values.get('disk') or 0)
+                              or self._disk_not_asked_for(session))},
+                    quota_limits)
             # ensure defaults are present for new containers
             if not values.get('uuid'):
                 values['uuid'] = uuidutils.generate_uuid()

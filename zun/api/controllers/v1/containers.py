@@ -13,6 +13,8 @@
 #    License for the specific language governing permissions and limitations
 #    under the License.
 
+import contextlib
+import datetime
 import shlex
 
 import jsonschema
@@ -20,6 +22,7 @@ from neutronclient.common import exceptions as n_exc
 from oslo_log import log as logging
 from oslo_utils import excutils
 from oslo_utils import strutils
+from oslo_utils import timeutils
 from oslo_utils import uuidutils
 import pecan
 
@@ -43,6 +46,7 @@ from zun.common import policy
 from zun.common import quota
 from zun.common import utils
 import zun.conf
+from zun.db import api as dbapi
 from zun.network import model as network_model
 from zun.network import neutron
 from zun import objects
@@ -53,6 +57,10 @@ from zun.volume import cinder_api as cinder
 CONF = zun.conf.CONF
 LOG = logging.getLogger(__name__)
 QUOTAS = quota.QUOTAS
+
+#: How long a resize that was only asked for keeps its share of the quota.
+#: The node is slower than this only if it never does it.
+_RESIZE_HELD_SECONDS = 300
 
 
 def check_policy_on_container(container, action):
@@ -552,9 +560,6 @@ class ContainersController(base.Controller):
             raise exception.InvalidValue(_('Valid run or interactive '
                                            'values are: %s') % bools)
 
-        # Check container quotas
-        self._check_container_quotas(context, container_dict)
-
         auto_remove = container_dict.pop('auto_remove', None)
         if auto_remove is not None:
             api_utils.version_check('auto_remove', '1.3')
@@ -687,7 +692,8 @@ class ContainersController(base.Controller):
             'availability_zone')
         extra_spec['requested_host'] = requested_host
         new_container = objects.Container(context, **container_dict)
-        new_container.create(context)
+        new_container.create_within(
+            context, self._quota_limits(context, context.project_id))
         try:
 
             kwargs = {}
@@ -728,46 +734,37 @@ class ContainersController(base.Controller):
         return view.format_container(context, pecan.request.host_url,
                                      new_container)
 
-    def _check_container_quotas(self, context, container_delta_dict,
-                                update_container=False):
-        deltas = {
-            'containers': 0 if update_container else 1,
-            'cpu': container_delta_dict.get('cpu', 0),
-            'memory': container_delta_dict.get('memory', 0),
-            'disk': container_delta_dict.get('disk', 0)
-        }
+    @staticmethod
+    def _quota_limits(context, project_id):
+        quotas = QUOTAS.get_project_quotas(context, project_id, usages=False)
+        return {name: quota['limit'] for name, quota in quotas.items()}
 
-        def _check_deltas(context, deltas):
-            """Check usage deltas against quota limits.
+    @contextlib.contextmanager
+    def _resize_within_quota(self, context, container, patch, waits=True):
+        """Hold what a resize adds, from the check until the record has it.
 
-            This does QUOTAS.count() followed by a QUOTAS.limit_check()
-            using the provided deltas.
-
-            :param context: The request context, for access check.
-            :param deltas: A dict of {resource_name: delta, ...} to check
-                           against the quota limits.
-            """
-            check_kwargs = {}
-            count_as_dict = {}
-            project_id = context.project_id
-            for res_name, res_delta in deltas.items():
-                # TODO(kiennt): Apply count_as_dict method, query count usage
-                #               once rather than count each resource.
-                count_as_dict[res_name] = QUOTAS.count(context, res_name,
-                                                       project_id)
-                total = None
-                try:
-                    if isinstance(count_as_dict[res_name], int):
-                        total = count_as_dict[res_name] + int(res_delta)
-                    else:
-                        total = float(count_as_dict[res_name]) + \
-                            float(res_delta)
-                except TypeError as e:
-                    raise e
-                check_kwargs[res_name] = total
-            QUOTAS.limit_check(context, project_id, **check_kwargs)
-
-        _check_deltas(context, deltas)
+        :param waits: The body ends with the resize done. If it only asks
+                      for it, what is held stays until the record has the
+                      new size or the time is up.
+        """
+        cpu = patch.get('cpu')
+        memory = patch.get('memory')
+        if cpu is None and memory is None:
+            yield
+            return
+        held = dbapi.reserve_container_resize(
+            context, container.uuid, cpu,
+            int(memory) if memory is not None else None,
+            self._quota_limits(context, container.project_id),
+            timeutils.utcnow() + datetime.timedelta(
+                seconds=_RESIZE_HELD_SECONDS))
+        done = False
+        try:
+            yield
+            done = True
+        finally:
+            if waits or not done:
+                dbapi.release_container_resize(context, held)
 
     def _set_default_resource_limit(self, container_dict):
         # NOTE(kiennt): Default disk size will be set later.
@@ -1047,7 +1044,6 @@ class ContainersController(base.Controller):
         """
         container = api_utils.get_resource('Container', container_ident)
         context = pecan.request.context
-        container_deltas = {}
         check_policy_on_container(container.as_dict(), "container:update")
         if 'labels' in patch:
             # Refused, not served ungated: an old client that got its
@@ -1058,12 +1054,9 @@ class ContainersController(base.Controller):
         if set(patch) - {'labels'}:
             utils.validate_container_state(container, 'update')
         if 'memory' in patch:
-            container_deltas['memory'] = \
-                int(patch['memory']) - int(container.memory)
             patch['memory'] = str(patch['memory'])
         if 'cpu' in patch:
             patch['cpu'] = float(patch['cpu'])
-            container_deltas['cpu'] = patch['cpu'] - container.cpu
         if 'name' in patch:
             patch['name'] = str(patch['name'])
         if 'restart_policy' in patch:
@@ -1082,16 +1075,15 @@ class ContainersController(base.Controller):
                     setattr(container, field, patch_val)
             container.save(context)
         else:
-            # Check container quotas
-            self._check_container_quotas(context, container_deltas,
-                                         update_container=True)
-            # The compute service updates what the runtime holds; labels
-            # are not that.
-            if 'labels' in patch:
-                container.labels = patch.pop('labels')
-                container.save(context)
             compute_api = pecan.request.compute_api
-            container = compute_api.container_update(context, container, patch)
+            with self._resize_within_quota(context, container, patch):
+                # The compute service updates what the runtime holds;
+                # labels are not that.
+                if 'labels' in patch:
+                    container.labels = patch.pop('labels')
+                    container.save(context)
+                container = compute_api.container_update(context, container,
+                                                         patch)
         return view.format_container(context, pecan.request.host_url,
                                      container)
 
@@ -1136,7 +1128,9 @@ class ContainersController(base.Controller):
             kwargs['cpu'] = float(kwargs['cpu'])
         context = pecan.request.context
         compute_api = pecan.request.compute_api
-        compute_api.resize_container(context, container, kwargs)
+        with self._resize_within_quota(context, container, kwargs,
+                                       waits=False):
+            compute_api.resize_container(context, container, kwargs)
         pecan.response.status = 202
         return view.format_container(context, pecan.request.host_url,
                                      container)

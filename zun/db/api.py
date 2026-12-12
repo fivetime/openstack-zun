@@ -60,7 +60,7 @@ def list_containers(context, container_type, filters=None, limit=None,
 
 
 @profiler.trace("db")
-def create_container(context, values):
+def create_container(context, values, quota_limits=None):
     """Create a new container.
 
     :param context: The security context
@@ -76,9 +76,36 @@ def create_container(context, values):
                      'name': 'example',
                      'type': 'virt'
                     }
+    :param quota_limits: The project's limits, by resource. The container
+                         is counted and added in one step, and refused
+                         with OverQuota if it does not fit.
     :returns: A container.
     """
-    return _get_dbdriver_instance().create_container(context, values)
+    return _get_dbdriver_instance().create_container(
+        context, values, quota_limits=quota_limits)
+
+
+@profiler.trace("db")
+def reserve_container_resize(context, container_uuid, cpu, memory, limits,
+                             expires_at):
+    """Hold what a container is about to be resized to.
+
+    :param cpu: The size asked for, or None if it stays.
+    :param memory: The same, in MiB.
+    :param limits: The project's limits, by resource.
+    :param expires_at: When it counts no more, if it is not released.
+    :returns: The id to release it by.
+    :raises: OverQuota
+    """
+    return _get_dbdriver_instance().reserve_container_resize(
+        context, container_uuid, cpu, memory, limits, expires_at)
+
+
+@profiler.trace("db")
+def release_container_resize(context, reservation_id):
+    """Drop what reserve_container_resize held."""
+    return _get_dbdriver_instance().release_container_resize(
+        context, reservation_id)
 
 
 @profiler.trace("db")

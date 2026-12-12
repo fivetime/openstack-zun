@@ -265,6 +265,19 @@ class ContainerBase(base.ZunPersistentObject, base.ZunObject):
                         object, e.g.: Container(context)
 
         """
+        self._create(context)
+
+    def create_within(self, context, quota_limits):
+        """Create the record if the project's quota has room for it.
+
+        Not remotable, and not an argument of create(): either would change
+        the object's version, which nodes not yet upgraded refuse.
+
+        :raises: OverQuota
+        """
+        self._create(context, quota_limits=quota_limits)
+
+    def _create(self, context, **kwargs):
         values = self.obj_get_changes()
         cpuset_obj = values.pop('cpuset', None)
         if cpuset_obj is not None:
@@ -278,7 +291,7 @@ class ContainerBase(base.ZunPersistentObject, base.ZunObject):
             values['cni_metadata'] = self.fields['cni_metadata'].to_primitive(
                 self, 'cni_metadata', self.cni_metadata)
         values['container_type'] = self.container_type
-        db_container = dbapi.create_container(context, values)
+        db_container = dbapi.create_container(context, values, **kwargs)
         self._from_db_object(self, db_container)
 
     @base.remotable

@@ -74,8 +74,8 @@ class TestCapsuleObject(base.DbTestCase):
             capsule = objects.Capsule(self.context, **self.fake_capsule)
             capsule.create(self.context)
             self.fake_capsule.pop('cpuset', None)
-            mock_create_capsule.assert_called_once_with(self.context,
-                                                        self.fake_capsule)
+            mock_create_capsule.assert_called_once_with(
+                self.context, self.fake_capsule, quota_limits=None)
             self.assertEqual(self.context, capsule._context)
 
     def test_status_reason_in_fields(self):

@@ -128,8 +128,8 @@ class TestContainerObject(base.DbTestCase):
                 container_dict['cpuset'])
             container = objects.Container(self.context, **container_dict)
             container.create(self.context)
-            mock_create_container.assert_called_once_with(self.context,
-                                                          self.fake_container)
+            mock_create_container.assert_called_once_with(
+                self.context, self.fake_container, quota_limits=None)
             self.assertEqual(self.context, container._context)
 
     def test_status_reason_in_fields(self):

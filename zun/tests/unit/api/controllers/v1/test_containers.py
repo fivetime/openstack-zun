@@ -20,11 +20,14 @@ from webtest.app import AppError
 
 from zun.common import consts
 from zun.common import exception
+import zun.conf
 from zun import objects
 from zun.tests.unit.api import base as api_base
 from zun.tests.unit.db import utils
 from zun.tests.unit.objects import utils as obj_utils
 from zun.volume import at_start
+
+CONF = zun.conf.CONF
 
 
 class TestContainerController(api_base.FunctionalTest):
@@ -1236,6 +1239,7 @@ class TestContainerController(api_base.FunctionalTest):
     def test_patch_by_uuid(self, mock_container_get_by_uuid, mock_update,
                            mock_computenode):
         test_container = utils.get_test_container()
+        utils.create_test_container(context=self.context)
         test_container_obj = objects.Container(self.context, **test_container)
         mock_container_get_by_uuid.return_value = test_container_obj
         mock_update.return_value = test_container_obj
@@ -1260,9 +1264,7 @@ class TestContainerController(api_base.FunctionalTest):
         with patch('zun.objects.Container.get_by_uuid',
                    return_value=test_container_obj), \
                 patch('zun.compute.api.API.container_update',
-                      return_value=test_container_obj) as mock_update, \
-                patch('zun.api.controllers.v1.containers.'
-                      'ContainersController._check_container_quotas'):
+                      return_value=test_container_obj) as mock_update:
             response = self.patch_json(
                 '/containers/%s/' % test_container.get('uuid'),
                 params={'restart_policy': policy},
@@ -1386,6 +1388,7 @@ class TestContainerController(api_base.FunctionalTest):
     def test_patch_labels_with_cpu(self, mock_container_get_by_uuid,
                                    mock_update, mock_computenode, mock_save):
         test_container = utils.get_test_container(labels={'group': 'web'})
+        utils.create_test_container(context=self.context)
         test_container_obj = objects.Container(self.context, **test_container)
         mock_container_get_by_uuid.return_value = test_container_obj
         mock_update.return_value = test_container_obj
@@ -1414,6 +1417,7 @@ class TestContainerController(api_base.FunctionalTest):
                             mock_computenode, mock_can):
         mock_can.return_value = True
         test_container = utils.get_test_container()
+        utils.create_test_container(context=self.context)
         test_container_obj = objects.Container(self.context, **test_container)
         mock_container_get_by_uuid.return_value = test_container_obj
         mock_update.return_value = test_container_obj
@@ -2147,6 +2151,7 @@ class TestContainerController(api_base.FunctionalTest):
         mock_resize_container.return_value = test_container_obj
         test_container = utils.get_test_container()
         test_container_obj = objects.Container(self.context, **test_container)
+        utils.create_test_container(context=self.context)
         mock_get_by_uuid.return_value = test_container_obj
 
         container_name = test_container.get('name')
@@ -2156,6 +2161,64 @@ class TestContainerController(api_base.FunctionalTest):
         self.assertEqual(202, response.status_int)
         mock_resize_container.assert_called_once_with(
             mock.ANY, test_container_obj, params)
+
+    def _set_quota(self, **limits):
+        for resource, limit in limits.items():
+            objects.Quota(self.context, project_id=self.context.project_id,
+                          resource=resource, hard_limit=limit).create(
+                              self.context)
+
+    @patch('zun.compute.api.API.resize_container')
+    def test_resize_container_over_quota(self, mock_resize):
+        # It asked nobody: whatever a project's quota, this route gave it.
+        utils.create_test_container(
+            context=self.context, project_id=self.context.project_id,
+            status='Running', cpu=1.0, memory='512', host='node')
+        self._set_quota(cpu=2, memory=1024)
+        url = '/v1/containers/container1/resize_container/'
+        response = self.post(url, {'cpu': 3, 'memory': '2048'},
+                             expect_errors=True)
+        self.assertEqual(403, response.status_int)
+        self.assertIn("['cpu', 'memory']", response.text)
+        mock_resize.assert_not_called()
+        self.assertEqual(202, self.post(url, {'cpu': 2}).status_int)
+        # Only asked for, and the record has the old size. It is held.
+        self.assertEqual(403, self.post(
+            url, {'cpu': 2.5}, expect_errors=True).status_int)
+
+    @patch('zun.compute.api.API.container_update')
+    def test_patch_that_failed_gives_the_quota_back(self, mock_update):
+        utils.create_test_container(
+            context=self.context, project_id=self.context.project_id,
+            status='Running', cpu=1.0, memory='512', host='node')
+        utils.create_test_container(
+            context=self.context, project_id=self.context.project_id,
+            id=43, uuid='0d5c51d9-45ba-44b5-a0b6-9bd8a1b4a5bd', name='two',
+            status='Running', cpu=1.0, memory='512', host='node')
+        self._set_quota(cpu=4)
+        mock_update.side_effect = exception.DockerError('no')
+        response = self.patch_json('/containers/container1/',
+                                   params={'cpu': 3}, expect_errors=True)
+        self.assertEqual(500, response.status_int)
+        mock_update.side_effect = lambda context, container, patch: container
+        response = self.patch_json('/containers/two/', params={'cpu': 3})
+        self.assertEqual(200, response.status_int)
+
+    @patch('zun.network.neutron.NeutronAPI.get_available_network')
+    @patch('zun.compute.api.API.container_create')
+    def test_create_over_quota_by_the_default_size(self, mock_create,
+                                                   mock_network):
+        # What was not asked for was counted as nothing, and recorded as
+        # the default.
+        CONF.set_override('default_memory', '512')
+        self._set_quota(memory=1000)
+        mock_create.side_effect = lambda x, y, **z: y
+        statuses = [self.post(
+            '/v1/containers/', params='{"image": "ubuntu"}',
+            content_type='application/json',
+            expect_errors=True).status_int for _ in range(2)]
+        self.assertEqual([202, 403], statuses)
+        self.assertEqual(1, mock_create.call_count)
 
     @patch('zun.common.utils.validate_container_state')
     @patch('zun.compute.api.API.container_top')

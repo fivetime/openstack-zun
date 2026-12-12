@@ -565,7 +565,11 @@ class Quota(Base):
     """
 
     __tablename__ = 'quotas'
-    __table_args__ = ()
+    __table_args__ = (
+        schema.UniqueConstraint(
+            'project_id', 'resource',
+            name='uniq_quotas0project_id0resource'),
+    )
     id = Column(Integer, primary_key=True, nullable=False)
     project_id = Column(String(255), index=True)
     resource = Column(String(255), nullable=False)
@@ -607,6 +611,37 @@ class QuotaUsage(Base):
         return self.in_use + self.reserved
 
     until_refresh = Column(Integer, nullable=True)
+
+
+class QuotaLock(Base):
+    """A row for each project, written by whatever takes from its quota.
+
+    Counting what a project has and adding to it have to be one step. The
+    write makes them one: a second request waits for the row, and on
+    another node of a Galera cluster, where row locks are not seen, it is
+    the one that fails to commit and is run again.
+    """
+
+    __tablename__ = 'quota_locks'
+    project_id = Column(String(255), primary_key=True)
+    serial = Column(BigInteger, nullable=False, default=0)
+
+
+class QuotaReservation(Base):
+    """What a container is being resized to, until its record says so.
+
+    The absolute size and not the difference: once the record holds it,
+    the reservation adds nothing. It expires, so an operation that was
+    lost takes nothing from the project for good.
+    """
+
+    __tablename__ = 'quota_reservations'
+    id = Column(Integer, primary_key=True, nullable=False)
+    project_id = Column(String(255), index=True, nullable=False)
+    container_uuid = Column(String(36), nullable=False)
+    cpu = Column(Float, nullable=True)
+    memory = Column(Integer, nullable=True)
+    expires_at = Column(DateTime, nullable=False)
 
 
 class Network(Base):

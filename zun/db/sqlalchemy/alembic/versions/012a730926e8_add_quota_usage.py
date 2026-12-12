@@ -40,5 +40,6 @@ def upgrade():
         sa.Column('in_use', sa.Integer, nullable=False),
         sa.Column('reserved', sa.Integer, nullable=False),
         sa.Column('until_refresh', sa.Integer),
+        sa.PrimaryKeyConstraint('id'),
         mysql_engine='InnoDB'
     )
