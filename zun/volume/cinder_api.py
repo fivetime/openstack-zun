@@ -58,12 +58,15 @@ class CinderAPI(object):
 
         return volume
 
-    def ensure_volume_usable(self, volume):
+    def ensure_volume_usable(self, volume, may_be_held=False):
         # Make sure the container has access to the volume.
         if hasattr(volume, 'os-vol-tenant-attr:tenant_id'):
             project_id = self.context.project_id
             if getattr(volume, 'os-vol-tenant-attr:tenant_id') != project_id:
                 raise exception.VolumeNotUsable(volume=volume.id)
+
+        if may_be_held:
+            return
 
         if volume.attachments and not volume.multiattach:
             raise exception.VolumeInUse(volume=volume.id)

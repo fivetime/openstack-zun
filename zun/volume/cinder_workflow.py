@@ -21,6 +21,7 @@ from zun.common import exception
 from zun.common.i18n import _
 import zun.conf
 from zun import objects
+from zun.volume import at_start
 from zun.volume import cinder_api as cinder
 
 
@@ -74,6 +75,9 @@ class CinderWorkflow(object):
         self.cinder_api = cinder.CinderAPI(self.context)
 
     def attach_volume(self, volmap):
+        # Outside the try: what a reservation that was refused would give
+        # back is whoever's it is.
+        self.cinder_api.reserve_volume(volmap.cinder_volume_id)
         try:
             return self._do_attach_volume(self.cinder_api, volmap)
         except Exception:
@@ -86,7 +90,6 @@ class CinderWorkflow(object):
         volume_id = volmap.cinder_volume_id
         container_uuid = volmap.container_uuid
 
-        cinder_api.reserve_volume(volume_id)
         conn_info = cinder_api.initialize_connection(
             volume_id,
             get_volume_connector_properties())
@@ -201,7 +204,9 @@ class CinderWorkflow(object):
         host = CONF.host
         db_volumes = objects.VolumeMapping.list_by_cinder_volume(
             context, volume_id)
-        volume_hosts = [db_volume.host for db_volume in db_volumes]
+        # One that waits for its container's start has no connection.
+        volume_hosts = [db_volume.host for db_volume in db_volumes
+                        if not at_start.waiting(db_volume)]
 
         if volume_hosts.count(host) == 1:
             return False

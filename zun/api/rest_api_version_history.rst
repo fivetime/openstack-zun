@@ -438,3 +438,18 @@ user documentation.
   A container in ``Restarting`` can be stopped, whatever the version
   asked for. Only one in ``Running`` could, so a container its restart
   policy kept starting could not be stopped between two runs.
+
+1.72
+----
+
+  Attach a volume when its container starts.
+
+  A mount of ``POST /v1/containers`` that gives a volume as ``source`` can
+  set ``attach_at_start``. The volume is then attached by the container's
+  first start (or restart) and not by its create, so it may be attached to
+  another container until then: a container can be made to take the place
+  of one that still runs. A start whose volume something else holds is
+  refused with 400, unless the holder is being deleted, which the node
+  waits for. A start that could not attach a volume leaves the container
+  in ``Created`` with the reason, to be started again. Once attached, the
+  volume is held until the container is deleted, as before.

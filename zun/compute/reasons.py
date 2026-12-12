@@ -28,6 +28,7 @@ NOT_CREATED = _('The container could not be created')
 NOT_STARTED = _('The container could not be started')
 NOT_DELETED = _('The container could not be deleted')
 NOT_REBUILT = _('The container could not be rebuilt')
+VOLUME_NOT_ATTACHED = _('A volume of the container could not be attached')
 NO_ROOM = _('The node chosen for this container did not have enough room')
 # ⚠️ kubezun reads these two: "failed to start sandbox" is worth trying again
 # and "no runtime for" is not (pkg/zun/status.go, SandboxFailed). They are the

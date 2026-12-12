@@ -24,6 +24,7 @@ from zun import objects
 from zun.tests.unit.api import base as api_base
 from zun.tests.unit.db import utils
 from zun.tests.unit.objects import utils as obj_utils
+from zun.volume import at_start
 
 
 class TestContainerController(api_base.FunctionalTest):
@@ -779,6 +780,45 @@ class TestContainerController(api_base.FunctionalTest):
 
         self.assertEqual(202, response.status_int)
         made.assert_called_once_with('5', volume_type=None)
+
+    def test_a_volume_attached_at_the_start_may_be_held_at_the_create(self):
+        held = mock.Mock(id='given', attachments=[{'server_id': 'other'}],
+                         multiattach=False,
+                         spec=['id', 'attachments', 'multiattach'])
+
+        def create(mount, version):
+            params = jsonutils.dumps({
+                'name': 'MyDocker', 'image': 'ubuntu', 'command': ['env'],
+                'memory': '512', 'mounts': [dict(mount, destination='d')]})
+            with patch('zun.volume.cinder_api.CinderAPI.search_volume',
+                       return_value=held), \
+                    patch('zun.compute.api.API.image_search'), \
+                    patch('zun.common.context.RequestContext.can'), \
+                    patch('zun.compute.api.API.container_create') as made, \
+                    patch('zun.network.neutron.NeutronAPI.'
+                          'get_available_network',
+                          return_value={'id': 'foo'}):
+                response = self.post(
+                    '/v1/containers/', params=params,
+                    content_type='application/json', expect_errors=True,
+                    headers={'OpenStack-API-Version':
+                             'container %s' % version})
+            return response, made
+
+        response, made = create({'source': 'given', 'attach_at_start': True},
+                                '1.72')
+        self.assertEqual(202, response.status_int)
+        volmap, = list(made.call_args[1]['requested_volumes'].values())[0]
+        self.assertTrue(at_start.asked(volmap))
+        for mount, version in (
+                ({'source': 'given'}, '1.72'),
+                ({'source': 'given', 'attach_at_start': True}, '1.71'),
+                ({'size': '5', 'attach_at_start': True}, '1.72'),
+                ({'type': 'bind', 'source': 'aGk=',
+                  'attach_at_start': True}, '1.72')):
+            response, made = create(mount, version)
+            self.assertEqual(400, response.status_int, mount)
+            made.assert_not_called()
 
     def test_a_volume_type_is_refused_below_1_64(self):
         response, made = self._create_with_mount(

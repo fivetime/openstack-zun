@@ -49,6 +49,7 @@ from zun.image.glance import driver as glance
 from zun.network import neutron
 from zun import objects
 from zun.scheduler.client import report
+from zun.volume import at_start
 
 CONF = zun.conf.CONF
 LOG = logging.getLogger(__name__)
@@ -435,6 +436,8 @@ class Manager(periodic_task.PeriodicTasks):
         volmaps = objects.VolumeMapping.list_by_container(context,
                                                           container.uuid)
         for volmap in volmaps:
+            if at_start.waiting(volmap):
+                continue
             LOG.info('Re-attaching volume %(volume_id)s to %(host)s',
                      {'volume_id': volmap.cinder_volume_id,
                       'host': CONF.host})
@@ -544,7 +547,8 @@ class Manager(periodic_task.PeriodicTasks):
         msg = _("Volumes did not reach available status after "
                 "%d seconds") % (timeout)
         try:
-            volmaps = itertools.chain.from_iterable(requested_volumes.values())
+            volmaps = (v for v in itertools.chain.from_iterable(
+                requested_volumes.values()) if not at_start.waiting(v))
             volmap = next(volmaps)
             while time.time() - start_time < timeout:
                 is_available, is_error = driver.is_volume_available(
@@ -866,6 +870,8 @@ class Manager(periodic_task.PeriodicTasks):
                 volmap.host = self.host
                 volmap.create(context)
                 reached.append(volmap)
+                if at_start.waiting(volmap):
+                    continue
                 if (volmap.connection_info and
                         (isinstance(container, objects.CapsuleContainer) or
                          isinstance(container, objects.CapsuleInitContainer))):
@@ -979,7 +985,60 @@ class Manager(periodic_task.PeriodicTasks):
                 auto_remove_volmaps.append(volmap)
         self._wait_for_volumes_deleted(context, auto_remove_volmaps, container)
 
+    def _attach_volumes_at_start(self, context, container):
+        """Attach what was left for the start, and wait for it if need be.
+
+        One that cannot be had leaves the container as it was: it has not
+        run, and can be started once the volume is free.
+        """
+        if not isinstance(container, objects.Container):
+            return
+        try:
+            for volmap in at_start.waiting_of(context, container):
+                self._attach_volume_at_start(context, container, volmap)
+        except Exception as e:
+            with excutils.save_and_reraise_exception():
+                LOG.error("Container %(uuid)s not started, a volume of it "
+                          "could not be attached: %(err)s",
+                          {'uuid': container.uuid, 'err': e})
+                container.status_reason = reasons.for_tenant(
+                    e, reasons.VOLUME_NOT_ATTACHED)
+                container.save(context)
+
+    def _attach_volume_at_start(self, context, container, volmap):
+        driver = self._get_driver(container)
+        context = context.elevated()
+        deadline = time.time() + CONF.volume.timeout_wait_volume_available
+        while True:
+            is_available, is_error = driver.is_volume_available(context,
+                                                                volmap)
+            if is_available:
+                break
+            if is_error:
+                raise exception.VolumeNotPrepared(reasons.VOLUME_NOT_ATTACHED)
+            if time.time() >= deadline:
+                raise exception.VolumeInUse(volume=volmap.cinder_volume_id)
+            time.sleep(1)
+        LOG.info('Attaching volume %(volume)s to %(host)s as %(uuid)s starts',
+                 {'volume': volmap.cinder_volume_id, 'host': CONF.host,
+                  'uuid': container.uuid})
+        try:
+            driver.attach_volume(context, volmap, container=container)
+        except Exception:
+            with excutils.save_and_reraise_exception():
+                if volmap.connection_info:
+                    # Given back by the attach that failed. Left here, it
+                    # would be taken for attached.
+                    volmap.connection_info = None
+                    volmap.save(context)
+
     def _detach_volume(self, context, container, volmap, reraise=True):
+        if at_start.waiting(volmap):
+            # Never attached. The volume may be another container's, whose
+            # attachment a detach would take away.
+            self._get_driver(container).forget_volume(context, volmap)
+            volmap.destroy()
+            return
         if objects.VolumeMapping.count(
                 context, volume_id=volmap.volume_id) == 1:
             context = context.elevated()
@@ -1000,6 +1059,7 @@ class Manager(periodic_task.PeriodicTasks):
                                      host=self.host), \
                 self._update_task_state(context, container,
                                         consts.CONTAINER_STARTING):
+            self._attach_volumes_at_start(context, container)
             try:
                 # A runtime that will not restart an exited container may
                 # rebuild it instead, and what comes back is then a new
@@ -1270,6 +1330,7 @@ class Manager(periodic_task.PeriodicTasks):
                                      host=self.host, legacy=False), \
                 self._update_task_state(context, container,
                                         consts.CONTAINER_REBOOTING):
+            self._attach_volumes_at_start(context, container)
             # NOTE(hongbin): capsule shouldn't reach here
             container = self.driver.reboot(context, container, timeout)
             return container

@@ -1,0 +1,10 @@
+---
+features:
+  - |
+    API microversion 1.72: a mount that gives a volume as ``source`` can set
+    ``attach_at_start``. The volume is attached when the container starts
+    and may be another container's until then.
+fixes:
+  - |
+    A volume attach that Cinder refused to reserve no longer gives back the
+    reservation, which was somebody else's.

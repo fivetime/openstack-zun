@@ -177,6 +177,8 @@ REST_API_VERSION_HISTORY = """REST API Version History:
              that its first output is carried.
     * 1.71 - Resize the terminal of a container that is not started yet;
              stop one that is between two restarts.
+    * 1.72 - Add attach_at_start to a mount: the volume is attached when
+             the container starts, and may be another's until then.
 
     ⚠️ The fields this fork adds are served to every caller rather than
     gated on the requested version: a client asking for 1.40 still receives
@@ -189,7 +191,7 @@ REST_API_VERSION_HISTORY = """REST API Version History:
 """
 
 BASE_VER = '1.1'
-CURRENT_MAX_VER = '1.71'
+CURRENT_MAX_VER = '1.72'
 
 
 class Version(object):

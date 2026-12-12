@@ -390,6 +390,12 @@ mounts = {
                 'minLength': 1,
                 'maxLength': 255,
             },
+            # 1.72, a volume given as source only: attached when the
+            # container starts, not when it is created, so that it may
+            # still be another container's until then.
+            'attach_at_start': {
+                'type': ['boolean', 'null'],
+            },
             # Per-volume io ceilings, applied to the block device this mount
             # resolves to on the node. Absent means unlimited.
             'read_bps': {

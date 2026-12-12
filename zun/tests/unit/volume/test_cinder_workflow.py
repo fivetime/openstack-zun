@@ -86,8 +86,8 @@ class CinderWorkflowTestCase(base.TestCase):
         mock_connector.disconnect_volume.assert_not_called()
         mock_cinder_api.terminate_connection.assert_not_called()
         mock_cinder_api.detach.assert_not_called()
-        mock_cinder_api.unreserve_volume.assert_called_once_with(
-            self.fake_volume_id)
+        # What refused it is somebody else's reservation, not ours to undo.
+        mock_cinder_api.unreserve_volume.assert_not_called()
 
     @mock.patch('zun.volume.cinder_workflow.get_volume_connector')
     @mock.patch('zun.volume.cinder_workflow.get_volume_connector_properties')

@@ -29,6 +29,7 @@ from zun.common import mount
 from zun.common import utils
 from zun.volume import manila
 import zun.conf
+from zun.volume import at_start
 from zun.volume import cinder_api
 from zun.volume import cinder_workflow
 from zun.volume import passthrough
@@ -627,7 +628,22 @@ class Cinder(VolumeDriver):
 
     @validate_volume_provider(supported_providers)
     def passthrough_source(self, context, volmap):
+        if at_start.waiting(volmap):
+            return passthrough.make_source(volmap.volume.uuid)
         return passthrough.source_path(volmap.volume.uuid)
+
+    @validate_volume_provider(supported_providers)
+    def forget(self, context, volmap):
+        """Remove what stood for a volume that was never attached here.
+
+        The volume itself is not looked at: it may be attached to another
+        container, on this node even, and is none of this mapping's.
+        """
+        passthrough.unregister(volmap.volume.uuid)
+        try:
+            os.rmdir(mount.get_mountpoint(volmap.volume.uuid))
+        except OSError:
+            pass
 
     def extend(self, context, volmap, requested_gib):
         """Grow the filesystem after Cinder has grown the device.

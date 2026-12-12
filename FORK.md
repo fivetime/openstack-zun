@@ -1390,3 +1390,9 @@ containerd 不是生成一个,而是写节点自己的主机名(`internal/cri/se
 - **`Restarting` 的容器可以停(2026-12-12):** 以前只有 `Running` 能停,重启策略不断拉起的容器停不掉,只能强制删。
 - **启动之前就能设终端大小(API 1.71,2026-12-12):** `POST /v1/containers/{id}/resize` 现在也接受 `Created`、`Stopped`;大小记在节点的内存里(最多 256 个),启动时立刻设上。原因:start 要接好网络、存完记录才应答,比进程开始晚约 2 秒,进程一开始读到的大小是 0。
 - **挂载路径非法有了说明(2026-12-12):** `reasons.MOUNT_PATH_INVALID`。
+- **卷可以等到启动时才挂接(API 1.72,2026-12-12):** `POST /v1/containers` 的 mounts 项(给 `source` 的卷)可带 `attach_at_start: true`,创建时只登记、不占用,第一次启动(或 restart)时才挂接。原因:compose 换容器的顺序是"建新的 → 停删旧的 → 启动新的",创建时就占卷导致带卷的服务改不了。
+  - 标记存在 volumes 表 `contents` 的 JSON(`{"attach": "start"}`)里,不加字段:加字段要升对象版本,滚动期间旧节点会收不到请求。无迁移。判断都在 `zun/volume/at_start.py`。
+  - ⚠️ 还没挂上的登记(`waiting`)绝不能走 detach:卷此时可能正挂在别的容器上,detach 会把人家的挂接拆掉。`_detach_volume` 走 `forget`(只清本机的 bind 源);`_volume_connection_keep` 不算它;服务重启的 `_remount_volume` 跳过它。
+  - 启动时卷被占:API 直接拒绝(占用者正在删除的除外,节点最多等 `timeout_wait_volume_available` 秒);挂不上时容器保持 `Created` 并写明原因,可以再启动,不会变成 Error。
+  - 挂上之后和以前一样,一直占到容器被删除,停止不释放。
+- **预留被拒不再撤销别人的预留(2026-12-12):** `attach_volume` 里 reserve 失败也会 unreserve,两个容器同时抢一块卷时会把先到者的预留撤掉。

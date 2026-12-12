@@ -47,6 +47,7 @@ from zun.network import model as network_model
 from zun.network import neutron
 from zun import objects
 from zun.pci import request as pci_request
+from zun.volume import at_start as at_start_volumes
 from zun.volume import cinder_api as cinder
 
 CONF = zun.conf.CONF
@@ -889,10 +890,19 @@ class ContainersController(base.Controller):
                         'volume_type applies to a volume made from a size '
                         'only; a volume given as source has its type '
                         'already'))
+            at_start = bool(mount.get('attach_at_start'))
+            if at_start:
+                api_utils.version_check('attach_at_start', '1.72')
+                if volume_type != 'volume' or not mount.get('source'):
+                    raise exception.InvalidValue(_(
+                        'attach_at_start applies to a volume given as '
+                        'source only'))
+                volume_dict['contents'] = at_start_volumes.options()
             if volume_type == 'volume':
                 if mount.get('source'):
                     volume = cinder_api.search_volume(mount['source'])
-                    cinder_api.ensure_volume_usable(volume)
+                    cinder_api.ensure_volume_usable(volume,
+                                                    may_be_held=at_start)
                     volume_dict['cinder_volume_id'] = volume.id
                     volume_dict['volume_provider'] = 'cinder'
                 elif mount.get('size'):
@@ -1218,6 +1228,7 @@ class ContainersController(base.Controller):
         LOG.debug('Calling compute.container_start with %s',
                   container.uuid)
         context = pecan.request.context
+        at_start_volumes.refuse_if_held(context, container)
         compute_api = pecan.request.compute_api
         compute_api.container_start(context, container)
         pecan.response.status = 202
@@ -1260,6 +1271,7 @@ class ContainersController(base.Controller):
         utils.validate_container_state(container, 'reboot')
         LOG.debug('Calling compute.container_reboot with %s',
                   container.uuid)
+        at_start_volumes.refuse_if_held(pecan.request.context, container)
         context = pecan.request.context
         container.status = consts.RESTARTING
         container.save(context)

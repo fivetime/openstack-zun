@@ -239,6 +239,11 @@ class BaseDriver(object):
         volume_driver = self._get_volume_driver(volume_mapping)
         volume_driver.detach(context, volume_mapping)
 
+    def forget_volume(self, context, volume_mapping):
+        """Drop a volume that was to be attached at a start that never was."""
+        self._get_volume_driver(volume_mapping).forget(context,
+                                                       volume_mapping)
+
     def extend_volume(self, context, volume_mapping, requested_gib):
         """Grow an attached volume in place.
 

@@ -103,6 +103,11 @@ class TestManager(base.TestCase):
         p.start()
         self.addCleanup(p.stop)
 
+        # Every start looks for volumes that wait for it.
+        p = mock.patch('zun.volume.at_start.waiting_of', return_value=[])
+        p.start()
+        self.addCleanup(p.stop)
+
         zun.conf.CONF.set_override('container_driver', 'fake')
         zun.conf.CONF.set_override('capsule_driver', 'fake')
         self.compute_manager = manager.Manager()

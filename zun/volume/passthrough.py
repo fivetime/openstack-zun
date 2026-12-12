@@ -189,6 +189,19 @@ def _seal(source):
                     'writes to the node', {'source': source, 'e': e})
 
 
+def make_source(volume_uuid):
+    """The bind source alone, for a volume that is attached at the start.
+
+    dockerd wants it to be there when the container is created. Nothing is
+    registered, so a container started on it would have an empty directory;
+    the attach that comes before every start is what makes it the volume.
+    """
+    source = source_path(volume_uuid)
+    os.makedirs(source, mode=0o700, exist_ok=True)
+    _seal(source)
+    return source
+
+
 def register(volume_uuid, cinder_volume_id, devpath, read_only, fstype):
     """Tell the Kata runtime that this volume's bind source is a device.
 
