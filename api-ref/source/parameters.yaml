@@ -11,28 +11,6 @@ capsule_ident:
   in: path
   required: true
   type: string
-capsule_container_ident:
-  description: |
-    The name or UUID of a container within the capsule. Required when the
-    capsule holds more than one: without it the only sensible answer would be
-    the first, and a caller that meant another would silently reach the wrong
-    one.
-  in: query
-  required: false
-  type: string
-container_path:
-  description: |
-    The path a volume is mounted at inside the container, which is how the
-    volume to rewrite is named.
-  in: query
-  required: true
-  type: string
-file_contents:
-  description: |
-    The new contents of the file, base64 encoded.
-  in: query
-  required: true
-  type: string
 container_ident:
   description: |
     The UUID or name of container in Zun.
@@ -70,6 +48,22 @@ auto_remove_query:
   in: query
   required: false
   type: boolean
+capsule_container_ident:
+  description: |
+    The name or UUID of a container within the capsule. Required when the
+    capsule holds more than one: without it the only sensible answer would be
+    the first, and a caller that meant another would silently reach the wrong
+    one.
+  in: query
+  required: false
+  type: string
+container_path:
+  description: |
+    The path a volume is mounted at inside the container, which is how the
+    volume to rewrite is named.
+  in: query
+  required: true
+  type: string
 destination_path:
   description: |
     The destination path in a container when putting archive to a container.
@@ -82,6 +76,15 @@ exec_command:
   in: query
   required: true
   type: string
+exec_detach:
+  description: |
+    Start the command and answer its execution id at once, without
+    waiting for it. It cannot be combined with ``interactive``, nor with
+    ``run`` set to false.
+  in: query
+  required: false
+  type: boolean
+  min_version: 1.54
 exec_interactive:
   description: |
     Keep STDIN open even if not attached, allocate a pseudo-TTY.
@@ -103,6 +106,22 @@ exec_run:
   in: query
   required: false
   type: boolean
+exec_stdin:
+  description: |
+    With ``stream``, keep the standard input of the command open.
+  in: query
+  required: false
+  type: boolean
+  min_version: 1.59
+exec_stream:
+  description: |
+    Start nothing and wait for nothing: answer an execution id and a
+    ``proxy_url`` at once. The command starts when a websocket client
+    connects there, in the ``v5.channel.k8s.io`` framing.
+  in: query
+  required: false
+  type: boolean
+  min_version: 1.59
 exec_timeout:
   description: |
     Seconds to wait for the command to finish, between 1 and the
@@ -115,6 +134,33 @@ exec_timeout:
   required: false
   type: integer
   min_version: 1.57
+exec_tty:
+  description: |
+    With ``stream``, run the command on a terminal.
+  in: query
+  required: false
+  type: boolean
+  min_version: 1.68
+exec_user:
+  description: |
+    With ``stream``, the user to run the command as.
+  in: query
+  required: false
+  type: string
+  min_version: 1.68
+exec_workdir:
+  description: |
+    With ``stream``, the directory to run the command in.
+  in: query
+  required: false
+  type: string
+  min_version: 1.68
+file_contents:
+  description: |
+    The new contents of the file, base64 encoded.
+  in: query
+  required: true
+  type: string
 fixed_ip-query:
   description: |
     Fixed IP addresses. If you request a specific fixed IP address without
@@ -122,6 +168,17 @@ fixed_ip-query:
   in: query
   required: false
   type: string
+follow:
+  description: |
+    Return a session that carries output written from now on, rather than
+    what has been written so far. The answer is the websocket url of that
+    session, in the same shape the attach call answers with;
+    ``timestamps``, ``tail`` and ``since`` describe output already written
+    and do not apply. To show history and then follow, call this once
+    without ``follow`` and once with. New in version 1.43.
+  in: query
+  required: false
+  type: boolean
 force:
   description: |
     Specify to delete container forcefully.
@@ -140,9 +197,39 @@ host_query:
   in: query
   required: false
   type: string
+host_stats_interval:
+  description: |
+    Read twice, this many seconds apart (1 to 5), so that a rate can be
+    worked out of the two readings.
+  in: query
+  required: false
+  type: integer
+host_stats_label:
+  description: |
+    Only what carries this label, given as ``key`` or ``key=value``.
+  in: query
+  required: false
+  type: string
+host_stats_type:
+  description: |
+    What to read, separated by commas: ``container``, ``capsule`` and
+    ``capsule_container``. The default is ``container,capsule``.
+  in: query
+  required: false
+  type: string
 image_query:
   description: |
     Filters the response by image.
+  in: query
+  required: false
+  type: string
+labels_filter:
+  description: |
+    Return only containers carrying every label given, as
+    ``labels=key=value,other``. A label named without a value matches on
+    the key alone. Clients that group their own containers by label --
+    docker compose does, and by nothing else -- would otherwise have to
+    fetch every container in the project and discard most of them.
   in: query
   required: false
   type: string
@@ -197,6 +284,23 @@ ps_args:
   in: query
   required: false
   type: string
+raw_stats_query:
+  description: |
+    Return the counters themselves rather than figures worked out from
+    them. ``stats`` answers with a percentage and totals, which is what a
+    person reads; a program drawing a graph, or one translating for a
+    client that does its own arithmetic, needs what those were computed
+    from and cannot recover it from a rounded percentage.
+
+    A driver leaves out what its runtime does not measure rather than
+    reporting a zero: an absent key says nobody looked, a zero says
+    somebody looked and found nothing, and those are different claims. A
+    runtime that offers no counters at all is an error, not an empty
+    document.
+  in: query
+  required: false
+  type: boolean
+  min_version: 1.48
 repository:
   description: |
     The repository for the new image. A repository whose first element
@@ -267,17 +371,6 @@ tag:
   in: query
   required: true
   type: string
-follow:
-  description: |
-    Return a session that carries output written from now on, rather than
-    what has been written so far. The answer is the websocket url of that
-    session, in the same shape the attach call answers with;
-    ``timestamps``, ``tail`` and ``since`` describe output already written
-    and do not apply. To show history and then follow, call this once
-    without ``follow`` and once with. New in version 1.43.
-  in: query
-  required: false
-  type: boolean
 tail:
   description: |
     Number of lines to show from the end of the logs, default is get all logs.
@@ -370,6 +463,14 @@ binary:
   required: true
   description: |
     The name of the binary form of the Zun service.
+blkio_weight:
+  description: |
+    Relative block IO weight of the container, 10-1000. Containers on the
+    same disk share bandwidth proportionally to their weights when the disk
+    is contended; no absolute cap is implied.
+  in: body
+  required: false
+  type: integer
 capsule-addresses:
   type: string
   description: |
@@ -392,12 +493,33 @@ capsule-annotations-request:
   in: body
   required: false
   type: object
+capsule-architecture-request:
+  description: |
+    The machine architecture the capsule's images are built for, for example
+    ``x86_64`` or ``aarch64``. Placement is asked for a host with the matching
+    trait, so an image that cannot execute on a host is refused while it is
+    still a scheduling decision rather than a container that starts and dies.
+  in: body
+  required: false
+  type: string
 capsule-args-request:
   description: |
     The arguments to the command.
   in: body
   required: false
   type: array
+capsule-availabilityZone-request:
+  description: |
+    The availability zone to place the capsule in.
+  in: body
+  required: false
+  type: string
+capsule-capsuleVersion-request:
+  description: |
+    The capsule template version, for example ``beta``.
+  in: body
+  required: false
+  type: string
 capsule-cinder-autoRemove:
   description: |
     Whether to remove the volume when the capsule is deleted.
@@ -557,6 +679,15 @@ capsule-name-request:
   in: body
   required: false
   type: string
+capsule-nets-request:
+  description: |
+    The networks or ports the capsule attaches to. Each entry names either a
+    ``network`` to attach a new port on, or a ``port`` already created --
+    naming a port keeps the address across a recreate, since the address
+    belongs to the port rather than to the capsule.
+  in: body
+  required: false
+  type: array
 capsule-ports-containerPort:
   description: |
     The port to open in container.
@@ -636,6 +767,15 @@ capsule-restartPolicy-request:
   in: body
   required: false
   type: string
+capsule-runtime:
+  description: |
+    The runtime handler the capsule runs under. Reported back so a caller can
+    see that the tier it asked for is the tier it got -- a request that fell
+    back to the node default is otherwise indistinguishable from one that was
+    honoured.
+  in: body
+  required: false
+  type: string
 capsule-runtime-request:
   description: |
     The runtime handler this capsule runs under -- the isolation tier. Absent
@@ -646,21 +786,6 @@ capsule-runtime-request:
     not offer the one named; a name no host offers therefore fails the capsule
     at scheduling rather than at the API. An API-side list of valid names
     would go stale the day an operator adds a tier to one node.
-  in: body
-  required: false
-  type: string
-capsule-availabilityZone-request:
-  description: |
-    The availability zone to place the capsule in.
-  in: body
-  required: false
-  type: string
-capsule-architecture-request:
-  description: |
-    The machine architecture the capsule's images are built for, for example
-    ``x86_64`` or ``aarch64``. Placement is asked for a host with the matching
-    trait, so an image that cannot execute on a host is refused while it is
-    still a scheduling decision rather than a container that starts and dies.
   in: body
   required: false
   type: string
@@ -677,21 +802,6 @@ capsule-securityGroups-request:
   in: body
   required: false
   type: array
-capsule-nets-request:
-  description: |
-    The networks or ports the capsule attaches to. Each entry names either a
-    ``network`` to attach a new port on, or a ``port`` already created --
-    naming a port keeps the address across a recreate, since the address
-    belongs to the port rather than to the capsule.
-  in: body
-  required: false
-  type: array
-capsule-capsuleVersion-request:
-  description: |
-    The capsule template version, for example ``beta``.
-  in: body
-  required: false
-  type: string
 capsule-spec-request:
   description: |
     Specification of the desired behavior of the capsule.
@@ -699,15 +809,6 @@ capsule-spec-request:
   in: body
   required: true
   type: object
-capsule-runtime:
-  description: |
-    The runtime handler the capsule runs under. Reported back so a caller can
-    see that the tier it asked for is the tier it got -- a request that fell
-    back to the node default is otherwise indistinguishable from one that was
-    honoured.
-  in: body
-  required: false
-  type: string
 capsule-status:
   description: |
     The current state of the capsule.
@@ -905,27 +1006,6 @@ data:
   in: body
   required: true
   type: string
-disabled:
-  description: |
-     Whether or not this service is disabled or not.
-  in: body
-  required: true
-  type: boolean
-disabled_reason:
-  description: |
-    The disable reason of the service, ``null`` if the service is enabled or
-    disabled without reason provided.
-  in: body
-  required: true
-  type: string
-blkio_weight:
-  description: |
-    Relative block IO weight of the container, 10-1000. Containers on the
-    same disk share bandwidth proportionally to their weights when the disk
-    is contended; no absolute cap is implied.
-  in: body
-  required: false
-  type: integer
 device_read_bps:
   description: |
     Read rate cap, in bytes per second, on the disk backing the docker
@@ -953,6 +1033,19 @@ device_write_iops:
   in: body
   required: false
   type: integer
+disabled:
+  description: |
+     Whether or not this service is disabled or not.
+  in: body
+  required: true
+  type: boolean
+disabled_reason:
+  description: |
+    The disable reason of the service, ``null`` if the service is enabled or
+    disabled without reason provided.
+  in: body
+  required: true
+  type: string
 disk:
   description: |
     The container disk size in GiB.
@@ -972,6 +1065,31 @@ disk-response:
   required: true
   in: body
   type: object
+dns:
+  description: |
+    Resolvers written into the container's ``/etc/resolv.conf``. At most
+    three, as docker allows. Naming a resolver is what makes the query
+    leave from the container's own network namespace -- a container that
+    inherits the host's resolver has docker forward from the host instead,
+    where the tenant's network, and so the names on it, cannot be reached.
+  in: body
+  required: false
+  type: array
+dns_options:
+  description: |
+    Options for the resolver of the container, such as ``ndots:1``.
+  in: body
+  required: false
+  type: array
+  min_version: 1.53
+dns_search:
+  description: |
+    Search domains written into the container's ``/etc/resolv.conf``, so
+    that a bare name resolves. Has no effect on its own: without ``dns``
+    the query is still forwarded from the host's namespace.
+  in: body
+  required: false
+  type: array
 enable_cpu_pinning:
   description: |
     Indicate whether this host has cpu pinning enabled.
@@ -1050,6 +1168,13 @@ event_traceback:
   in: body
   required: true
   type: string
+exec_environment:
+  description: |
+    With ``stream``, variables to set for the command, name to value.
+  in: body
+  required: false
+  type: object
+  min_version: 1.68
 exec_exit_code:
   description: |
     The exit code of the command executed in a container.
@@ -1075,19 +1200,15 @@ exec_url:
     The URL to start an exec instance.
   in: body
   type: dict
-exposed_ports-response:
+exit_code:
   description: |
-    The ports the container declares it listens on, as docker's
-    ``--expose`` declares them: recorded and shown, and nothing more. It
-    opens no port; what can reach the container is decided by its
-    ``security_groups`` alone. The value is in the form of
-    ``{"<port>/<protocol>": {}}``, where the ``port`` is the container's
-    port and ``protocol`` is either ``tcp`` or ``udp``. If ``protocol``
-    is not provided, ``tcp`` will be used.
-    New in microversion 1.51.
+    What the container's process returned. Present once the container has
+    stopped; null while it is running or has never run. A caller scripting
+    against a container -- a CI job, a shell chaining on ``&&`` -- reads
+    this to tell a container that failed from one that succeeded.
   in: body
   required: false
-  type: object
+  type: integer
 exposed_ports:
   description: |
     The ports the container declares it listens on, as docker's
@@ -1101,6 +1222,41 @@ exposed_ports:
   in: body
   required: false
   type: object
+exposed_ports-response:
+  description: |
+    The ports the container declares it listens on, as docker's
+    ``--expose`` declares them: recorded and shown, and nothing more. It
+    opens no port; what can reach the container is decided by its
+    ``security_groups`` alone. The value is in the form of
+    ``{"<port>/<protocol>": {}}``, where the ``port`` is the container's
+    port and ``protocol`` is either ``tcp`` or ``udp``. If ``protocol``
+    is not provided, ``tcp`` will be used.
+    New in microversion 1.51.
+  in: body
+  required: false
+  type: object
+extra_hosts:
+  description: |
+    Names to add to the ``/etc/hosts`` of the container, a list of
+    ``name:address``.
+  in: body
+  required: false
+  type: array
+  min_version: 1.53
+failing_streak:
+  description: |
+    How many of the healthcheck's checks in a row have failed. Null for
+    a container with no healthcheck. New in microversion 1.66.
+  in: body
+  required: true
+  type: integer
+finished_at:
+  description: |
+    When the container's process last ended. Null for one that never
+    has. New in microversion 1.65.
+  in: body
+  required: true
+  type: string
 fixed_ips:
   description: |
     A list of fixed IP addresses with subnet IDs and other detailed
@@ -1116,34 +1272,19 @@ forced_down:
   in: body
   required: true
   type: boolean
+group_add:
+  description: |
+    Groups to add to the user of the container, names or numbers.
+  in: body
+  required: false
+  type: array
+  min_version: 1.53
 health:
   description: |
     The runtime's verdict on the container's healthcheck: ``starting``,
     ``healthy`` or ``unhealthy``. Null when the container has no
     healthcheck. Read from the runtime whenever the container is shown,
     so it is as current as the last check. New in microversion 1.49.
-  in: body
-  required: true
-  type: string
-restart_count:
-  description: |
-    How often the runtime started the container again under its restart
-    policy. Null when not known. New in microversion 1.65.
-  in: body
-  required: true
-  type: integer
-oom_killed:
-  description: |
-    Whether the container's process last ended for want of memory. Null
-    where the runtime cannot tell, which is the case for a container in
-    its own virtual machine. New in microversion 1.65.
-  in: body
-  required: true
-  type: boolean
-finished_at:
-  description: |
-    When the container's process last ended. Null for one that never
-    has. New in microversion 1.65.
   in: body
   required: true
   type: string
@@ -1155,33 +1296,6 @@ health_log:
   in: body
   required: true
   type: array
-failing_streak:
-  description: |
-    How many of the healthcheck's checks in a row have failed. Null for
-    a container with no healthcheck. New in microversion 1.66.
-  in: body
-  required: true
-  type: integer
-user:
-  description: |
-    Which user the container's process runs as, in the shapes docker
-    accepts: ``uid``, ``uid:gid``, ``name`` or ``name:group``. A name is
-    resolved by the image, which is the only thing that can resolve it.
-    Null leaves the image's own ``USER`` in charge. A group given by name
-    is refused on a CRI host, which has no field for one.
-    New in microversion 1.50.
-  in: body
-  required: false
-  type: string
-user-request:
-  description: |
-    Which user the container's process should run as, in the shapes
-    docker accepts: ``uid``, ``uid:gid``, ``name`` or ``name:group``.
-    Leave it out to let the image's own ``USER`` decide.
-    New in microversion 1.50.
-  in: body
-  required: false
-  type: string
 healthcheck:
   description: |
     A dict of health check for the container. Specify a test command to
@@ -1198,13 +1312,17 @@ healthcheck:
 healthcheck-request:
   description: |
     A dict of health check for the container. Specify a test command to
-    perform to check that the container is healthy. Four parameters are
-    supported:
+    perform to check that the container is healthy. These parameters
+    are supported:
 
     * cmd: Command to run to check health.
     * interval: Time between running the check in seconds.
     * retries: Consecutive failures needed to report unhealthy.
     * timeout: Maximum time to allow one check to run in seconds.
+    * start_period: Seconds from the start of the container during which a
+      failing check is not counted (1.53).
+    * disable: Switch off the health check of the image (1.53). It cannot
+      be given together with cmd.
   in: body
   required: false
   type: object
@@ -1226,6 +1344,14 @@ host-architecture:
   in: body
   required: true
   type: string
+host-capsule_runtimes:
+  description: |
+    The runtimes a capsule can name on the host. ``null`` for a host
+    that has not reported them.
+  in: body
+  required: false
+  type: array
+  min_version: 1.60
 host-cpu_used:
   description: |
     The used cpus of the host.
@@ -1292,6 +1418,12 @@ host-os_type:
   in: body
   required: true
   type: string
+host-runtimes:
+  description: |
+    The runtimes a container can name on the host.
+  in: body
+  required: false
+  type: array
 host-total_containers:
   description: |
     The total number of containers in the host.
@@ -1367,6 +1499,15 @@ image_pull_policy-request:
   in: body
   required: false
   type: string
+init:
+  description: |
+    Whether to run an init as the first process of the container, which
+    forwards signals to the command and reaps the processes it leaves
+    behind.
+  in: body
+  required: false
+  type: boolean
+  min_version: 1.53
 interactive:
   description: |
     Keep STDIN open even if not attached.
@@ -1415,17 +1556,6 @@ links:
   in: body
   required: true
   type: array
-swap:
-  description: |
-    Swap in MB the container may use on top of its memory limit. 0 forbids
-    swap and is the default; -1 allows swap without limit. The runtime is
-    told memory and swap as a single total -- that arithmetic belongs to
-    the driver, and no caller has to do it. It can be changed on a running
-    container, alone or together with memory; the total is recomputed from
-    whichever of the two moved.
-  in: body
-  required: false
-  type: integer
 memory:
   description: |
     The container memory size in MiB.
@@ -1451,6 +1581,30 @@ message:
   in: body
   required: true
   type: string
+mount_attach_at_start:
+  description: |
+    Attach the volume given as ``source`` when the container first
+    starts rather than when it is created, so that it may be attached to
+    another container until then.
+  in: body
+  required: false
+  type: boolean
+  min_version: 1.72
+mount_gid:
+  description: |
+    For a file given by its content: the number of the group that owns
+    it.
+  in: body
+  required: false
+  type: integer
+  min_version: 1.54
+mount_mode:
+  description: |
+    For a file given by its content: its mode, as a number.
+  in: body
+  required: false
+  type: integer
+  min_version: 1.54
 mount_read_bps:
   description: |
     Optional read ceiling, in bytes per second, on the block device this
@@ -1465,6 +1619,28 @@ mount_read_iops:
   in: body
   required: false
   type: integer
+mount_read_only:
+  description: |
+    Whether to mount read-only.
+  in: body
+  required: false
+  type: boolean
+  min_version: 1.52
+mount_uid:
+  description: |
+    For a file given by its content: the number of the user who owns it.
+  in: body
+  required: false
+  type: integer
+  min_version: 1.54
+mount_volume_type:
+  description: |
+    The Cinder volume type, by name or ID, that a volume made from
+    ``size`` is made with. Refused for a mount that makes no volume.
+  in: body
+  required: false
+  type: string
+  min_version: 1.64
 mount_write_bps:
   description: |
     Optional write ceiling, in bytes per second, on the device this mount
@@ -1530,12 +1706,22 @@ nets:
     to deduce any information about their network devices.
   in: body
   type: object
-port_id:
+oom_killed:
   description: |
-    The UUID of port of a container.
+    Whether the container's process last ended for want of memory. Null
+    where the runtime cannot tell, which is the case for a container in
+    its own virtual machine. New in microversion 1.65.
   in: body
   required: true
-  type: string
+  type: boolean
+oom_score_adj:
+  description: |
+    How likely the processes of the container are to be killed when
+    memory runs out, -1000 to 1000.
+  in: body
+  required: false
+  type: integer
+  min_version: 1.53
 pids_limit:
   description: |
     Maximum number of processes the container may run, 8-32768. A fork
@@ -1544,6 +1730,12 @@ pids_limit:
   in: body
   required: false
   type: integer
+port_id:
+  description: |
+    The UUID of port of a container.
+  in: body
+  required: true
+  type: string
 ports:
   description: |
     The ports exposed on the container.
@@ -1574,6 +1766,13 @@ ps_output:
   in: body
   required: true
   type: dict
+read_only:
+  description: |
+    Whether the root filesystem of the container is read-only.
+  in: body
+  required: false
+  type: boolean
+  min_version: 1.53
 registry_id:
   description: |
     The ID of the image registry used by the container.
@@ -1600,6 +1799,13 @@ requested_host:
   in: body
   required: false
   type: string
+restart_count:
+  description: |
+    How often the runtime started the container again under its restart
+    policy. Null when not known. New in microversion 1.65.
+  in: body
+  required: true
+  type: integer
 restart_policy:
   description: |
     Restart policy to apply when a container exits. It must contain a
@@ -1649,652 +1855,13 @@ services:
   in: body
   required: true
   type: array
-start_time:
+shm_size:
   description: |
-    The date and time when the action was started. The date and time
-    stamp format is `ISO 8601 <https://en.wikipedia.org/wiki/ISO_8601>`_
-
-    ::
-
-      CCYY-MM-DDThh:mm:ss±hh:mm
-
-    For example, ``2015-08-27T09:49:58-05:00``. The ``±hh:mm``
-    value, if included, is the time zone as an offset from UTC.  In
-    the previous example, the offset value is ``-05:00``.
-  in: body
-  required: true
-  type: string
-stat:
-  description: |
-    The stat information when doing get_archive.
-  in: body
-  required: true
-  type: string
-state:
-  description: |
-    The current state of Zun services.
-  in: body
-  required: true
-  type: string
-stats_info:
-  description: |
-    The stats information of a container,
-    including cpu, memory, blk io and net io.
-  in: body
-  required: true
-  type: dict
-status:
-  description: |
-    The current state of the container.
-  in: body
-  required: true
-  type: string
-status_detail:
-  description: |
-    The status detail of the container.
-  in: body
-  required: true
-  type: string
-exit_code:
-  description: |
-    The exit code of the command executed in a container.
-  in: body
-  type: dict
-exec_id:
-  description: |
-    The ID of the exec instance.
-  in: body
-  type: dict
-exec_output:
-  description: |
-    The output of the command executed in a container.
-  in: body
-  type: dict
-exec_resize_output:
-  description: |
-    The output of exec_resize, including exec_id and websocket url.
-  in: body
-  type: array
-exec_url:
-  description: |
-    The URL to start an exec instance.
-  in: body
-  type: dict
-exposed_ports:
-  description: |
-    The ports the container declares it listens on, as docker's
-    ``--expose`` declares them: recorded and shown, and nothing more. It
-    opens no port; what can reach the container is decided by its
-    ``security_groups`` alone. The value is in the form of
-    ``{"<port>/<protocol>": {}}``, where the ``port`` is the container's
-    port and ``protocol`` is either ``tcp`` or ``udp``. If ``protocol``
-    is not provided, ``tcp`` will be used. It may be given together with
-    ``security_groups``.
-  in: body
-  required: false
-  type: object
-fixed_ips:
-  description: |
-    A list of fixed IP addresses with subnet IDs and other detailed
-    information.
-  in: body
-  required: true
-  type: string
-forced_down:
-  description: |
-    Whether or not this service was forced down manually by an
-    administrator. This value is useful to know that some 3rd party has
-    verified the service should be marked down.
-  in: body
-  required: true
-  type: boolean
-healthcheck:
-  description: |
-    A dict of health check for the container. Specify a test command to
-    perform to check that the container is healthy. Four parameters are
-    supported:
-
-    * cmd: Command to run to check health.
-    * interval: Time between running the check in seconds.
-    * retries: Consecutive failures needed to report unhealthy.
-    * timeout: Maximum time to allow one check to run in seconds.
-  in: body
-  required: true
-  type: object
-healthcheck-request:
-  description: |
-    A dict of health check for the container. Specify a test command to
-    perform to check that the container is healthy. Four parameters are
-    supported:
-
-    * cmd: Command to run to check health.
-    * interval: Time between running the check in seconds.
-    * retries: Consecutive failures needed to report unhealthy.
-    * timeout: Maximum time to allow one check to run in seconds.
-  in: body
-  required: false
-  type: object
-hints:
-  description: |
-    The dictionary of data to send to the scheduler.
-  in: body
-  required: false
-  type: string
-host:
-  description: |
-    The host for the service.
-  in: body
-  required: true
-  type: string
-host-architecture:
-  description: |
-    The architecture of the host operating system.
-  in: body
-  required: true
-  type: string
-host-cpu_used:
-  description: |
-    The used cpus of the host.
-  in: body
-  required: true
-  type: string
-host-cpus:
-  description: |
-    The total cpus of the host.
-  in: body
-  required: true
-  type: string
-host-disk_total:
-  description: |
-    The total amount of disk of the host.
-  in: body
-  required: true
-  type: string
-host-disk_used:
-  description: |
-    The amount of used disk of the host.
-  in: body
-  required: true
-  type: string
-host-hostname:
-  description: |
-    The hostname.
-  in: body
-  required: true
-  type: string
-host-kernel_version:
-  description: |
-    The kernel version of the host.
-  in: body
-  required: true
-  type: string
-host-labels:
-  description: |
-    The labels of the local container engine (i.e. Docker daemon).
-  in: body
-  required: true
-  type: string
-host-mem_total:
-  description: |
-    The total amount of memory of the host.
-  in: body
-  required: true
-  type: string
-host-mem_used:
-  description: |
-    The amount of used memory of the host.
-  in: body
-  required: true
-  type: string
-host-os:
-  description: |
-    The name of host operating system.
-  in: body
-  required: true
-  type: string
-host-os_type:
-  description: |
-    The type of host operating system.
-  in: body
-  required: true
-  type: string
-host-total_containers:
-  description: |
-    The total number of containers in the host.
-  in: body
-  required: true
-  type: string
-host-uuid:
-  description: |
-    The UUID of the host.
-  in: body
-  required: true
-  type: string
-host_list:
-  description: |
-    The host information list, including hostname, uuid, links, labels,
-    cpus, mem_total and os.
-  in: body
-  required: true
-  type: array
-hostname:
-  description: |
-    The hostname of container.
-  in: body
-  required: true
-  type: string
-hostname-request:
-  description: |
-    The hostname of container.
-  in: body
-  required: false
-  type: string
-id_s:
-  description: |
-    The ID of the Zun service.
-  in: body
-  required: true
-  type: string
-image:
-  description: |
-    The name or ID of the image.
-  in: body
-  required: true
-  type: string
-image_driver:
-  description: |
-    The image driver to use to pull container image.
-  in: body
-  required: true
-  type: string
-image_driver-request:
-  description: |
-    The image driver to use to pull container image. Allowed values are
-    ``docker`` to pull the image from Docker Hub and ``glance`` to pull
-    the image from Glance.
-  in: body
-  required: false
-  type: string
-image_pull_policy:
-  description: |
-    The policy which determines if the image should be pulled prior to starting
-    the container. Allowed values are ``ifnotpresent`` that means pull the
-    image if it does not already exist on the node, ``always`` means always
-    pull the image from repository and ``never`` mean never pull the image.
-  in: body
-  required: true
-  type: string
-image_pull_policy-request:
-  description: |
-    The policy which determines if the image should be pulled prior to starting
-    the container. Allowed values are ``ifnotpresent`` that means pull the
-    image if it does not already exist on the node, ``always`` means always
-    pull the image from repository and ``never`` mean never pull the image.
-  in: body
-  required: false
-  type: string
-interactive:
-  description: |
-    Keep STDIN open even if not attached.
-  in: body
-  required: true
-  type: boolean
-interactive-request:
-  description: |
-    Keep STDIN open even if not attached.
-  in: body
-  required: false
-  type: boolean
-ip_address:
-  description: |
-    The IP address.
-  in: body
-  required: true
-  type: string
-labels:
-  description: |
-    A map of labels of the container.
-  in: body
-  required: true
-  type: object
-labels-request:
-  description: |
-    Adds a map of labels to a container.
-  in: body
-  required: false
-  type: object
-links:
-  description: |
-    A list of relative links. Includes the self and
-    bookmark links.
-  in: body
-  required: true
-  type: array
-swap:
-  description: |
-    Swap in MB the container may use on top of its memory limit. 0 forbids
-    swap and is the default; -1 allows swap without limit. The runtime is
-    told memory and swap as a single total -- that arithmetic belongs to
-    the driver, and no caller has to do it. It can be changed on a running
-    container, alone or together with memory; the total is recomputed from
-    whichever of the two moved.
+    The size of ``/dev/shm`` in MiB.
   in: body
   required: false
   type: integer
-memory:
-  description: |
-    The container memory size in MiB.
-  in: body
-  required: true
-  type: integer
-memory-request:
-  description: |
-    The container memory size in MiB.
-  in: body
-  required: false
-  type: integer
-memory-response:
-  description: |
-    The object of detailed memory quota, including in_use,
-    limit number of memory.
-  in: body
-  required: true
-  type: object
-message:
-  description: |
-    The error message about this action when error occurred.
-  in: body
-  required: true
-  type: string
-mount_read_bps:
-  description: |
-    Optional read ceiling, in bytes per second, on the block device this
-    mount resolves to on the node. Applied to the container cgroup, since
-    the local rbd attach cannot be capped by Ceph itself.
-  in: body
-  required: false
-  type: integer
-mount_read_iops:
-  description: |
-    Optional read IOPS ceiling on the device this mount resolves to.
-  in: body
-  required: false
-  type: integer
-mount_write_bps:
-  description: |
-    Optional write ceiling, in bytes per second, on the device this mount
-    resolves to.
-  in: body
-  required: false
-  type: integer
-mount_write_iops:
-  description: |
-    Optional write IOPS ceiling on the device this mount resolves to.
-  in: body
-  required: false
-  type: integer
-mounts:
-  description: |
-    A list of dictionary data to specify how volumes are mounted into the
-    container. The container will mount the volumes at create time.
-    Each item can have an ``type`` attribute that specifies the volume
-    type. The supported volume types are ``volume`` or ``bind``. If this
-    attribute is not specified, the default is ``volume``.
-    To provision a container with pre-existing Cinder volumes bind-mounted,
-    specify the UUID or name of the volume in the ``source`` attribute.
-    Alternatively, Cinder volumes can be dynamically created. In this case,
-    the size of the volume needs to be specified in the ``size`` attribute.
-    Another option is to mount a user-provided file into the container.
-    In this case, the ``type`` attribute should be 'bind' and
-    the content of the file is contained in the ``source`` attribute.
-    The volumes will be mounted into the file system of the container and
-    the path to mount the volume needs to be specified in the ``destination``
-    attribute.
-  in: body
-  type: object
-name:
-  description: |
-    The name of the container.
-  in: body
-  required: true
-  type: string
-name-request:
-  description: |
-    The name of the container.
-  in: body
-  required: false
-  type: string
-net_id:
-  description: |
-    The UUID of network.
-  in: body
-  required: true
-  type: string
-nets:
-  description: |
-    A list of networks for the container. When you do not specify the nets
-    parameter, the container attaches to the only network created for the
-    current tenant. To provision the container with a NIC for a network,
-    specify the UUID or name of the network in the ``network`` attribute.
-    To provision the container with a NIC for an already existing port,
-    specify the port id or name in the ``port`` attribute.
-
-    If multiple networks are defined, the order in which they appear in the
-    container will not necessarily reflect the order in which they are given
-    in the request. Users should therefore not depend on device order
-    to deduce any information about their network devices.
-  in: body
-  type: object
-port_id:
-  description: |
-    The UUID of port of a container.
-  in: body
-  required: true
-  type: string
-pids_limit:
-  description: |
-    Maximum number of processes the container may run, 8-32768. A fork
-    bomb dies at this limit instead of taking the host PID table with it.
-    Absent means the operator default.
-  in: body
-  required: false
-  type: integer
-ports:
-  description: |
-    The ports exposed on the container.
-  in: body
-  required: true
-  type: string
-privileged:
-  description: |
-    Give extended privileges to the container.
-  in: body
-  required: true
-  type: boolean
-privileged-request:
-  description: |
-    Give extended privileges to the container.
-  in: body
-  required: false
-  type: boolean
-project_id_container_action:
-  description: |
-    The UUID of the project that this container belongs to.
-  in: body
-  required: ture
-  type: string
-ps_output:
-  description: |
-    The output of zun top.
-  in: body
-  required: true
-  type: dict
-registry_id:
-  description: |
-    The ID of the image registry used by the container.
-  in: body
-  required: true
-  type: string
-report_count:
-  description: |
-    The total number of report.
-  in: body
-  required: true
-  type: integer
-request_id_body:
-  description: |
-    The request id generated when execute the API of this action.
-  in: body
-  required: true
-  type: string
-requested_host:
-  description: |
-    The name of the host on which the container is to be created.
-    The API will return 400 if no host are found with the given host name.
-    By default, it can be specified by administrators only.
-  in: body
-  required: false
-  type: string
-restart_policy:
-  description: |
-    Restart policy to apply when a container exits. It must contain a
-    ``Name`` key and its allowed values are ``no``, ``on-failure``, ``always``,
-    ``unless-stopped``. Optionally, it can contain a ``MaximumRetryCount`` key
-    and its value is an integer.
-  in: body
-  required: true
-  type: object
-restart_policy-request:
-  description: |
-    Restart policy to apply when a container exits. It must contain a
-    ``Name`` key and its allowed values are ``no``, ``on-failure``, ``always``,
-    ``unless-stopped``. Optionally, it can contain a ``MaximumRetryCount`` key
-    and its value is an integer.
-  in: body
-  required: false
-  type: object
-runtime:
-  description: |
-    The container runtime tool to create container with. You can use
-    the default runtime that is `runc` or any other runtime configured
-    to use with Docker.
-  in: body
-  type: string
-security_groups:
-  description: |
-    Security groups to be added to the container.
-  in: body
-  required: true
-  type: string
-security_groups-request:
-  description: |
-    Security groups to be added to the container.
-  in: body
-  required: false
-  type: string
-service:
-  description: |
-    A Zun service.
-  in: body
-  required: true
-  type: dict
-services:
-  description: |
-    A list of Zun services.
-  in: body
-  required: true
-  type: array
-start_time:
-  description: |
-    The date and time when the action was started. The date and time
-    stamp format is `ISO 8601 <https://en.wikipedia.org/wiki/ISO_8601>`_
-
-    ::
-
-      CCYY-MM-DDThh:mm:ss±hh:mm
-
-    For example, ``2015-08-27T09:49:58-05:00``. The ``±hh:mm``
-    value, if included, is the time zone as an offset from UTC.  In
-    the previous example, the offset value is ``-05:00``.
-  in: body
-  required: true
-  type: string
-stat:
-  description: |
-    The stat information when doing get_archive.
-  in: body
-  required: true
-  type: string
-state:
-  description: |
-    The current state of Zun services.
-  in: body
-  required: true
-  type: string
-stats_info:
-  description: |
-    The stats information of a container,
-    including cpu, memory, blk io and net io.
-  in: body
-  required: true
-  type: dict
-status:
-  description: |
-    The current state of the container.
-  in: body
-  required: true
-  type: string
-status_detail:
-  description: |
-    The status detail of the container.
-  in: body
-  required: true
-  type: string
-labels_filter:
-  description: |
-    Return only containers carrying every label given, as
-    ``labels=key=value,other``. A label named without a value matches on
-    the key alone. Clients that group their own containers by label --
-    docker compose does, and by nothing else -- would otherwise have to
-    fetch every container in the project and discard most of them.
-  in: query
-  required: false
-  type: string
-dns:
-  description: |
-    Resolvers written into the container's ``/etc/resolv.conf``. At most
-    three, as docker allows. Naming a resolver is what makes the query
-    leave from the container's own network namespace -- a container that
-    inherits the host's resolver has docker forward from the host instead,
-    where the tenant's network, and so the names on it, cannot be reached.
-  in: body
-  required: false
-  type: array
-dns_search:
-  description: |
-    Search domains written into the container's ``/etc/resolv.conf``, so
-    that a bare name resolves. Has no effect on its own: without ``dns``
-    the query is still forwarded from the host's namespace.
-  in: body
-  required: false
-  type: array
-raw_stats_query:
-  description: |
-    Return the counters themselves rather than figures worked out from
-    them. ``stats`` answers with a percentage and totals, which is what a
-    person reads; a program drawing a graph, or one translating for a
-    client that does its own arithmetic, needs what those were computed
-    from and cannot recover it from a rounded percentage.
-
-    A driver leaves out what its runtime does not measure rather than
-    reporting a zero: an absent key says nobody looked, a zero says
-    somebody looked and found nothing, and those are different claims. A
-    runtime that offers no counters at all is an error, not an empty
-    document.
-  in: query
-  required: false
-  type: boolean
-  min_version: 1.48
+  min_version: 1.53
 size_measured_at:
   description: |
     When ``size_rw`` was measured, as reported by the host running the
@@ -2314,6 +1881,21 @@ size_rw:
   in: body
   required: false
   type: integer
+start_time:
+  description: |
+    The date and time when the action was started. The date and time
+    stamp format is `ISO 8601 <https://en.wikipedia.org/wiki/ISO_8601>`_
+
+    ::
+
+      CCYY-MM-DDThh:mm:ss±hh:mm
+
+    For example, ``2015-08-27T09:49:58-05:00``. The ``±hh:mm``
+    value, if included, is the time zone as an offset from UTC.  In
+    the previous example, the offset value is ``-05:00``.
+  in: body
+  required: true
+  type: string
 started_at:
   description: |
     When the container's current run began. Null before it has ever run, and
@@ -2323,15 +1905,37 @@ started_at:
   in: body
   required: false
   type: string
-exit_code:
+stat:
   description: |
-    What the container's process returned. Present once the container has
-    stopped; null while it is running or has never run. A caller scripting
-    against a container -- a CI job, a shell chaining on ``&&`` -- reads
-    this to tell a container that failed from one that succeeded.
+    The stat information when doing get_archive.
   in: body
-  required: false
-  type: integer
+  required: true
+  type: string
+state:
+  description: |
+    The current state of Zun services.
+  in: body
+  required: true
+  type: string
+stats_info:
+  description: |
+    The stats information of a container,
+    including cpu, memory, blk io and net io.
+  in: body
+  required: true
+  type: dict
+status:
+  description: |
+    The current state of the container.
+  in: body
+  required: true
+  type: string
+status_detail:
+  description: |
+    The status detail of the container.
+  in: body
+  required: true
+  type: string
 status_reason:
   description: |
     The reason of container current status.
@@ -2344,12 +1948,31 @@ subnet_id:
   in: body
   required: true
   type: string
+swap:
+  description: |
+    Swap in MB the container may use on top of its memory limit. 0 forbids
+    swap and is the default; -1 allows swap without limit. The runtime is
+    told memory and swap as a single total -- that arithmetic belongs to
+    the driver, and no caller has to do it. It can be changed on a running
+    container, alone or together with memory; the total is recomputed from
+    whichever of the two moved.
+  in: body
+  required: false
+  type: integer
 task_state:
   description: |
     The current task of the container.
   in: body
   required: true
   type: string
+tmpfs:
+  description: |
+    Filesystems in memory to mount, path to mount options, such as
+    ``{"/run": "size=64m,mode=1777"}``.
+  in: body
+  required: false
+  type: object
+  min_version: 1.53
 tty:
   description: |
     Whether this container allocate a TTY for itself.
@@ -2362,6 +1985,14 @@ tty-request:
   in: body
   required: false
   type: boolean
+ulimits:
+  description: |
+    Resource limits of the container, a list of ``{"name": "nofile",
+    "soft": 1024, "hard": 2048}``.
+  in: body
+  required: false
+  type: array
+  min_version: 1.53
 updated_at:
   description: |
     The date and time when the resource was updated.
@@ -2382,6 +2013,26 @@ updated_at:
     ``null``.
   in: body
   required: true
+  type: string
+user:
+  description: |
+    Which user the container's process runs as, in the shapes docker
+    accepts: ``uid``, ``uid:gid``, ``name`` or ``name:group``. A name is
+    resolved by the image, which is the only thing that can resolve it.
+    Null leaves the image's own ``USER`` in charge. A group given by name
+    is refused on a CRI host, which has no field for one.
+    New in microversion 1.50.
+  in: body
+  required: false
+  type: string
+user-request:
+  description: |
+    Which user the container's process should run as, in the shapes
+    docker accepts: ``uid``, ``uid:gid``, ``name`` or ``name:group``.
+    Leave it out to let the image's own ``USER`` decide.
+    New in microversion 1.50.
+  in: body
+  required: false
   type: string
 user_id:
   description: |

@@ -78,12 +78,6 @@ def io_max_line(device, container):
     return '%s %s' % (device, ' '.join(parts))
 
 
-def io_max_reset(device):
-    """The line that takes every cap off again."""
-    return '%s %s' % (device, ' '.join('%s=max' % key
-                                       for key, _field in IO_MAX_FIELDS))
-
-
 def enable_io_controller(cgroup_path, root=CGROUP_ROOT):
     """Enable the io controller for every level above `cgroup_path`.
 

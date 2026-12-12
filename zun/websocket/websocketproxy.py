@@ -59,7 +59,7 @@ def _target_options(url):
     one it knows is offered; a docker daemon knows nothing of that name and
     reads its client certificates from the docker configuration. Deciding by
     the url keeps both backends working from one proxy -- which matters
-    because this fork stops using the docker driver but does not break it.
+    because containers run on docker and capsules on CRI, side by side.
     """
     if url.startswith('http'):
         # The runtime: plain loopback, no client certificate to present.

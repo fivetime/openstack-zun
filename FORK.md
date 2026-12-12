@@ -1,7 +1,7 @@
 # 这个 fork 改了什么,为什么
 
-上游基点 `e79265e8`。上游 Zun 从 2021 年起是纯维护状态,所以 rebase 便宜,
-分歧点也就值得逐条记下来——否则半年后没人分得清哪行是上游的、哪行是我们的。
+起点是上游 `e79265e8`,之后定期合入上游(§4.5);当前基点看 `git merge-base HEAD upstream/master`。
+上游 Zun 从 2021 年起是纯维护状态,所以合并便宜,分歧点也就值得逐条记下来——否则半年后没人分得清哪行是上游的、哪行是我们的。
 
 **唯一分支是 master,直接在上面开发。**曾经散成六条 feature 分支,合回时其中
 两条已被主线重做取代,只换来冲突。开分支前先想清楚它要跟谁并行;没有并行就不要开。
@@ -15,15 +15,16 @@ worker 节点)。上游的 Zun 是"应用容器服务",心智模型对齐 Nova�
 有终端、能 attach。我们要的是另一半:**capsule 作为 pod 的执行后端**,由
 kubezun(virtual-kubelet provider)驱动。
 
-两者不冲突,而且都要保留 —— 见 §4。
+两者不冲突,而且都要保留 —— 见 §4。后来又多了第三个使用者:DaaS 网关(docker/podman 命令落成
+Zun 容器),§4.11 以后大部分 container 侧的改动是为它做的。
 
 ## 二、维护边界
 
 | 区域 | 状态 |
 |---|---|
 | capsule + CRI driver + zun-cni | **主干**,我们的改动几乎都在这里 |
-| Container API + DockerDriver | 曾划为"不维护区";§4 起改为**在 CRI 上重建** |
-| kuryr_network | 不维护 |
+| Container API + DockerDriver | **主干**:生产的 container 就跑在它上面(dockerd + kata),DaaS 网关靠它。曾先后划为"不维护区"和"在 CRI 上重建",都已作废(§4.2) |
+| kuryr_network | 生产的 container 网络在用,坏了就修,不加功能 |
 
 ⚠️ **实验环境的 `/opt/stack/zun` 全是手改的工作树**(HEAD = 上游基点 + 未提交
 改动),所以"在跑什么"只能算哈希、不能看 git。查证运行时行为要上计算节点
@@ -137,6 +138,11 @@ zun-ui 只用 Container API,终端只有 attach(`zun_ui/api/client.py:259`),而�
 
 ### 4.2 为什么不能直接用现成的 DockerDriver
 
+> ⚠️ **本节的定案已被取代**:生产一直是 `container_driver = docker`(dockerd + kata)加 `capsule_driver = cri`。
+> DockerDriver 没有废弃,到 2026-12-12 已有 72 个提交改过它。CriDriver 也实现了 ContainerDriver(§4.3),
+> 但有几件事在 CRI 上做不到(§4.3.1),没有切换的计划。下文是 2026-08-11 的理由;其中两套镜像存储、
+> 两套 kata sandbox 的代价仍然属实。
+
 分派机制本来就是双的(`manager.__init__` 两个槽位,`_get_driver` 按对象类型分派),
 配 `container_driver = docker` + `capsule_driver = cri` **零开发**就能让 zun-ui
 的终端可用。但它给不了我们要的东西:
@@ -174,7 +180,7 @@ ContainerDriver 缺的 30 个方法大多是**薄适配**,不是新实现。
 | **pause / unpause / kill(带信号)** | 已实现并实测(**containerd task API**,见 §4.3.2) |
 | **resize**(tty 尺寸) | **做不到**,见下 |
 | **network_attach / network_detach** | **做不到**,见下 |
-| commit / get_archive / put_archive | **CriDriver 没有这些方法**,落到基类的 `NotImplementedError`。⚠️ `commit` **现在有需求了** —— DaaS 网关 2026-08-28 开通了 `docker commit`,走 DockerDriver 的实现;CRI 路径要用得先补 `commit`/`push_image` |
+| commit / get_archive / put_archive | 已实现并实测(2026-08-30 补上,§4.3.1a) |
 
 #### 真正做不到的两项(以及为什么不是"还没做")
 
@@ -615,6 +621,7 @@ CRI 的 `Exec` RPC 返回运行时自己流式服务器的 URL,那个服务器**
   '_context'`),实测 api 套件 302→209、objects 135→51。`remotable_classmethod` 在 3.9.0 里仍存在,
   只是 deprecated。**o.vo 升到认 classmethod 的版本后,把这个 revert 再 revert 掉即可**;
   在那之前每次合上游都要留意别把它带回来。
+- **之后**:2026-10-07、10-12、12-05 各合过一次,基点到 `308fad07`。
 
 ### 4.6 运行时档位与 pod 级 cgroup(2026-09-04,gVisor 兼容实测定案)
 
@@ -872,7 +879,7 @@ DaaS 网关按名拒绝了一串 docker 选项,理由都是"zun 没有字段"。
 - **RPC 兼容**:新参数只在用到时才放进 RPC 消息,老 compute 节点照常接受旧形状的调用(`rpcapi` 里 `extra=...`)。
 - 走 Glance 的 commit 路径带任何选项都拒绝(那条路只上传快照)。
 - `pause=false` 时 manager 不暂停,并显式告诉驱动,否则 docker 自己的默认会再暂停一次。
-- `exec -i`(有标准输入无终端)**不在这一版**:docker 运行时下 zun 没有可流式交互的 exec 会话,这是结构性的。
+- `exec -i`(有标准输入无终端)不在这一版;**API 1.59 起能做了**(流式 exec,§4.20)。
 - 迁移 `f2a3b4c5d6e7`(volume_mapping 三列);VolumeMapping 对象 1.8。`environment` 改 `DictOfNullableStringsField` 不改指纹,容器对象版本不变。
 - ⚠️ **上线要滚四个组件**:db-sync 之后 `zun-api`、`zun-compute`、**`zun-wsproxy`、`zun-cni-daemon`**——后两个也加载 Container 对象,
   旧代码读到值为 null 的环境变量就抛 `Field 'environment[X]' cannot be None`。2026-09-17 生产只滚了前两个:
@@ -1256,71 +1263,6 @@ kubezoo-deploy 反馈原生 sidecar 跑不起来且能被滥用,查下来是几�
   `always` 胶囊只要有 init,主容器的策略被改成 `on-failure:10`(API 循环里覆盖了共享变量),主容器正常退出
   后不重启。
 
-## 五、共享文件系统的信任边界
-
-**2026-08-11 落成控制。**之前这条只写在文档里,而文档不是控制。
-
-share 挂在节点上,文件服务器按**客户端地址**授权,所以**信任单元是节点**——不是
-capsule,也不是租户。只跑 capsule 的节点上,持有节点身份就等于是平台自己;而与
-kubelet 或 nova 共存的节点上,它还等于那台机器上任何以 host network 跑着的东西,
-**那是别的租户的负载**。
-
-两条控制,都**默认拒绝**:
-
-1. **`[volume] host_dedicated_to_capsules`**(默认 `false`)。节点必须自己声明
-   "这里没有别的租户负载",否则**根本不挂 share**。
-   ⚠️ **开通/部署流程必须为纯 KNaaS 节点设置它**,否则 RWX 全线不可用。
-2. **授权集宽于单机即拒挂**。本驱动发出的每一条授权都是 `/32`、最后一个挂载走了就
-   撤销,**那就是宿主挂载 share 的全部隔离**。一条子网规则——手工加的、别的工具加的、
-   运维为了解决另一个问题加的——就把它换成了零,而**capsule 看不出任何区别**。
-   非 `ip` 类型的规则同样拒绝(那是另一套授权模型,不由我们判定安全)。
-
-**为什么是拒绝不是告警**:被保护的性质(只有平台读得到租户的文件)**从 capsule
-内部不可观测**——一个邻居也能读的 share,和一个私有的 share,长得一模一样,直到
-它被读走。**拒绝对能修的人可见,暴露对谁都不可见。**
-
-⚠️ **这不能让共节点形态变安全,也不打算。**它让那个形态**不可用**,直到出现
-**凭据属于 share 而不是属于节点**的后端(CephFS + cephx,每 share 一把钥匙),
-或者**挂载动作进 guest**(客户端身份 = capsule 自己的 OVN port IP,授权单元与租户
-边界重合;代价是存储网对租户网可路由的拓扑反转 + guest 内核 NFS client +
-Zun→Kata direct-volume 通道,见 DESIGN §8.2 P3)。
-
-## 六、计量与配额
-
-- **配额**:上游现成(`common/quota.py` + `quotas`/`quota_usages` 表 +
-  `/v1/quotas`),按 project 记,capsule 与 container 天然同账。
-- **计量**:⚠️ **Zun 不发任何通知**——唯一的 notifier 引用在
-  `common/exception.py:56-84`,且无调用点传值,是死代码。但**走 ceilometer 不需要
-  补通知**:用 central pollster 路径(参照 `ceilometer/load_balancer/octavia.py`
-  128 行 + `ceilometer/volume/discovery.py` 58 行),查服务 API 列资源、产出样本,
-  全部工作在 ceilometer 侧,Zun 不用动。数据源就是 §3.3 的 capsule stats,而且
-  CPU 本来就是累计值,正好对上 ceilometer 的 cumulative 样本类型。
-
-- **计费看是否占额度(2026-11-01 用户定):** 占着计算额度就收费,没有运行也收;最开始的启动、拉镜像阶段除外;释放了就不收。原来是否有样本取决于 runtime 有没有读数,结果已停止的 docker 容器占着额度不收费,胶囊却在拉第一个镜像时就开始收费。现在 `GET /v1/hosts/{host}/stats` 每个容器和胶囊带 `allocation_counts`:`Creating` 或 `Error` 且没有任何成员启动过、或记录已标 `Deleted` 时为 false,其余为 true;读不到数的对象在 `unavailable` 里带完整描述和 `read_at`。胶囊子容器的行不变,它的分配量算在胶囊里。docker 容器的记录没有 `started_at`,所以跑过的容器后来转成 `Error` 也按没启动过算,不收费。ceilometer 的 `container.cpu/memory/disk`、`capsule.cpu/memory/disk` 按这个字段出样本。
-
-- **无主文件周期清理(2026-11-02):** CNI 锁文件从不删除(在等待者手里删除锁会让两个持有者同时进入),胶囊日志和 hosts 文件在 compute 没收到删除时也留下(比如记录已丢 host,删除只到 API)。`reclaim_orphan_node_files` 每 `[compute] reclaim_node_resources_interval` 秒查一次:文件名是严格的 uuid 格式、本节点没有这个记录、1 小时没写过,且连续两轮都无主才删。读不到数据库就跳过这一轮。存量也靠它清掉。
-- **胶囊读数的等待上限(2026-11-02):** `capsule_stats` 改用 `[compute] stats_rpc_timeout`(默认 10 秒),与其他读数调用一致。原来等全局 `rpc_response_timeout`(60 秒),节点重启时每个被查询的胶囊占一个 API worker 一分钟。
-- **项目最后一个文件卷的删除(2026-11-03):** `_detach_volumes` 用 `cinder_volume_id` 数映射,文件卷的这个字段是 NULL,查到的是本项目所有没有 Cinder 卷的映射,所以只有项目里最后一个才会再走 `delete_volume`。Local 驱动的 detach 已经删过目录,第二次 `rmtree` 抛 `FileNotFoundError`,而且不受 `force` 保护。异常发生在 `container.destroy` 之前,留下一条没有端口的记录和 Placement allocation,`delete.end` 也发不出。现在只有 Cinder 卷才计数和 `delete_volume`;其他卷 detach 就是全部清理。Local 驱动同时容忍目录已不存在:否则映射留着,重试永远同样失败。emptyDir 和 NFS 的第二次 `_detach` 本来就不报错,NFS 的 Manila 撤销也不再重复调用。
-- **卷准备失败不再卡住(2026-11-04):** 读卷状态的异常(比如 `driver_list` 不含所请求的卷种)原来只结束后台任务;挂载失败(比如 NFS 被 `host_dedicated_to_capsules` 拒绝)原来只标记成员容器。两种情况下胶囊都永远停在 Creating,也没有原因。现在胶囊进入 Error 并写明原因。
-- **卷失败的原因文本和额度释放(2026-11-04,测试床真实 mount 失败发现):** 原来 Zun 自己的异常原文都给租户看,而 `CommandError` 和 Manila 的拒绝都是 `ZunException`,命令行、节点路径、Manila 响应原文因此进了 `status_reason`。现在只有 `VolumeNotPrepared`(专门写给租户看的文本)原样显示,其余只进日志,租户看到通用文本;NFS mount 失败显示 `The NFS export could not be mounted`。`_fail_container(unset_host=True)` 同时释放 Placement allocation:记录没了 host 就不再占这台节点的额度。等卷、挂卷、磁盘检查都在 claim 的错误处理之前,原来只能等周期回收,而 `host_shared_with_nova=true` 时周期回收不运行,额度会一直占着。
-- **Manila 端点可配置(2026-11-06,生产首次真实 NFS 挂载发现):** NFS 卷的 Manila 调用原来写死向目录要 `public` 端点。生产的 public 端点是 `manila.openstack.svc.cluster.local`,节点解析不到,两次建胶囊都在授权前失败(`VolumeNotPrepared`)。现在跟其他客户端一样读 `[manila_client] endpoint_type` 和 `region_name`,默认仍是 `publicURL`;部署里配 `internalURL`。测试用 keystoneauth 自己的目录和查找,旧代码上 internal 和 region 两项失败。
-- **版本化通知(2026-11-28,csp-server 要按事件维护容器状态):** 照 Nova 加 `[notifications] notification_format = unversioned|versioned|both`(默认 `unversioned`,就是原来的行为)和 `versioned_notifications_topics`(默认 `versioned_notifications`)。versioned 的 payload 是 `zun_object.*` 版本化对象(`zun/notifications/objects.py`),publisher 是 `zun-compute:<host>` / `zun-api:<host>`,和 Nova 同一个 topic,字段名尽量用 Nova 的(`display_name`、`tenant_id`、`state`、`power_state`、`state_update`、`ip_addresses`)。事件:各操作的 `.start/.end/.error`,新增 reboot、rebuild、kill(只发 versioned,unversioned 不变,ceilometer 读的东西不受影响);`*.update` 带 `state_update` 的旧值,旧值在 `update_container` 的行锁里读出来,因为对象可能是经 RPC 传来的;运行时容器 id 在没有操作进行时被换掉(重启策略、存活探针)发 `*.restart`,判断放在 save 里,所以与驱动无关;原来的 `rebuilt` 不另发 versioned,它所在的 start 已经发了 `start.end`。error 事件进 `.error` 优先级(Kafka 下是 `versioned_notifications.error`,和 Nova 一样);`fault` 只有异常类名和 `reasons.for_tenant` 写好的句子,没有 Nova 的模块名、函数名和 traceback。和 Nova 的差异:没有 flavor(cpu/memory/disk 直接在 payload 上),`power_state` 由状态推导,多了 `container_type`、`capsule_uuid`、`children`、`held`、`exit_code`。六个 payload 类都在对象注册表里,改字段 `test_objects` 会要求升版本。主动停止后驱动立即读一次运行时的退出码写进 `exit_code`(CRI 用 `ContainerStatus`,docker 用 inspect),否则 `stop.end` 和那条 running→stopped 的 update 带的是上一轮的码(生产实测读到 0,之后的同步才变 137);`status_detail` 仍是主人停止的标记,kubezun 读它,不变。docker 路径的周期同步发现容器自己退出时同样先 inspect 读退出码再保存:列表接口只给状态字,不给退出码,原来那条 running→stopped 的 update 带上一轮的码,赶上一分钟内删除就永远发不出真实的码(生产实测 `exit 3` 一直是 0;CRI 胶囊路径本来就读 `ContainerStatus`,没有这个问题)。versioned 的 `*.update` 还会按行锁里读出的旧行判断有没有变化:show 每次都把读到的状态写回,oslo 对象把设成同值也算改动,租户轮询一个运行中的容器原来每次都发一条 running→running;现在状态、task_state、退出码都没变就不发(resize 照发)。unversioned 的 update 不变,ceilometer 读它。版本化通知里原来一直为空的值补上了(payload 版本不变,只是值不再是 null):地址记录在建端口时记下 Neutron 端口的 `mac_address`(`addresses` 每条多一个 `mac_addr`,租户 API 也看得到;kubezun 解析时忽略未知键),已有记录在 zun-compute 启动时按本节点全部端口一次 `list_ports` 回填,全都有了就不调 Neutron;`ip_addresses[].device_name` 取胶囊 `cni_metadata` 里 VIF 的 `vif_name`(CNI 插件按这个名字建宿主机侧网卡),docker/kuryr 路径的容器没有这份记录,仍为 null;读 VIF 前先 `os_vif.objects.register_all()`:VIF 里嵌着 os-vif 的 network/subnet 对象,zun-compute 经网络驱动导入过,zun-api 没有,所以 zun-api 接受删除时发的那条 update 原来网卡名是 null(生产 11-29 09:31:48 实测);胶囊成员的记录不写 host(有 host 会被当成该节点的普通容器同步),通知里的 `host` 取所属胶囊的,和查 `capsule_uuid` 是同一次查询;胶囊没指定 runtime 时建沙箱就把实际用的节点默认值(`container_runtime`)写进记录,成员建好时继承胶囊的,租户 API 里 runtime 从空变成实际值。`ip_addresses[].meta` 放地址记录里的 `subnet_id`(`{"subnet_id": …}`,建端口时 Neutron 的回答里就有,不另查;没有就是 `{}`)。成员的 `ip_addresses` 仍为空:成员共用胶囊的网络,填了会把一个地址算成几份,读胶囊的。
-- **停止或启动进行中读 stats 回 409,不再是 500(2026-12-04,csp-server 在生产遇到):** 记录还是 Running、task_state 为 `container_stopping`/`container_starting` 时,API 按 Running 放行,而 docker 里的容器已经不在运行,`stats` 回的 `cpu_stats` 没有 `system_cpu_usage`、`memory_stats` 为空,驱动直接取键抛 KeyError,租户拿到 500(生产 zun-api 日志 `Unexpected error: 'system_cpu_usage'`)。现在 docker 驱动发现缺这些计数时抛 `Conflict`(409,"The container is not running, so it has no stats to show; try again once it is."),compute 不再为它打 traceback。测试用 docker 对已停容器的真实回答形状,旧代码上 KeyError。
-- **`status_reason` 只给租户看写给他们的话(2026-11-05,生产实测发现):** 创建、启动、删除、重建失败时直接写 `str(e)`,生产上拉不到镜像的胶囊原因里带节点 DNS 地址 `127.0.0.53` 和 gRPC 内部错误串,kata 上命令不存在带整段调用栈,Docker 路径带内部 API 地址。新增 `zun/compute/reasons.py`:匹配结果只用来在写好的句子里选一句,错误原文一个字都不传给租户,原文留在日志。镜像不存在、无权限、仓库连不上、命令不存在、命令无执行权限各有一句,其他按阶段显示通用文本;kubezun 按文本决定是否重试(`pkg/zun/status.go`),所以这些句子不能随便改:`Init container <name> failed with exit:<code>` 不变;沙箱失败固定为 `The runtime failed to start sandbox for this container`(重试),运行时不存在固定为 `This node has no runtime for this container`(不重试),都保留运行时原来的关键词;卷失败仍是 `VolumeNotPrepared` 的文本(重试)。`Invalid` 仍原样显示,它本来就是 API 返回给租户的拒绝。资源不足不再显示节点的可用量。胶囊失败时还在 Creating 的成员同时进入 Error,原来成员一直停在 Creating。
-- **allocation 标明归属,回收任务也能在与 nova 共用的节点上运行(2026-11-05):** claim 用 Placement 1.38 写 `consumer_type=ZUN`。`host_shared_with_nova=true` 时回收任务原来完全不跑,释放调用一失败额度就永远占着;现在只回收 Placement 说是 ZUN 的、数据库里又没有的 consumer。nova 的、改动之前写的(unknown)和读不到类型的都不碰,这些仍由运维处理。部署要求 Placement ≥ 1.38。
-- **沙箱删掉之后不再被 Placement 拦住(2026-11-05):** `_do_container_delete` 在沙箱删除后,更新 usage 或释放 allocation 失败都会让记录留下,而租户再怎么重试也删不掉这个空记录,它还占配额。现在只记日志,继续删除记录:usage 下次更新时从数据库重算,allocation 由回收任务收。运行时删除失败仍保留记录,那时沙箱可能还在。顺带补上 `AllocationDeleteFailed`:`report.py` 一直在抛这个异常,但它从未定义,抛出时实际变成 AttributeError。
-- **胶囊成员的启动记录和失败状态(2026-11-05,kubezun-dev 观察、测试床实测):** 第二个成员的镜像拉不到时,驱动删掉沙箱,胶囊 Error,但已启动的第一个成员停在 Running、`started_at` 为空,且 host 已清空,再没人读它。现在成员启动后立刻记 `started_at`(kubezun 靠它判断 `restartPolicy: Never` 的成员是否跑过),胶囊失去 host 时 Running 的成员转 Error。胶囊保留 host 的失败不动成员。
-- **回收 allocation 要连续两轮都判定无主(2026-11-05,读代码发现,未实测触发):** API 先 claim、后写 host,调度中的胶囊有 allocation 却不在节点列表里,一轮就回收会让运行中的胶囊失去额度。回收因此最长延后一个周期。
-- **zun-compute 重启接着做已受理的胶囊删除(2026-11-05,测试床实测):** 容器有这段逻辑,胶囊没有。删除进行中服务被停,调用方已拿到 204,重启后同步把胶囊记成 Stopped,记录和 allocation 留下,继续计费。`_resume_capsules` 现在接着删。
-- **胶囊有自己的 `/etc/hosts`(2026-11-02):** containerd 把节点的 `/etc/hosts` 复制进每个沙箱,租户能读到节点名和管理地址。CRI mounts 里已有 `/etc/hosts` 时 containerd 不再挂它的副本,所以和 kubelet 一样,每个胶囊生成自己的文件(`cri_hosts_root`,默认 `/var/lib/zun/capsule-hosts`)作为挂载传入,只列 localhost 和胶囊自己的地址,随胶囊删除。写不了就让创建失败,否则容器拿到的就是节点的文件。运行中的胶囊要重建才生效。`/etc/resolv.conf` 没改。
-- **通知里的 `held`(2026-11-02):** 计费规则同一条:占额度才收费。容器和胶囊的通知新增 `held`({cpu, memory, disk}),首次启动中、首次启动失败、这两种情况删除时为 null;`cpu`/`memory`/`disk` 仍描述对象本身。`delete.end` 的 `held` 按删除开始时数据库里的记录算,因为手里的副本状态已是 Deleting。ceilometer 的分配样本读 `held`,所以要先上 zun 再上 ceilometer。同时,拉镜像期间来的删除,在拉完后不再启动容器。
-- **一个沙箱不能拖垮整机读数(2026-11-02 生产实测发现):** containerd 的 `ListPodSandboxStats` 要么全答要么全拒,加载 runc 沙箱的 systemd 风格 cgroup 父路径(`zun-<uuid>.slice`)时报 `cgroups: invalid group path`,整个调用失败。之前节点上只要有一个 runc 胶囊,这台节点所有胶囊都没有读数,也就不计费。现在整机调用失败时逐个沙箱读,仍被拒的退到容器级读数,这种胶囊没有网络数字。
-
-## 七、验证
-
-改了 capsule schema / driver 加载 / CRI 版本,需要证明 API 契约没破:
-`zun-tempest-plugin` 的 `test_capsules.py` 是最贴近我们用法的一组。
-
 ### 4.28 胶囊容器的日志:随容器删除,运行中轮转(2026-11-02)
 
 **实测**:测试床 node-04/06 的 `cri_log_root` 下共 858 个日志对不上任何现存记录(129 MB),最早 8 月,
@@ -1354,6 +1296,69 @@ containerd 不是生成一个,而是写节点自己的主机名(`internal/cri/se
   字段此前被静默忽略(`capsule_spec` 的 `additionalProperties: True`),所以没有加微版本:旧调用方不受影响。
 
 **没有做到的**:已经在跑的 capsule,其 sandbox 的 `/etc/hostname` 不变,要重建才生效。`/etc/hosts` 没有查。
+
+## 五、共享文件系统的信任边界
+
+**2026-08-11 落成控制。**之前这条只写在文档里,而文档不是控制。
+
+share 挂在节点上,文件服务器按**客户端地址**授权,所以**信任单元是节点**——不是
+capsule,也不是租户。只跑 capsule 的节点上,持有节点身份就等于是平台自己;而与
+kubelet 或 nova 共存的节点上,它还等于那台机器上任何以 host network 跑着的东西,
+**那是别的租户的负载**。
+
+两条控制,都**默认拒绝**:
+
+1. **`[volume] host_dedicated_to_capsules`**(默认 `false`)。节点必须自己声明
+   "这里没有别的租户负载",否则**根本不挂 share**。
+   ⚠️ **开通/部署流程必须为纯 KNaaS 节点设置它**,否则 RWX 全线不可用。
+2. **授权集宽于单机即拒挂**。本驱动发出的每一条授权都是 `/32`、最后一个挂载走了就
+   撤销,**那就是宿主挂载 share 的全部隔离**。一条子网规则——手工加的、别的工具加的、
+   运维为了解决另一个问题加的——就把它换成了零,而**capsule 看不出任何区别**。
+   非 `ip` 类型的规则同样拒绝(那是另一套授权模型,不由我们判定安全)。
+
+**为什么是拒绝不是告警**:被保护的性质(只有平台读得到租户的文件)**从 capsule
+内部不可观测**——一个邻居也能读的 share,和一个私有的 share,长得一模一样,直到
+它被读走。**拒绝对能修的人可见,暴露对谁都不可见。**
+
+⚠️ **这不能让共节点形态变安全,也不打算。**它让那个形态**不可用**,直到出现
+**凭据属于 share 而不是属于节点**的后端(CephFS + cephx,每 share 一把钥匙),
+或者**挂载动作进 guest**(客户端身份 = capsule 自己的 OVN port IP,授权单元与租户
+边界重合;代价是存储网对租户网可路由的拓扑反转 + guest 内核 NFS client +
+Zun→Kata direct-volume 通道,见 DESIGN §8.2 P3)。
+
+## 六、计量与配额
+
+- **配额**:上游现成(`common/quota.py` + `quotas`/`quota_usages` 表 +
+  `/v1/quotas`),按 project 记,capsule 与 container 天然同账。
+- **计量**(⚠️ 这一条是最初的情况,**已被下面的取代**:现在有生命周期通知和版本化通知,ceilometer 按主机调 `GET /v1/hosts/{host}/stats`):**Zun 不发任何通知**——唯一的 notifier 引用在
+  `common/exception.py:56-84`,且无调用点传值,是死代码。但**走 ceilometer 不需要
+  补通知**:用 central pollster 路径(参照 `ceilometer/load_balancer/octavia.py`
+  128 行 + `ceilometer/volume/discovery.py` 58 行),查服务 API 列资源、产出样本,
+  全部工作在 ceilometer 侧,Zun 不用动。数据源就是 §3.3 的 capsule stats,而且
+  CPU 本来就是累计值,正好对上 ceilometer 的 cumulative 样本类型。
+
+- **计费看是否占额度(2026-11-01 用户定):** 占着计算额度就收费,没有运行也收;最开始的启动、拉镜像阶段除外;释放了就不收。原来是否有样本取决于 runtime 有没有读数,结果已停止的 docker 容器占着额度不收费,胶囊却在拉第一个镜像时就开始收费。现在 `GET /v1/hosts/{host}/stats` 每个容器和胶囊带 `allocation_counts`:`Creating` 或 `Error` 且没有任何成员启动过、或记录已标 `Deleted` 时为 false,其余为 true;读不到数的对象在 `unavailable` 里带完整描述和 `read_at`。胶囊子容器的行不变,它的分配量算在胶囊里。docker 容器的记录没有 `started_at`,所以跑过的容器后来转成 `Error` 也按没启动过算,不收费。ceilometer 的 `container.cpu/memory/disk`、`capsule.cpu/memory/disk` 按这个字段出样本。
+
+- **无主文件周期清理(2026-11-02):** CNI 锁文件从不删除(在等待者手里删除锁会让两个持有者同时进入),胶囊日志和 hosts 文件在 compute 没收到删除时也留下(比如记录已丢 host,删除只到 API)。`reclaim_orphan_node_files` 每 `[compute] reclaim_node_resources_interval` 秒查一次:文件名是严格的 uuid 格式、本节点没有这个记录、1 小时没写过,且连续两轮都无主才删。读不到数据库就跳过这一轮。存量也靠它清掉。
+- **胶囊读数的等待上限(2026-11-02):** `capsule_stats` 改用 `[compute] stats_rpc_timeout`(默认 10 秒),与其他读数调用一致。原来等全局 `rpc_response_timeout`(60 秒),节点重启时每个被查询的胶囊占一个 API worker 一分钟。
+- **项目最后一个文件卷的删除(2026-11-03):** `_detach_volumes` 用 `cinder_volume_id` 数映射,文件卷的这个字段是 NULL,查到的是本项目所有没有 Cinder 卷的映射,所以只有项目里最后一个才会再走 `delete_volume`。Local 驱动的 detach 已经删过目录,第二次 `rmtree` 抛 `FileNotFoundError`,而且不受 `force` 保护。异常发生在 `container.destroy` 之前,留下一条没有端口的记录和 Placement allocation,`delete.end` 也发不出。现在只有 Cinder 卷才计数和 `delete_volume`;其他卷 detach 就是全部清理。Local 驱动同时容忍目录已不存在:否则映射留着,重试永远同样失败。emptyDir 和 NFS 的第二次 `_detach` 本来就不报错,NFS 的 Manila 撤销也不再重复调用。
+- **卷准备失败不再卡住(2026-11-04):** 读卷状态的异常(比如 `driver_list` 不含所请求的卷种)原来只结束后台任务;挂载失败(比如 NFS 被 `host_dedicated_to_capsules` 拒绝)原来只标记成员容器。两种情况下胶囊都永远停在 Creating,也没有原因。现在胶囊进入 Error 并写明原因。
+- **卷失败的原因文本和额度释放(2026-11-04,测试床真实 mount 失败发现):** 原来 Zun 自己的异常原文都给租户看,而 `CommandError` 和 Manila 的拒绝都是 `ZunException`,命令行、节点路径、Manila 响应原文因此进了 `status_reason`。现在只有 `VolumeNotPrepared`(专门写给租户看的文本)原样显示,其余只进日志,租户看到通用文本;NFS mount 失败显示 `The NFS export could not be mounted`。`_fail_container(unset_host=True)` 同时释放 Placement allocation:记录没了 host 就不再占这台节点的额度。等卷、挂卷、磁盘检查都在 claim 的错误处理之前,原来只能等周期回收,而 `host_shared_with_nova=true` 时周期回收不运行,额度会一直占着。
+- **Manila 端点可配置(2026-11-06,生产首次真实 NFS 挂载发现):** NFS 卷的 Manila 调用原来写死向目录要 `public` 端点。生产的 public 端点是 `manila.openstack.svc.cluster.local`,节点解析不到,两次建胶囊都在授权前失败(`VolumeNotPrepared`)。现在跟其他客户端一样读 `[manila_client] endpoint_type` 和 `region_name`,默认仍是 `publicURL`;部署里配 `internalURL`。测试用 keystoneauth 自己的目录和查找,旧代码上 internal 和 region 两项失败。
+- **版本化通知(2026-11-28,csp-server 要按事件维护容器状态):** 照 Nova 加 `[notifications] notification_format = unversioned|versioned|both`(默认 `unversioned`,就是原来的行为)和 `versioned_notifications_topics`(默认 `versioned_notifications`)。versioned 的 payload 是 `zun_object.*` 版本化对象(`zun/notifications/objects.py`),publisher 是 `zun-compute:<host>` / `zun-api:<host>`,和 Nova 同一个 topic,字段名尽量用 Nova 的(`display_name`、`tenant_id`、`state`、`power_state`、`state_update`、`ip_addresses`)。事件:各操作的 `.start/.end/.error`,新增 reboot、rebuild、kill(只发 versioned,unversioned 不变,ceilometer 读的东西不受影响);`*.update` 带 `state_update` 的旧值,旧值在 `update_container` 的行锁里读出来,因为对象可能是经 RPC 传来的;运行时容器 id 在没有操作进行时被换掉(重启策略、存活探针)发 `*.restart`,判断放在 save 里,所以与驱动无关;原来的 `rebuilt` 不另发 versioned,它所在的 start 已经发了 `start.end`。error 事件进 `.error` 优先级(Kafka 下是 `versioned_notifications.error`,和 Nova 一样);`fault` 只有异常类名和 `reasons.for_tenant` 写好的句子,没有 Nova 的模块名、函数名和 traceback。和 Nova 的差异:没有 flavor(cpu/memory/disk 直接在 payload 上),`power_state` 由状态推导,多了 `container_type`、`capsule_uuid`、`children`、`held`、`exit_code`。六个 payload 类都在对象注册表里,改字段 `test_objects` 会要求升版本。主动停止后驱动立即读一次运行时的退出码写进 `exit_code`(CRI 用 `ContainerStatus`,docker 用 inspect),否则 `stop.end` 和那条 running→stopped 的 update 带的是上一轮的码(生产实测读到 0,之后的同步才变 137);`status_detail` 仍是主人停止的标记,kubezun 读它,不变。docker 路径的周期同步发现容器自己退出时同样先 inspect 读退出码再保存:列表接口只给状态字,不给退出码,原来那条 running→stopped 的 update 带上一轮的码,赶上一分钟内删除就永远发不出真实的码(生产实测 `exit 3` 一直是 0;CRI 胶囊路径本来就读 `ContainerStatus`,没有这个问题)。versioned 的 `*.update` 还会按行锁里读出的旧行判断有没有变化:show 每次都把读到的状态写回,oslo 对象把设成同值也算改动,租户轮询一个运行中的容器原来每次都发一条 running→running;现在状态、task_state、退出码都没变就不发(resize 照发)。unversioned 的 update 不变,ceilometer 读它。版本化通知里原来一直为空的值补上了(payload 版本不变,只是值不再是 null):地址记录在建端口时记下 Neutron 端口的 `mac_address`(`addresses` 每条多一个 `mac_addr`,租户 API 也看得到;kubezun 解析时忽略未知键),已有记录在 zun-compute 启动时按本节点全部端口一次 `list_ports` 回填,全都有了就不调 Neutron;`ip_addresses[].device_name` 取胶囊 `cni_metadata` 里 VIF 的 `vif_name`(CNI 插件按这个名字建宿主机侧网卡),docker/kuryr 路径的容器没有这份记录,仍为 null;读 VIF 前先 `os_vif.objects.register_all()`:VIF 里嵌着 os-vif 的 network/subnet 对象,zun-compute 经网络驱动导入过,zun-api 没有,所以 zun-api 接受删除时发的那条 update 原来网卡名是 null(生产 11-29 09:31:48 实测);胶囊成员的记录不写 host(有 host 会被当成该节点的普通容器同步),通知里的 `host` 取所属胶囊的,和查 `capsule_uuid` 是同一次查询;胶囊没指定 runtime 时建沙箱就把实际用的节点默认值(`container_runtime`)写进记录,成员建好时继承胶囊的,租户 API 里 runtime 从空变成实际值。`ip_addresses[].meta` 放地址记录里的 `subnet_id`(`{"subnet_id": …}`,建端口时 Neutron 的回答里就有,不另查;没有就是 `{}`)。成员的 `ip_addresses` 仍为空:成员共用胶囊的网络,填了会把一个地址算成几份,读胶囊的。
+- **停止或启动进行中读 stats 回 409,不再是 500(2026-12-04,csp-server 在生产遇到):** 记录还是 Running、task_state 为 `container_stopping`/`container_starting` 时,API 按 Running 放行,而 docker 里的容器已经不在运行,`stats` 回的 `cpu_stats` 没有 `system_cpu_usage`、`memory_stats` 为空,驱动直接取键抛 KeyError,租户拿到 500(生产 zun-api 日志 `Unexpected error: 'system_cpu_usage'`)。现在 docker 驱动发现缺这些计数时抛 `Conflict`(409,"The container is not running, so it has no stats to show; try again once it is."),compute 不再为它打 traceback。测试用 docker 对已停容器的真实回答形状,旧代码上 KeyError。
+- **`status_reason` 只给租户看写给他们的话(2026-11-05,生产实测发现):** 创建、启动、删除、重建失败时直接写 `str(e)`,生产上拉不到镜像的胶囊原因里带节点 DNS 地址 `127.0.0.53` 和 gRPC 内部错误串,kata 上命令不存在带整段调用栈,Docker 路径带内部 API 地址。新增 `zun/compute/reasons.py`:匹配结果只用来在写好的句子里选一句,错误原文一个字都不传给租户,原文留在日志。镜像不存在、无权限、仓库连不上、命令不存在、命令无执行权限各有一句,其他按阶段显示通用文本;kubezun 按文本决定是否重试(`pkg/zun/status.go`),所以这些句子不能随便改:`Init container <name> failed with exit:<code>` 不变;沙箱失败固定为 `The runtime failed to start sandbox for this container`(重试),运行时不存在固定为 `This node has no runtime for this container`(不重试),都保留运行时原来的关键词;卷失败仍是 `VolumeNotPrepared` 的文本(重试)。`Invalid` 仍原样显示,它本来就是 API 返回给租户的拒绝。资源不足不再显示节点的可用量。胶囊失败时还在 Creating 的成员同时进入 Error,原来成员一直停在 Creating。
+- **allocation 标明归属,回收任务也能在与 nova 共用的节点上运行(2026-11-05):** claim 用 Placement 1.38 写 `consumer_type=ZUN`。`host_shared_with_nova=true` 时回收任务原来完全不跑,释放调用一失败额度就永远占着;现在只回收 Placement 说是 ZUN 的、数据库里又没有的 consumer。nova 的、改动之前写的(unknown)和读不到类型的都不碰,这些仍由运维处理。部署要求 Placement ≥ 1.38。
+- **沙箱删掉之后不再被 Placement 拦住(2026-11-05):** `_do_container_delete` 在沙箱删除后,更新 usage 或释放 allocation 失败都会让记录留下,而租户再怎么重试也删不掉这个空记录,它还占配额。现在只记日志,继续删除记录:usage 下次更新时从数据库重算,allocation 由回收任务收。运行时删除失败仍保留记录,那时沙箱可能还在。顺带补上 `AllocationDeleteFailed`:`report.py` 一直在抛这个异常,但它从未定义,抛出时实际变成 AttributeError。
+- **胶囊成员的启动记录和失败状态(2026-11-05,kubezun-dev 观察、测试床实测):** 第二个成员的镜像拉不到时,驱动删掉沙箱,胶囊 Error,但已启动的第一个成员停在 Running、`started_at` 为空,且 host 已清空,再没人读它。现在成员启动后立刻记 `started_at`(kubezun 靠它判断 `restartPolicy: Never` 的成员是否跑过),胶囊失去 host 时 Running 的成员转 Error。胶囊保留 host 的失败不动成员。
+- **回收 allocation 要连续两轮都判定无主(2026-11-05,读代码发现,未实测触发):** API 先 claim、后写 host,调度中的胶囊有 allocation 却不在节点列表里,一轮就回收会让运行中的胶囊失去额度。回收因此最长延后一个周期。
+- **zun-compute 重启接着做已受理的胶囊删除(2026-11-05,测试床实测):** 容器有这段逻辑,胶囊没有。删除进行中服务被停,调用方已拿到 204,重启后同步把胶囊记成 Stopped,记录和 allocation 留下,继续计费。`_resume_capsules` 现在接着删。
+- **胶囊有自己的 `/etc/hosts`(2026-11-02):** containerd 把节点的 `/etc/hosts` 复制进每个沙箱,租户能读到节点名和管理地址。CRI mounts 里已有 `/etc/hosts` 时 containerd 不再挂它的副本,所以和 kubelet 一样,每个胶囊生成自己的文件(`cri_hosts_root`,默认 `/var/lib/zun/capsule-hosts`)作为挂载传入,只列 localhost 和胶囊自己的地址,随胶囊删除。写不了就让创建失败,否则容器拿到的就是节点的文件。运行中的胶囊要重建才生效。`/etc/resolv.conf` 没改。
+- **通知里的 `held`(2026-11-02):** 计费规则同一条:占额度才收费。容器和胶囊的通知新增 `held`({cpu, memory, disk}),首次启动中、首次启动失败、这两种情况删除时为 null;`cpu`/`memory`/`disk` 仍描述对象本身。`delete.end` 的 `held` 按删除开始时数据库里的记录算,因为手里的副本状态已是 Deleting。ceilometer 的分配样本读 `held`,所以要先上 zun 再上 ceilometer。同时,拉镜像期间来的删除,在拉完后不再启动容器。
+- **一个沙箱不能拖垮整机读数(2026-11-02 生产实测发现):** containerd 的 `ListPodSandboxStats` 要么全答要么全拒,加载 runc 沙箱的 systemd 风格 cgroup 父路径(`zun-<uuid>.slice`)时报 `cgroups: invalid group path`,整个调用失败。之前节点上只要有一个 runc 胶囊,这台节点所有胶囊都没有读数,也就不计费。现在整机调用失败时逐个沙箱读,仍被拒的退到容器级读数,这种胶囊没有网络数字。
+
+## 七、container 路径的改动记录(2026-12 起,按时间)
+
 - **创建被拒或调度不到节点时删掉为它按 size 新建的卷(2026-12-05,生产实测发现):** zun-api 在下发到节点之前就按 mounts 逐个在 Cinder 建卷。三种情况下这些卷没人再管、留在 Cinder 里占配额:建卷循环中途失败(下一块超卷配额、按 ID 挂的卷在用)；建完后创建被拒(镜像不存在、指定节点不对等，容器记录会被删)；调度不到节点(容器停在 Error 且没有 host,删除时只删记录，不经节点)。现在三处都调用 `CinderAPI.delete_unused_volumes` 删掉 auto_remove 卷:先等卷离开 creating(Cinder 不让删正在创建的卷，总共最多等 30 秒)，删除失败只记日志、不改变原来的报错。按卷 ID 挂的卷不动。生产实测:一次建 8 块 1G 卷，第 5 块超项目卷配额(10 块),前 4 块留在 Cinder。
 - **挂卷中途失败时删掉 Zun 自建、还没轮到挂的卷(2026-12-05,生产实测发现):** 挂卷按 mounts 顺序逐个进行，第一次失败就结束循环，排在后面的挂载点连 volume_mapping 都没写。删容器时按 mapping 找卷，看不到它们，于是按 `size` 自建的 Cinder 卷留在 Cinder 里，状态 available，继续占项目配额。现在 `_attach_volumes` 失败时，除了已经挂过和失败的那一个，其余 `auto_remove` 卷只要没有任何 mapping 就删掉。胶囊把所有成员的挂载点一起传进来，失败成员之后的成员也在覆盖范围内。还被前面成员挂着的卷不在这里删，由随后的 detach 处理。测试在旧代码上 `delete_volume` 调用 0 次。
 - **docker 容器的 CPU 硬上限(2026-12-05,用户定):** 新增 `[docker] cpu_hard_limit`(2026-12-05 用户定默认 True;设 False 回到上游 0cb61409 起只发 `cpu_shares` 的行为)。打开后建容器、改规格、docker 胶囊子容器三处都在 shares 之外发 `cpu_quota=cpu×100000`、`cpu_period=100000`(和 CRI 驱动 c0023b88、kubelet 一致;quota 不低于 docker 接受的 1000)。改规格也带上 quota,否则规格改大后旧上限还在。原因:只发 shares 是权重,空闲时容器能用满整机,kata 也因为没有 quota 只给 guest 1 个 vCPU(csp 实测 `nproc=1`、`cpu.max max`)。测试在旧代码上 5 个失败。
@@ -1403,3 +1408,8 @@ containerd 不是生成一个,而是写节点自己的主机名(`internal/cri/se
   - 只查要增加的资源:已超额的项目可以缩小、可以改重启策略。
   - `create_within` 不是 remotable,也没给 `create` 加参数:那会改对象指纹。
 - **一项配额只有一行(2026-12-12,同一迁移):** `quotas` 加唯一约束 `(project_id, resource)`,去重保留最后设置的;原来每改一次多一行,读哪行没有保证。`quota_usages` 补主键,否则 PXC 严格模式拒绝删除,`quota delete` 必定 500;`012a730926e8` 也补了,不然 PXC 8.4 上全新安装在这里失败。
+
+## 八、验证
+
+改了 capsule schema / driver 加载 / CRI 版本,需要证明 API 契约没破:
+`zun-tempest-plugin` 的 `test_capsules.py` 是最贴近我们用法的一组。

@@ -55,6 +55,14 @@ class TestPassthrough(base.TestCase):
                          'TQ3NDZjLTU4NDMtNGM2Ny05YmExLWQ2Y2JhZmMwZmIzOQ=='),
             passthrough.registration_dir(source))
 
+    def _is_registered(self):
+        return os.path.isdir(passthrough.registration_dir(
+            passthrough.source_path(VOL)))
+
+    def _registration(self):
+        with open(passthrough._mount_info_path(VOL)) as f:
+            return json.load(f)
+
     def _register(self, read_only=False):
         with mock.patch.object(passthrough, 'block_device',
                                return_value='/dev/rbd1'), \
@@ -79,20 +87,19 @@ class TestPassthrough(base.TestCase):
                 'zun.cinder_volume_id': 'cinder-id',
                 'zun.device_link': '/dev/rbd/pool/volume-x',
                 'zun.device_number': '251:16',
-            }}, passthrough.read_registration(VOL))
-        self.assertTrue(passthrough.is_registered(VOL))
+            }}, self._registration())
+        self.assertTrue(self._is_registered())
 
     def test_a_read_only_mount_is_registered_read_only(self):
         self._register(read_only=True)
-        self.assertEqual(['ro'], passthrough.read_registration(VOL)['options'])
+        self.assertEqual(['ro'], self._registration()['options'])
 
     def test_unregister_removes_the_registration_and_the_source(self):
         source = self._register()
 
         passthrough.unregister(VOL)
 
-        self.assertFalse(passthrough.is_registered(VOL))
-        self.assertIsNone(passthrough.read_registration(VOL))
+        self.assertFalse(self._is_registered())
         self.assertFalse(os.path.exists(source))
         passthrough.unregister(VOL)     # and again, with nothing there
 
@@ -108,7 +115,7 @@ class TestPassthrough(base.TestCase):
 
         self._register()
 
-        self.assertTrue(passthrough.is_registered(VOL))
+        self.assertTrue(self._is_registered())
 
     def test_unregister_removes_a_source_something_was_copied_into(self):
         # What `docker cp` to a path on the volume left on the node, which

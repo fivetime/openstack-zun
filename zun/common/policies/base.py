@@ -16,7 +16,6 @@ ROLE_ADMIN = 'role:admin'
 RULE_ADMIN_OR_OWNER = 'is_admin:True or project_id:%(project_id)s'
 RULE_ADMIN_API = 'rule:context_is_admin'
 ROLE_SERVICE = 'role:service'
-RULE_SERVICE_API = 'rule:service_api'
 RULE_ADMIN_OR_SERVICE = 'rule:context_is_admin or rule:service_api'
 RULE_DENY_EVERYBODY = 'rule:deny_everybody'
 

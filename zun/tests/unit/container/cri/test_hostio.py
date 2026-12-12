@@ -71,10 +71,6 @@ class IoMaxLineTest(base.TestCase):
         """Writing an all-max line would still be a write nobody asked for."""
         self.assertIsNone(hostio.io_max_line('253:0', self._container()))
 
-    def test_the_reset_line_takes_every_cap_off(self):
-        self.assertEqual('253:0 rbps=max wbps=max riops=max wiops=max',
-                         hostio.io_max_reset('253:0'))
-
 
 class EnableIoControllerTest(base.TestCase):
     """A cgroup has a controller's files only if its parent enabled it."""

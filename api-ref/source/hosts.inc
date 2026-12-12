@@ -43,6 +43,8 @@ Response Parameters
    - mem_total: host-mem_total
    - os: host-os
    - os_type: host-os_type
+   - runtimes: host-runtimes
+   - capsule_runtimes: host-capsule_runtimes
    - total_containers: host-total_containers
    - uuid: host-uuid
    - enable_cpu_pinning: enable_cpu_pinning
@@ -97,6 +99,8 @@ Response
    - mem_total: host-mem_total
    - os: host-os
    - os_type: host-os_type
+   - runtimes: host-runtimes
+   - capsule_runtimes: host-capsule_runtimes
    - total_containers: host-total_containers
    - uuid: host-uuid
    - enable_cpu_pinning: enable_cpu_pinning
@@ -106,3 +110,40 @@ Response Example
 
 .. literalinclude:: samples/host-get-resp.json
    :language: javascript
+
+Read every container of a host
+==============================
+
+.. rest_method:: GET /v1/hosts/{host_ident}/stats
+
+Answer a reading of every container and capsule on a host, taken when asked,
+for a metering collector: one call per host, however many run there. Each
+comes with its owner, what it was allocated and its type; a container of a
+capsule names the capsule, whose allocation already includes its own.
+``allocation_counts`` says whether the allocation is held. What could not be
+read is in ``unavailable``. New in API version 1.56, and for an administrator
+or the service role by default.
+
+Response Codes
+--------------
+
+.. rest_status_code:: success status.yaml
+
+   - 200
+
+.. rest_status_code:: error status.yaml
+
+   - 400
+   - 401
+   - 403
+   - 404
+
+Request
+-------
+
+.. rest_parameters:: parameters.yaml
+
+  - host_ident: host_ident
+  - type: host_stats_type
+  - label: host_stats_label
+  - interval: host_stats_interval

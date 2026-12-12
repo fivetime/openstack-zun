@@ -62,6 +62,12 @@ Request
   - mounts.write_bps: mount_write_bps
   - mounts.read_iops: mount_read_iops
   - mounts.write_iops: mount_write_iops
+  - mounts.volume_type: mount_volume_type
+  - mounts.attach_at_start: mount_attach_at_start
+  - mounts.read_only: mount_read_only
+  - mounts.mode: mount_mode
+  - mounts.uid: mount_uid
+  - mounts.gid: mount_gid
   - privileged: privileged-request
   - healthcheck: healthcheck-request
   - exposed_ports: exposed_ports
@@ -75,6 +81,15 @@ Request
   - device_write_bps: device_write_bps
   - device_read_iops: device_read_iops
   - device_write_iops: device_write_iops
+  - extra_hosts: extra_hosts
+  - dns_options: dns_options
+  - ulimits: ulimits
+  - shm_size: shm_size
+  - read_only: read_only
+  - init: init
+  - group_add: group_add
+  - oom_score_adj: oom_score_adj
+  - tmpfs: tmpfs
 
 Request Example
 ----------------
@@ -222,8 +237,6 @@ Response
   - size_measured_at: size_measured_at
   - dns: dns
   - dns_search: dns_search
-  - dns: dns
-  - dns_search: dns_search
   - host: host
   - task_state: task_state
   - status_reason: status_reason
@@ -313,8 +326,6 @@ Response
   - started_at: started_at
   - size_rw: size_rw
   - size_measured_at: size_measured_at
-  - dns: dns
-  - dns_search: dns_search
   - dns: dns
   - dns_search: dns_search
   - host: host
@@ -546,8 +557,6 @@ Return new container with updated attributes.
   - started_at: started_at
   - size_rw: size_rw
   - size_measured_at: size_measured_at
-  - dns: dns
-  - dns_search: dns_search
   - dns: dns
   - dns_search: dns_search
   - host: host
@@ -869,8 +878,6 @@ Response
   - started_at: started_at
   - size_rw: size_rw
   - size_measured_at: size_measured_at
-  - dns: dns
-  - dns_search: dns_search
   - dns: dns
   - dns_search: dns_search
   - host: host
@@ -1269,6 +1276,13 @@ Request
    - run: exec_run
    - interactive: exec_interactive
    - timeout: exec_timeout
+   - detach: exec_detach
+   - stream: exec_stream
+   - stdin: exec_stdin
+   - tty: exec_tty
+   - user: exec_user
+   - workdir: exec_workdir
+   - environment: exec_environment
 
 Response
 --------

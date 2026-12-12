@@ -522,12 +522,6 @@ def cpu_percent(total_ns, previous_total_ns, system_ns, previous_system_ns,
     return (delta_total / delta_system) * (online_cpus or 1) * 100.0
 
 
-#: The keys a raw stats reading uses. A driver fills what its runtime
-#: measures and leaves out the rest: a key that is absent says nobody
-#: looked, where a zero would say somebody looked and found nothing.
-RAW_STATS_KEYS = ('timestamp', 'cpu', 'memory', 'networks', 'blkio', 'pids')
-
-
 def cpu_percent_over_time(cpu_ns, previous_cpu_ns, elapsed_ns):
     """The same figure from a CPU counter and a wall clock.
 

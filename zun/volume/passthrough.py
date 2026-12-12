@@ -76,19 +76,6 @@ def _mount_info_path(volume_uuid):
                         MOUNT_INFO)
 
 
-def read_registration(volume_uuid):
-    """The registration for this volume, or None if there is none."""
-    try:
-        with open(_mount_info_path(volume_uuid)) as f:
-            return json.load(f)
-    except FileNotFoundError:
-        return None
-
-
-def is_registered(volume_uuid):
-    return os.path.isdir(registration_dir(source_path(volume_uuid)))
-
-
 def block_device(devpath):
     """The device node a connection path resolves to, checked to be one.
 

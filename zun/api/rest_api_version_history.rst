@@ -306,6 +306,169 @@ user documentation.
   Add 'entrypoint' parameter on POST /v1/containers.
   This field is used to overwrite the default ENTRYPOINT of the image.
 
+1.41
+----
+
+  Add exit_code to the container -- what its process returned.
+
+1.42
+----
+
+  Filter the container list by label.
+
+1.43
+----
+
+  Follow a container's logs instead of reading them once.
+
+1.44
+----
+
+  Add started_at to the container -- when its current run began.
+
+1.45
+----
+
+  Let a capsule template name its runtime, availability zone,
+  architecture and security groups.
+
+1.46
+----
+
+  Report a capsule's network counters beside its container stats.
+
+1.47
+----
+
+  Add size_rw and size_measured_at to the container: what it has
+  written over its image, as last reported by its host Superseded by
+  1.55, which measures when asked.
+
+1.48
+----
+
+  Add ?raw=true to container stats: the counters themselves, before
+  anything is computed from them.
+
+1.49
+----
+
+  Add health to the container: the runtime's verdict on its
+  healthcheck (starting, healthy, unhealthy), which a caller waiting
+  for a dependency to be ready has to be able to read.
+
+1.50
+----
+
+  Add user to the container: which user its process runs as. Without
+  it a container that asked to drop to an unprivileged user ran as
+  root, and nothing said so.
+
+1.51
+----
+
+  Add exposed_ports to the container response: the ports it declares
+  it listens on. A declaration, as docker's --expose is; it opens
+  nothing.
+
+1.52
+----
+
+  Add read_only to a mount: the attachment is bound read-only. Without
+  it a file handed in as a secret could be rewritten by the container,
+  and grown until the node's disk was full.
+
+1.53
+----
+
+  Add create-time options docker has: extra_hosts, dns_options,
+  ulimits, shm_size (MiB), read_only (the rootfs), init, group_add,
+  oom_score_adj, tmpfs, and healthcheck start_period and disable. A
+  driver that cannot apply one refuses the create rather than dropping
+  it.
+
+1.54
+----
+
+  Add an environment value of null (the image's variable is removed);
+  commit message, author, changes and pause; stop signal; execute
+  detach; put_archive copy_uidgid and no_overwrite_dir_non_dir; a
+  contents mount's mode, uid and gid; and [volume] max_contents_size.
+
+1.55
+----
+
+  Stop reporting usage on a schedule. size_rw and size_measured_at are
+  measured when asked (size=true on list and show) and are null
+  otherwise; raw stats are read from the node when asked, with
+  interval (1-5 s) for two readings that far apart. Nothing is kept
+  from reports any more.
+
+1.56
+----
+
+  Add GET /v1/hosts/{host}/stats: a reading of every container,
+  capsule and (asked for) capsule container on a host in one call,
+  with owner, allocation and type; a capsule container names its
+  capsule and says its allocation is counted there. Policy host:stats,
+  admin or the service role.
+
+1.57
+----
+
+  Execute takes timeout: seconds to wait for a run command, up to
+  [api] max_execute_timeout (300 by default). The RPC waits that long
+  plus a margin rather than the global rpc_response_timeout. Without
+  it, [docker] execute_timeout or [container_driver] cri_exec_timeout
+  as before.
+
+1.58
+----
+
+  A command run and waited for (execute run=true, and the capsule
+  execute) answers stdout and stderr apart, beside output, with
+  stdout_encoding/stderr_encoding (utf-8, or base64 for bytes that are
+  not UTF-8, which used to fail the request), and
+  output_truncated/output_replaced naming the streams cut at [compute]
+  exec_output_limit or not UTF-8. The X-Zun-Output-Truncated and
+  X-Zun-Output-Replaced headers say the same to callers of any
+  version.
+
+1.59
+----
+
+  Execute stream=true (with run=true, not interactive or detach)
+  starts nothing and waits for nothing: it answers an exec_id and a
+  proxy_url at once, and the command starts when a websocket client
+  connects there (v5.channel.k8s.io frames: 0 stdin, 1 stdout, 2
+  stderr, 3 a Status at the end, 255 to close stdin). stdin=true opens
+  stdin. timeout, if given, is enforced by the proxy. The capsule
+  execute takes the same.
+
+1.60
+----
+
+  A host reports capsule_runtimes beside runtimes: the runtimes a
+  capsule can name there, which come from the capsule driver
+  (containerd's CRI handlers) rather than the container driver
+  (dockerd's daemon.json), and which the scheduler now places a
+  capsule's runtime by. null for a host whose zun-compute has not
+  reported them yet; such a host is judged by runtimes.
+
+1.61
+----
+
+  A capsule's initContainers are held to the same fields as its
+  containers, and securityContext takes privileged, allowed by the
+  capsule:create:privileged policy rule (admin by default).
+
+1.62
+----
+
+  An init container takes restartPolicy: Always, which makes it a
+  native sidecar, as in a pod. A failed init container under OnFailure
+  or Always is run again with back-off instead of failing the capsule.
+
 1.63
 ----
 

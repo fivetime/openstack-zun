@@ -36,13 +36,6 @@ from zun.scheduler.weights.anti_affinity import OwnerAntiAffinityWeigher
 from zun.scheduler.weights.spread import FreeMemoryWeigher
 
 
-class BaseWeigher(object):
-    """One number per host; bigger is better."""
-
-    def weigh(self, context, host_state, container):
-        raise NotImplementedError()
-
-
 def all_weighers():
     return [OwnerAntiAffinityWeigher(), FreeMemoryWeigher()]
 
