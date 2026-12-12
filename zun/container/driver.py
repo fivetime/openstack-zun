@@ -750,6 +750,10 @@ class ContainerDriver(object):
         """Resize tty of a container."""
         raise NotImplementedError()
 
+    def resize_at_start(self, context, container, height, width):
+        """Size the terminal of a container that is about to be started."""
+        raise NotImplementedError()
+
     def top(self, context, container, ps_args):
         """Display the running processes inside the container."""
         raise NotImplementedError()

@@ -2038,6 +2038,27 @@ class TestContainerController(api_base.FunctionalTest):
                           '/v1/containers/%s/attach/' % container_uuid)
         self.assertTrue(mock_container_attach.called)
 
+    @patch('zun.compute.api.API.container_resize')
+    @patch('zun.objects.Container.get_by_uuid')
+    def test_resize_before_the_start(self, mock_get_by_uuid, mock_resize):
+        def resize(status, version):
+            container = utils.get_test_container(status=status)
+            mock_get_by_uuid.return_value = objects.Container(
+                self.context, **container)
+            mock_resize.return_value = mock_get_by_uuid.return_value
+            return self.post(
+                '/v1/containers/%s/resize/' % container['uuid'],
+                {'h': '33', 'w': '101'},
+                headers={'OpenStack-API-Version': 'container %s' % version},
+                expect_errors=True).status_int
+
+        for status in ('Created', 'Stopped', 'Running'):
+            self.assertEqual(200, resize(status, '1.71'))
+        mock_resize.reset_mock()
+        self.assertEqual(409, resize('Created', '1.70'))
+        self.assertEqual(409, resize('Paused', '1.71'))
+        mock_resize.assert_not_called()
+
     @patch('zun.common.utils.validate_container_state')
     @patch('zun.compute.api.API.container_resize')
     @patch('zun.objects.Container.get_by_name')

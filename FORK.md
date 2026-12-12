@@ -1386,3 +1386,7 @@ containerd 不是生成一个,而是写节点自己的主机名(`internal/cri/se
 - **容器启动之前就能以流的方式接上(API 1.70,2026-12-12):** `GET /v1/containers/{id}/attach?stream=true` 现在对 `Created`、`Stopped` 的容器也应答(不带 stream 的 attach 仍只给运行中的)。原因:只能在运行之后接上,启动到接上之间的输出就丢了——`docker run -it` 没有首个提示符,`run -it … echo hello` 这类很快结束的命令什么都看不到,`start -ai` 失败;1.67 的 `logs=true` 补不回提示符,因为 dockerd 的日志按换行切分,没有换行的提示符不进日志。做法:dockerd 本来就接受对未启动容器的 attach;zun-api 在封好的 token 里写 `before_start`,wsproxy 见到它就在应答 websocket 升级**之前**接到 dockerd,所以客户端拿到应答后再启动容器,不会漏任何输出,也不带以前运行的输出。节点侧(zun-compute)代码没改,无迁移。
   - 令牌不是一次性的(exec 靠"docker 的 exec 只能启动一次"防重放,attach 没有这个性质):在 `exec_token_ttl` 内可重复连接,持有者本来就能再要一个。
   - 只有 docker 驱动有;`DockerAttachStream` 在 `zun/websocket/exec_stream.py`,目标类型 `docker-attach`。
+- **创建失败不再留下端口(2026-12-12):** 端口先于 dockerd 建容器之前建好,而失败的记录不带 host,删它到不了节点——dockerd 拒绝的每次创建都留下端口、占着地址,那个网络从此删不掉。现在 `create()` 失败时在节点上就地收回(`_undo_create`):端口(租户自带的只解绑)、已建出的容器、resolv.conf、节点上没人用的 docker 网络;收不回只记日志,报出去的仍是创建失败的原因。
+- **`Restarting` 的容器可以停(2026-12-12):** 以前只有 `Running` 能停,重启策略不断拉起的容器停不掉,只能强制删。
+- **启动之前就能设终端大小(API 1.71,2026-12-12):** `POST /v1/containers/{id}/resize` 现在也接受 `Created`、`Stopped`;大小记在节点的内存里(最多 256 个),启动时立刻设上。原因:start 要接好网络、存完记录才应答,比进程开始晚约 2 秒,进程一开始读到的大小是 0。
+- **挂载路径非法有了说明(2026-12-12):** `reasons.MOUNT_PATH_INVALID`。

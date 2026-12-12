@@ -67,6 +67,15 @@ class ForTenantTest(test_base.BaseTestCase):
         self.assertEqual(reasons.IMAGE_NOT_FOUND,
                          self._reason(MANIFEST_UNKNOWN))
 
+    def test_a_path_nothing_can_be_mounted_at_is_said(self):
+        for text in (
+                'invalid mount config for type "volume": invalid mount '
+                "path: 'rel' mount path must be absolute",
+                "invalid volume specification: 'rel:/': invalid mount config "
+                "for type \"volume\": invalid specification: destination "
+                "can't be '/'"):
+            self.assertEqual(reasons.MOUNT_PATH_INVALID, self._reason(text))
+
     def test_missing_command_is_named_on_both_runtimes(self):
         self.assertEqual(reasons.COMMAND_NOT_FOUND,
                          self._reason(KATA_NO_COMMAND))

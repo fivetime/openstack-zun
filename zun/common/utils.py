@@ -74,7 +74,10 @@ VALID_STATES = {
                           consts.ERROR, consts.STOPPED, consts.DELETED,
                           consts.DEAD],
     'start': [consts.CREATED, consts.STOPPED, consts.ERROR],
-    'stop': [consts.RUNNING],
+    # One between two runs too: a container its restart policy keeps
+    # starting is in Restarting most of the time, and stopping it is
+    # how that is ended.
+    'stop': [consts.RUNNING, consts.RESTARTING],
     'reboot': [consts.CREATED, consts.RUNNING, consts.STOPPED, consts.ERROR],
     'rebuild': [consts.CREATED, consts.RUNNING, consts.STOPPED, consts.ERROR],
     'pause': [consts.RUNNING],
@@ -88,6 +91,8 @@ VALID_STATES = {
     # that is about to be started, as docker's own client makes it.
     'attach_stream': [consts.CREATED, consts.RUNNING, consts.STOPPED],
     'resize': [consts.RUNNING],
+    # Of one about to be started (1.71): set as it starts.
+    'resize_at_start': [consts.CREATED, consts.STOPPED, consts.RUNNING],
     'top': [consts.RUNNING],
     'get_archive': [consts.CREATED, consts.PAUSED, consts.RUNNING,
                     consts.STOPPED],

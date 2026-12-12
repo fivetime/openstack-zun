@@ -1,0 +1,20 @@
+---
+features:
+  - |
+    API microversion 1.71: ``POST /v1/containers/{id}/resize`` is taken for
+    a container in ``Created`` or ``Stopped``, and the size is set as the
+    container starts.
+fixes:
+  - |
+    A create the container runtime refused left the container's neutron
+    port behind: the port is made first, and the record of a failed create
+    names no host, so deleting it reached no node. The network could then
+    not be deleted. What such a create had made -- ports, the container if
+    it got that far, its resolv.conf, the node's docker network -- is now
+    taken back on the node before the failure is recorded.
+  - |
+    A container in ``Restarting`` can be stopped. One its restart policy
+    kept starting could only be deleted by force.
+  - |
+    A volume asked for at a path that is not absolute, or at the root of
+    the container, is reported as such.

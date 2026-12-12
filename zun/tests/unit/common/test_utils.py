@@ -105,6 +105,11 @@ class TestUtils(base.TestCase):
         self.assertTrue(utils.should_pull_image('ifnotpresent', False))
         self.assertFalse(utils.should_pull_image('ifnotpresent', True))
 
+    def test_one_between_two_restarts_can_be_stopped(self):
+        container = Container(self.context, **db_utils.get_test_container())
+        container.status = 'Restarting'
+        utils.validate_container_state(container, 'stop')
+
     def test_validate_container_state(self):
         container = Container(self.context, **db_utils.get_test_container())
         container.status = 'Stopped'

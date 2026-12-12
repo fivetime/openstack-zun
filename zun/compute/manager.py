@@ -1788,6 +1788,10 @@ class Manager(periodic_task.PeriodicTasks):
         LOG.debug('Resize tty to the container: %s', container.uuid)
         try:
             # NOTE(hongbin): capsule shouldn't reach here
+            if container.status != consts.RUNNING:
+                self.driver.resize_at_start(context, container, height,
+                                            width)
+                return container
             container = self.driver.resize(context, container, height, width)
             return container
         except exception.DockerError as e:

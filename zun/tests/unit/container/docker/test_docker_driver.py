@@ -890,6 +890,108 @@ class TestDockerDriver(base.DriverTestCase):
         self.mock_docker.resize.assert_called_once_with(
             mock_container.container_id, 100, 100)
 
+    def test_a_size_asked_for_before_the_start_is_set_at_the_start(self):
+        container = mock.MagicMock(container_id='c1')
+        self.mock_docker.inspect_container.return_value = {
+            'State': {'Running': False}}
+        self.driver.resize_at_start(self.context, container, '33', '101')
+        self.mock_docker.resize.assert_not_called()
+        with mock.patch.object(self.driver, '_assert_wired'), \
+                mock.patch.object(self.driver,
+                                  '_prepare_passthrough_volumes'):
+            self.driver.start(self.context, container)
+            self.mock_docker.resize.assert_called_once_with('c1', 33, 101)
+            # Once: the next start is not given it again.
+            self.driver.start(self.context, container)
+            self.mock_docker.resize.assert_called_once_with('c1', 33, 101)
+
+    def test_a_size_that_came_after_the_start_is_set_at_once(self):
+        container = mock.MagicMock(container_id='c1')
+        self.mock_docker.inspect_container.return_value = {
+            'State': {'Running': True}}
+        self.driver.resize_at_start(self.context, container, 33, 101)
+        self.mock_docker.resize.assert_called_once_with('c1', 33, 101)
+
+    def test_a_size_that_cannot_be_set_does_not_fail_the_start(self):
+        container = mock.MagicMock(container_id='c1')
+        self.mock_docker.inspect_container.return_value = {
+            'State': {'Running': True}}
+        self.mock_docker.resize.side_effect = errors.APIError('no tty')
+        self.driver.resize_at_start(self.context, container, 33, 101)
+
+    def test_sizes_never_used_do_not_pile_up(self):
+        self.mock_docker.inspect_container.return_value = {
+            'State': {'Running': False}}
+        for n in range(self.driver._SIZES_KEPT + 5):
+            self.driver.resize_at_start(
+                self.context, mock.MagicMock(container_id='c%d' % n), 1, 1)
+        self.assertEqual(self.driver._SIZES_KEPT,
+                         len(self.driver._sizes_at_start))
+        self.assertNotIn('c0', self.driver._sizes_at_start)
+
+    def _create_that_fails(self, container, networks):
+        def wire(made_for, net, *args, **kwargs):
+            return ([{'addr': '10.0.0.5', 'version': 4,
+                      'port': 'port-' + net,
+                      'preserve_on_delete': net == 'kept'}],
+                    {'id': 'port-' + net, 'mac_address': 'mac'})
+
+        with mock.patch('zun.network.neutron.NeutronAPI'
+                        '.create_or_update_port', side_effect=wire), \
+                mock.patch('zun.network.neutron.NeutronAPI'
+                           '.delete_or_unbind_ports') as removed, \
+                mock.patch('zun.common.utils.get_security_group_ids'), \
+                mock.patch.object(self.driver, '_remove_resolv_conf') as dns, \
+                mock.patch.object(self.driver, '_provision_network'), \
+                mock.patch.object(
+                    self.driver, '_release_networks_left_unused') as nets:
+            self.assertRaises(
+                errors.APIError, self.driver.create, self.context, container,
+                {'path': '', 'image': '', 'repo': 'r', 'tag': 't'},
+                [{'network': n, 'preserve_on_delete': n == 'kept'}
+                 for n in networks], {})
+        dns.assert_called_with(container)
+        self.assertEqual(networks, nets.call_args[0][2])
+        return [c[0] for c in removed.call_args_list]
+
+    def _container_to_create(self):
+        container = self.mock_default_container
+        container.healthcheck = {}
+        container.runtime = None
+        container.addresses = {}
+        container.container_id = None
+        self.mock_docker.create_host_config = mock.Mock(return_value={})
+        return container
+
+    def test_a_create_that_was_refused_leaves_no_port(self):
+        container = self._container_to_create()
+        self.mock_docker.create_container.side_effect = errors.APIError(
+            'invalid mount path')
+        self.assertEqual([({'port-net1'}, {'port-net1'})],
+                         self._create_that_fails(container, ['net1']))
+        self.assertEqual({}, container.addresses)
+        self.mock_docker.remove_container.assert_not_called()
+        # One its owner brought is given back, not deleted.
+        self.assertEqual([({'port-kept'}, set())],
+                         self._create_that_fails(container, ['kept']))
+
+    def test_a_create_that_failed_once_made_takes_the_container_too(self):
+        container = self._container_to_create()
+        self.mock_docker.create_container.side_effect = None
+        self.mock_docker.create_container.return_value = {'Id': 'made'}
+        self.mock_docker.inspect_container.side_effect = errors.APIError('x')
+        # What cannot be undone does not hide why the create failed, nor
+        # keep the rest from being undone.
+        self.mock_docker.disconnect_container_from_network.side_effect = (
+            errors.APIError('gone'))
+        self.assertEqual(
+            {'port-net1', 'port-net2'},
+            set().union(*(ports for ports, _all in self._create_that_fails(
+                container, ['net1', 'net2']))))
+        self.mock_docker.remove_container.assert_called_once_with(
+            'made', force=True)
+        self.assertIsNone(container.container_id)
+
     def test_commit(self):
         self.mock_docker.commit = mock.Mock()
         mock_container = mock.MagicMock()

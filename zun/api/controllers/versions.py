@@ -175,6 +175,8 @@ REST_API_VERSION_HISTORY = """REST API Version History:
              policy changed where it runs, without making it again.
     * 1.70 - Attach to a container as a stream before it is started, so
              that its first output is carried.
+    * 1.71 - Resize the terminal of a container that is not started yet;
+             stop one that is between two restarts.
 
     ⚠️ The fields this fork adds are served to every caller rather than
     gated on the requested version: a client asking for 1.40 still receives
@@ -187,7 +189,7 @@ REST_API_VERSION_HISTORY = """REST API Version History:
 """
 
 BASE_VER = '1.1'
-CURRENT_MAX_VER = '1.70'
+CURRENT_MAX_VER = '1.71'
 
 
 class Version(object):

@@ -11,6 +11,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import collections
 import datetime
 import errno
 import functools
@@ -28,6 +29,7 @@ from docker import errors
 from docker import types as docker_types
 from oslo_concurrency import lockutils
 from oslo_log import log as logging
+from oslo_utils import excutils
 from oslo_utils import fileutils
 from oslo_serialization import jsonutils
 from oslo_utils import timeutils
@@ -332,6 +334,8 @@ class DockerDriver(driver.BaseDriver, driver.ContainerDriver,
 
         #: Seen unwired once; acted on at the second consecutive look.
         self._unwired = set()
+        #: Terminal sizes asked for before a start, by docker id.
+        self._sizes_at_start = collections.OrderedDict()
 
     def _get_host_storage_info(self):
         host_info = self.get_host_info()
@@ -473,123 +477,172 @@ class DockerDriver(driver.BaseDriver, driver.ContainerDriver,
         with docker_utils.docker_client() as docker:
             network_driver = zun_network.driver(context=context,
                                                 docker_api=docker)
-            name = container.name
-            image_repo = utils.image_reference(image['repo'], image['tag'])
-            LOG.debug('Creating container with image %(image)s name %(name)s',
-                      {'image': image_repo, 'name': name})
-            self._provision_network(context, network_driver,
-                                    requested_networks)
-            volmaps = requested_volumes.get(container.uuid, [])
-            passed = [v for v in volmaps
-                      if self.uses_block_passthrough(container, v)]
-            binds = self._get_binds(
-                context, [v for v in volmaps
-                          if not any(v is p for p in passed)])
-            block_mounts = self._passthrough_mounts(context, passed)
+            neutron_nets = [net['network'] for net in requested_networks]
+            addresses = container.addresses
+            try:
+                return self._create(context, docker, network_driver,
+                                    container, image, requested_networks,
+                                    requested_volumes)
+            except Exception:
+                with excutils.save_and_reraise_exception():
+                    self._undo_create(
+                        context, docker, network_driver, container,
+                        neutron_nets,
+                        wired=container.addresses is not addresses)
 
-            _merge_image_command(docker, image_repo, container)
-            kwargs = {
-                'name': self.get_container_name(container),
-                'command': container.command,
-                'environment': container.environment,
-                'working_dir': container.workdir,
-                'labels': container.labels,
-                'tty': container.tty,
-                'stdin_open': container.interactive,
-                'hostname': container.hostname,
-                'entrypoint': container.entrypoint,
-            }
-            # Which user the process runs as. Left out when nothing asked,
-            # so the image's own USER still decides -- passing '' would
-            # override it with root, which is the opposite of what an
-            # unset field means.
-            if container.user:
-                kwargs['user'] = container.user
+    def _undo_create(self, context, docker, network_driver, container,
+                     neutron_nets, wired):
+        """Take back what a create that failed had made on the way.
 
-            if not self._is_runtime_supported():
-                if container.runtime:
-                    raise exception.ZunException(_(
-                        'Specifying runtime in Docker API is not supported'))
-                runtime = None
-            else:
-                runtime = container.runtime or CONF.container_runtime
-            # Read before the networks are taken off the list below.
-            subnet_resolvers = self._subnet_resolvers(
-                context, container, runtime, requested_networks)
+        The port is made before dockerd is asked for the container, and
+        the record of one that failed names no host: its delete never
+        comes here. Every create dockerd refused left its ports behind,
+        holding addresses, and a network with one on it cannot be
+        deleted. Each step on its own, and none raises: the failure of
+        the create is what is reported.
+        """
+        def step(what, call, *args, **kwargs):
+            try:
+                call(*args, **kwargs)
+            except Exception as exc:                        # noqa: BLE001
+                LOG.warning('Undoing the create of %(uuid)s: %(what)s: '
+                            '%(err)s', {'uuid': container.uuid,
+                                        'what': what, 'err': exc})
 
-            host_config = {}
-            host_config['privileged'] = container.privileged
-            self._apply_security_context(container, kwargs, host_config)
-            host_config['runtime'] = runtime
+        if wired:
+            for neutron_net in list(container.addresses or {}):
+                step('network %s' % neutron_net,
+                     network_driver.disconnect_container_from_network,
+                     container, neutron_net)
+            container.addresses = {}
+            if container.container_id:
+                step('container %s' % container.container_id,
+                     docker.remove_container, container.container_id,
+                     force=True)
+                container.container_id = None
+        self._remove_resolv_conf(container)
+        step('docker networks', self._release_networks_left_unused,
+             context, docker, neutron_nets)
+
+    def _create(self, context, docker, network_driver, container, image,
+                requested_networks, requested_volumes):
+        name = container.name
+        image_repo = utils.image_reference(image['repo'], image['tag'])
+        LOG.debug('Creating container with image %(image)s name %(name)s',
+                  {'image': image_repo, 'name': name})
+        self._provision_network(context, network_driver,
+                                requested_networks)
+        volmaps = requested_volumes.get(container.uuid, [])
+        passed = [v for v in volmaps
+                  if self.uses_block_passthrough(container, v)]
+        binds = self._get_binds(
+            context, [v for v in volmaps
+                      if not any(v is p for p in passed)])
+        block_mounts = self._passthrough_mounts(context, passed)
+
+        _merge_image_command(docker, image_repo, container)
+        kwargs = {
+            'name': self.get_container_name(container),
+            'command': container.command,
+            'environment': container.environment,
+            'working_dir': container.workdir,
+            'labels': container.labels,
+            'tty': container.tty,
+            'stdin_open': container.interactive,
+            'hostname': container.hostname,
+            'entrypoint': container.entrypoint,
+        }
+        # Which user the process runs as. Left out when nothing asked,
+        # so the image's own USER still decides -- passing '' would
+        # override it with root, which is the opposite of what an
+        # unset field means.
+        if container.user:
+            kwargs['user'] = container.user
+
+        if not self._is_runtime_supported():
+            if container.runtime:
+                raise exception.ZunException(_(
+                    'Specifying runtime in Docker API is not supported'))
+            runtime = None
+        else:
+            runtime = container.runtime or CONF.container_runtime
+        # Read before the networks are taken off the list below.
+        subnet_resolvers = self._subnet_resolvers(
+            context, container, runtime, requested_networks)
+
+        host_config = {}
+        host_config['privileged'] = container.privileged
+        self._apply_security_context(container, kwargs, host_config)
+        host_config['runtime'] = runtime
+        host_config['binds'] = binds
+        kwargs['volumes'] = [b['bind'] for b in binds.values()]
+        if block_mounts:
+            host_config['mounts'] = block_mounts
+        self._declare_exposed_ports(container, kwargs)
+        # Process the first requested network at create time. The rest
+        # will be processed after create.
+        requested_network = requested_networks.pop()
+        security_group_ids = utils.get_security_group_ids(
+            context, container.security_groups,
+            project_id=container.project_id)
+        network_driver.process_networking_config(
+            container, requested_network, host_config, kwargs, docker,
+            security_group_ids=security_group_ids)
+        if container.auto_remove:
+            host_config['auto_remove'] = container.auto_remove
+        if self._should_limit_memory(container):
+            host_config['mem_limit'] = str(container.memory) + 'M'
+        if self._should_limit_cpu(container):
+            host_config.update(_cpu_limits(container.cpu))
+        if isinstance(container, objects.Capsule):
+            host_config['ipc_mode'] = 'shareable'
+        if container.restart_policy:
+            count = int(container.restart_policy['MaximumRetryCount'])
+            name = container.restart_policy['Name']
+            host_config['restart_policy'] = {'Name': name,
+                                             'MaximumRetryCount': count}
+
+        if container.disk:
+            disk_size = str(container.disk) + 'G'
+            host_config['storage_opt'] = {'size': disk_size}
+        self._apply_flavor_limits(container, host_config)
+        if container.cpu_policy == 'dedicated':
+            host_config['cpuset_cpus'] = container.cpuset.cpuset_cpus
+            host_config['cpuset_mems'] = str(container.cpuset.cpuset_mems)
+        # The time unit in docker of heath checking is us, and the unit
+        # of interval and timeout is seconds.
+        # Handed to docker so it writes them into the container's
+        # resolv.conf. Both are needed together: a search domain with
+        # an inherited nameserver still has the query forwarded from
+        # the host's namespace, where the tenant's DNS is not visible.
+        if container.dns:
+            host_config['dns'] = container.dns
+        if container.dns_search:
+            host_config['dns_search'] = container.dns_search
+        resolv_conf = self._write_resolv_conf(container,
+                                              subnet_resolvers)
+        if resolv_conf:
+            binds[resolv_conf] = {'bind': '/etc/resolv.conf',
+                                  'ro': True}
             host_config['binds'] = binds
             kwargs['volumes'] = [b['bind'] for b in binds.values()]
-            if block_mounts:
-                host_config['mounts'] = block_mounts
-            self._declare_exposed_ports(container, kwargs)
-            # Process the first requested network at create time. The rest
-            # will be processed after create.
-            requested_network = requested_networks.pop()
-            security_group_ids = utils.get_security_group_ids(
-                context, container.security_groups,
-                project_id=container.project_id)
-            network_driver.process_networking_config(
-                container, requested_network, host_config, kwargs, docker,
-                security_group_ids=security_group_ids)
-            if container.auto_remove:
-                host_config['auto_remove'] = container.auto_remove
-            if self._should_limit_memory(container):
-                host_config['mem_limit'] = str(container.memory) + 'M'
-            if self._should_limit_cpu(container):
-                host_config.update(_cpu_limits(container.cpu))
-            if isinstance(container, objects.Capsule):
-                host_config['ipc_mode'] = 'shareable'
-            if container.restart_policy:
-                count = int(container.restart_policy['MaximumRetryCount'])
-                name = container.restart_policy['Name']
-                host_config['restart_policy'] = {'Name': name,
-                                                 'MaximumRetryCount': count}
+        healthcheck = _healthcheck(container)
+        if healthcheck:
+            kwargs['healthcheck'] = healthcheck
+        self._apply_create_options(container, host_config)
 
-            if container.disk:
-                disk_size = str(container.disk) + 'G'
-                host_config['storage_opt'] = {'size': disk_size}
-            self._apply_flavor_limits(container, host_config)
-            if container.cpu_policy == 'dedicated':
-                host_config['cpuset_cpus'] = container.cpuset.cpuset_cpus
-                host_config['cpuset_mems'] = str(container.cpuset.cpuset_mems)
-            # The time unit in docker of heath checking is us, and the unit
-            # of interval and timeout is seconds.
-            # Handed to docker so it writes them into the container's
-            # resolv.conf. Both are needed together: a search domain with
-            # an inherited nameserver still has the query forwarded from
-            # the host's namespace, where the tenant's DNS is not visible.
-            if container.dns:
-                host_config['dns'] = container.dns
-            if container.dns_search:
-                host_config['dns_search'] = container.dns_search
-            resolv_conf = self._write_resolv_conf(container,
-                                                  subnet_resolvers)
-            if resolv_conf:
-                binds[resolv_conf] = {'bind': '/etc/resolv.conf',
-                                      'ro': True}
-                host_config['binds'] = binds
-                kwargs['volumes'] = [b['bind'] for b in binds.values()]
-            healthcheck = _healthcheck(container)
-            if healthcheck:
-                kwargs['healthcheck'] = healthcheck
-            self._apply_create_options(container, host_config)
+        kwargs['host_config'] = docker.create_host_config(**host_config)
+        response = docker.create_container(image_repo, **kwargs)
+        container.container_id = response['Id']
 
-            kwargs['host_config'] = docker.create_host_config(**host_config)
-            response = docker.create_container(image_repo, **kwargs)
-            container.container_id = response['Id']
+        addresses = self._setup_network_for_container(
+            context, container, requested_networks, network_driver)
+        container.addresses = addresses
 
-            addresses = self._setup_network_for_container(
-                context, container, requested_networks, network_driver)
-            container.addresses = addresses
-
-            response = docker.inspect_container(container.container_id)
-            self._populate_container(container, response, force=True)
-            container.save(context)
-            return container
+        response = docker.inspect_container(container.container_id)
+        self._populate_container(container, response, force=True)
+        container.save(context)
+        return container
 
     def _should_limit_memory(self, container):
         return (container.memory is not None and
@@ -2117,6 +2170,7 @@ class DockerDriver(driver.BaseDriver, driver.ContainerDriver,
         self._prepare_passthrough_volumes(context, container)
         with docker_utils.docker_client() as docker:
             docker.start(container.container_id)
+            self._size_started(docker, container.container_id)
             container.status = consts.RUNNING
             container.status_reason = None
             network_driver = zun_network.driver(context=context,
@@ -2464,6 +2518,42 @@ class DockerDriver(driver.BaseDriver, driver.ContainerDriver,
             width = int(width)
             docker.resize(container.container_id, height, width)
             return container
+
+    #: How many sizes are kept for containers not started yet: one that
+    #: never is leaves its own behind.
+    _SIZES_KEPT = 256
+
+    @check_container_id
+    @wrap_docker_error
+    def resize_at_start(self, context, container, height, width):
+        """The size a terminal is to have from the moment it is there.
+
+        A client sizes a terminal once its start is answered, which is
+        seconds after the process began: the network is wired and the
+        record saved in between. A program that looks at the size as it
+        begins found none. Kept until the start, and set there.
+        """
+        docker_id = container.container_id
+        self._sizes_at_start[docker_id] = (int(height), int(width))
+        while len(self._sizes_at_start) > self._SIZES_KEPT:
+            self._sizes_at_start.popitem(last=False)
+        with docker_utils.docker_client() as docker:
+            state = docker.inspect_container(docker_id)['State']
+            if state.get('Running'):
+                # Started since, and the start may have looked already.
+                self._size_started(docker, docker_id)
+
+    def _size_started(self, docker, docker_id):
+        size = self._sizes_at_start.pop(docker_id, None)
+        if size is None:
+            return
+        try:
+            docker.resize(docker_id, *size)
+        except Exception as e:
+            # One with no terminal, or over already. Nothing a start
+            # should fail for.
+            LOG.info('Terminal of %(id)s not sized at its start: %(err)s',
+                     {'id': docker_id, 'err': e})
 
     @check_container_id
     @wrap_docker_error

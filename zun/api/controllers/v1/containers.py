@@ -1510,11 +1510,16 @@ class ContainersController(base.Controller):
     def resize(self, container_ident, **kwargs):
         """Resize container.
 
+        One that is not running yet is given the size as it starts
+        (1.71).
+
         :param container_ident: UUID or Name of a container.
         """
         container = api_utils.get_resource('Container', container_ident)
         check_policy_on_container(container.as_dict(), "container:resize")
-        utils.validate_container_state(container, 'resize')
+        early = pecan.request.version >= versions.Version('', '', '', '1.71')
+        utils.validate_container_state(
+            container, 'resize_at_start' if early else 'resize')
         LOG.debug('Calling tty resize with %s ', container.uuid)
         context = pecan.request.context
         compute_api = pecan.request.compute_api

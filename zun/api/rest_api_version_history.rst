@@ -423,3 +423,18 @@ user documentation.
   the websocket's upgrade is answered, so a client that starts the
   container after that misses nothing, and is given nothing an earlier
   run wrote. An attach that is not a stream still needs a running one.
+
+1.71
+----
+
+  Size the terminal of a container before it is started.
+
+  ``POST /v1/containers/{id}/resize`` was refused unless the container
+  was running, and a start is answered seconds after the process began.
+  A program that reads the size of its terminal as it begins found none.
+  The resize is now taken for a container in ``Created`` or ``Stopped``
+  as well: the size is kept on its node, and set as the container starts.
+
+  A container in ``Restarting`` can be stopped, whatever the version
+  asked for. Only one in ``Running`` could, so a container its restart
+  policy kept starting could not be stopped between two runs.

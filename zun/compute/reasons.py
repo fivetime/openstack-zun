@@ -43,6 +43,9 @@ REGISTRY_UNREACHABLE = _('The image could not be pulled: its registry could '
 COMMAND_NOT_FOUND = _("The container's command was not found in its image")
 COMMAND_DENIED = _("The container's command could not be run: permission "
                    "denied")
+MOUNT_PATH_INVALID = _('The path a volume is to be mounted at is not valid: '
+                       'it has to be an absolute path in the container, and '
+                       'not its root')
 
 # Written to be read by the owner of the container. A bare ZunException is
 # not: it is what this code raises for its operators, with paths in it.
@@ -63,6 +66,8 @@ _EXEC = r'exec: "[^"]*":.*'
 _COMMAND_MISSING = re.compile(
     _EXEC + r'(no such file|executable file not found)'
     r'|the file \S+ was not found|executable file not found', re.I)
+_MOUNT_PATH = re.compile(r'invalid mount (config|path)'
+                         r'|invalid volume spec(ification)?', re.I)
 _COMMAND_DENIED = re.compile(_EXEC + r'permission denied', re.I)
 
 
@@ -97,6 +102,8 @@ def for_tenant(error, fallback):
         return COMMAND_NOT_FOUND
     if _COMMAND_DENIED.search(text):
         return COMMAND_DENIED
+    if _MOUNT_PATH.search(text):
+        return MOUNT_PATH_INVALID
     # Refusals answered to the API as well, about what was asked for.
     if isinstance(error, exception.Invalid):
         return text

@@ -45,6 +45,7 @@ class WiringTest(base.TestCase):
         self.driver = docker_driver.DockerDriver.__new__(
             docker_driver.DockerDriver)
         self.driver._unwired = set()
+        self.driver._sizes_at_start = {}
         self.config(group='docker', verify_wiring=True,
                     verify_wiring_timeout=1)
 
