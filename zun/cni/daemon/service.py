@@ -263,12 +263,18 @@ class CNIDaemonWatcherService(cotyledon.Service):
     def poll_vif_status(self):
         # get a copy of registry data stored in manager process
         registry_dict = self.registry.copy()
+        # ⚠️ Keyed by port, to the container that port is in. A port is
+        # one container's: marking it active in every container marked
+        # the others' interfaces of that name active early, and failed --
+        # every second, for every container on the node -- on one that has
+        # no interface of that name (a capsule's storage interface is only
+        # in capsules with shares).
         inactive_vifs = {}
         for container_uuid in registry_dict:
             for ifname in registry_dict[container_uuid]['vifs']:
                 vif_dict = registry_dict[container_uuid]['vifs'][ifname]
                 if not vif_dict['active']:
-                    inactive_vifs[vif_dict['id']] = ifname
+                    inactive_vifs[vif_dict['id']] = (container_uuid, ifname)
         if not inactive_vifs:
             return
 
@@ -276,19 +282,17 @@ class CNIDaemonWatcherService(cotyledon.Service):
         # TODO(hongbin): search ports by device_owner as well
         search_opts = {'binding:host_id': self.host}
         ports = self.neutron_api.list_ports(**search_opts)['ports']
-        for container_uuid in registry_dict:
-            for port in ports:
-                port_id = port['id']
-                if port_id in inactive_vifs and utils.is_port_active(port):
-                    ifname = inactive_vifs[port_id]
-                    LOG.debug('sync status of port: %s', port_id)
-                    self._update_vif_status(container_uuid, ifname)
+        for port in ports:
+            port_id = port['id']
+            if port_id in inactive_vifs and utils.is_port_active(port):
+                container_uuid, ifname = inactive_vifs[port_id]
+                LOG.debug('sync status of port: %s', port_id)
+                self._update_vif_status(container_uuid, ifname)
 
     def _update_vif_status(self, container_uuid, ifname):
         with lockutils.lock(container_uuid, external=True):
             container_dict = self.registry.get(container_uuid)
-            if container_dict:
-                container_dict = self.registry[container_uuid]
+            if container_dict and ifname in container_dict['vifs']:
                 container_dict['vifs'][ifname]['active'] = True
                 self.registry[container_uuid] = container_dict
 
