@@ -195,8 +195,16 @@ def write_registration(source, info):
     os.makedirs(source, mode=0o700, exist_ok=True)
     os.makedirs(directory, mode=0o700, exist_ok=True)
     _seal(source)
+    write_mount_info(directory, info)
+
+
+def write_mount_info(directory, info):
     _write_atomically(os.path.join(directory, MOUNT_INFO),
                       json.dumps(info, sort_keys=True))
+
+
+def remove_directory(directory):
+    shutil.rmtree(directory, ignore_errors=True)
 
 
 def register(volume_uuid, cinder_volume_id, devpath, read_only, fstype):
@@ -230,7 +238,7 @@ def unregister(volume_uuid):
 
 
 def remove_registration(source):
-    shutil.rmtree(registration_dir(source), ignore_errors=True)
+    remove_directory(registration_dir(source))
     try:
         _set_immutable(source, False)
     except OSError:

@@ -65,6 +65,7 @@ from zun import monkey_patch
 from zun.network import neutron
 from zun.network import os_vif_util
 from zun import objects
+from zun.volume import storage_network
 
 
 CONF = zun.conf.CONF
@@ -864,6 +865,8 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
                 LOG.error("Could not release the ports left by the failed "
                           "create of %(uuid)s: %(err)s",
                           {'uuid': capsule.uuid, 'err': e})
+        if not capsule.container_id:
+            self._release_shares(capsule)
 
     def _create_pod_sandbox(self, context, capsule, requested_networks,
                             labels=None):
@@ -877,8 +880,10 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
             # pass "" to specify the default runtime which is runc
             runtime = ""
 
+        storage_port = self._prepare_shares(context, capsule)
         dns_servers = self._write_cni_metadata(context, capsule,
-                                               requested_networks)
+                                               requested_networks,
+                                               storage_port=storage_port)
         # What the creator asked for wins over the subnet's: the subnet serves
         # every capsule on it, while this is the resolver for one capsule's
         # tenant.
@@ -1330,7 +1335,19 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
         # Relative to the sandbox's log directory; the runtime joins the two.
         return '%s.log' % container.uuid
 
-    def _write_cni_metadata(self, context, capsule, requested_networks):
+    @staticmethod
+    def _vif_of_port(neutron_api, port):
+        network = neutron_api.show_network(port['network_id'])['network']
+        subnets = {}
+        for fixed_ip in port['fixed_ips']:
+            subnet_id = fixed_ip['subnet_id']
+            subnets[subnet_id] = neutron_api.show_subnet(subnet_id)['subnet']
+        vif = os_vif_util.neutron_to_osvif_vif(
+            port.get('binding:vif_type'), port, network, subnets)
+        return vif, subnets
+
+    def _write_cni_metadata(self, context, capsule, requested_networks,
+                            storage_port=None):
         neutron_api = neutron.NeutronAPI(context)
         security_group_ids = utils.get_security_group_ids(
             context, capsule.security_groups, project_id=capsule.project_id)
@@ -1343,15 +1360,14 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
         capsule.addresses = {network_id: addresses}
 
         neutron_api = neutron.NeutronAPI(zun_context.get_admin_context())
-        network = neutron_api.show_network(port['network_id'])['network']
-        subnets = {}
-        for fixed_ip in port['fixed_ips']:
-            subnet_id = fixed_ip['subnet_id']
-            subnets[subnet_id] = neutron_api.show_subnet(subnet_id)['subnet']
-        vif_plugin = port.get('binding:vif_type')
-        vif_obj = os_vif_util.neutron_to_osvif_vif(vif_plugin, port, network,
-                                                   subnets)
+        vif_obj, subnets = self._vif_of_port(neutron_api, port)
         state = objects.vif.VIFState(default_vif=vif_obj)
+        if storage_port:
+            # Not in the capsule's addresses: those are the tenant's, and
+            # this is neither theirs nor theirs to see.
+            storage_vif, _subnets = self._vif_of_port(neutron_api,
+                                                      storage_port)
+            state.additional_vifs = {storage_network.IFNAME: storage_vif}
         state_dict = state.obj_to_primitive()
         capsule.cni_metadata = {consts.CNI_METADATA_VIF: state_dict}
         capsule.save(context)
@@ -1740,6 +1756,71 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
                 CONF.volume.guest_volume_runtimes and
                 not self._get_volume_driver(volume_mapping).is_node_mounted(
                     None, volume_mapping))
+
+    def attach_volume(self, context, volume_mapping, container=None):
+        if (volume_mapping.volume_provider == 'nfs' and
+                container is not None and
+                self._is_sandboxed_share(container, volume_mapping)):
+            self._get_volume_driver(volume_mapping).attach(
+                context, volume_mapping, in_guest=True)
+            return
+        super(CriDriver, self).attach_volume(context, volume_mapping,
+                                             container=container)
+
+    def _is_sandboxed_share(self, container, volume_mapping):
+        """An nfs volume that the container's VM mounts itself."""
+        return (storage_network.enabled(
+                    container.runtime or CONF.container_runtime) and
+                not self._get_volume_driver(volume_mapping).is_node_mounted(
+                    None, volume_mapping))
+
+    def _prepare_shares(self, context, capsule):
+        """Let the capsule's VM reach the shares it is to mount.
+
+        Returns its port on the storage network, or None when it has no such
+        share. The mounts are registered for the sandbox, not left to the
+        containers: one that fails then fails the sandbox, before an init
+        container has run that must not run twice.
+        """
+        if not storage_network.enabled(capsule.runtime):
+            return None
+        volmaps = [
+            volmap
+            for member in (list(capsule.init_containers or []) +
+                           list(capsule.containers or []))
+            for volmap in objects.VolumeMapping.list_by_container(
+                context, member.uuid)
+            if volmap.volume_provider == 'nfs' and
+            self._is_sandboxed_share(capsule, volmap)]
+        if not volmaps:
+            return None
+
+        shares = set()
+        sources = []
+        for volmap in volmaps:
+            volume_driver = self._get_volume_driver(volmap)
+            shares.add(volume_driver.share_id(volmap))
+            sources.append(volume_driver.guest_mount(context, volmap))
+        port = storage_network.ensure_port(capsule)
+        for share_id in sorted(shares):
+            storage_network.grant(context, port, share_id)
+        storage_network.register_sandbox(capsule.uuid, sources)
+        return port
+
+    def _release_shares(self, capsule):
+        """Give back what _prepare_shares took, the VM being gone.
+
+        ⚠️ Never raises. A port left behind goes with the sweep.
+        """
+        if not CONF.volume.storage_network:
+            return
+        storage_network.unregister_sandbox(capsule.uuid)
+        try:
+            storage_network.release(capsule.uuid)
+        except Exception as e:
+            LOG.warning('Could not release the storage port of capsule '
+                        '%(uuid)s yet: %(err)s',
+                        {'uuid': capsule.uuid, 'err': e})
 
     def _get_mounts(self, context, volmaps, runtime):
         """Where each volume is on the node, or what stands for it there.
@@ -4764,6 +4845,7 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
                     self._stop_in_pod_order(capsule)
                 self._delete_sandbox(context, capsule, pod_id)
                 self._delete_neutron_ports(context, capsule)
+            self._release_shares(capsule)
         except Exception:
             with excutils.save_and_reraise_exception():
                 # A forced delete removes the record even so, and with it the
@@ -4833,6 +4915,7 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
         anyway -- RemovePodSandbox is specified to force-terminate whatever is
         still running inside.
         """
+        attempts = 1
         try:
             response = self.runtime_stub.StopPodSandbox(
                 api_pb2.StopPodSandboxRequest(pod_sandbox_id=pod_id))
@@ -4851,9 +4934,42 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
                             "removing it anyway, since waiting again would "
                             "wait for the same thing: %(err)s",
                             {'id': pod_id, 'code': e.code(), 'err': e})
+                if self._kill_vm(pod_id):
+                    attempts = self.REMOVE_ATTEMPTS
             else:
                 raise
 
+        while True:
+            # The runtime takes a moment to see that the VM is gone, and
+            # fails the calls that were on their way to it.
+            attempts -= 1
+            try:
+                self._remove_sandbox(pod_id)
+                break
+            except Exception as e:
+                if attempts <= 0:
+                    raise
+                LOG.info('Removing podsandbox %(id)s again: %(err)s',
+                         {'id': pod_id, 'err': e})
+                time.sleep(self.REMOVE_INTERVAL)
+
+        # The pod cgroup is ours when _apply_pod_ceiling made it before the
+        # runtime did; the runtime removes only what it created, so the
+        # directory would outlive the capsule one empty dir at a time. Gone
+        # already, or still holding the runtime's children, are both fine.
+        if self._systemd_cgroups(self._runtime_of(owner)):
+            self._release_slice(owner)
+            return
+        try:
+            os.rmdir(self.CGROUP_ROOT + self._sandbox_cgroup_parent(owner))
+        except OSError:
+            pass
+
+    # After the VM was killed; see _delete_sandbox.
+    REMOVE_ATTEMPTS = 5
+    REMOVE_INTERVAL = 2
+
+    def _remove_sandbox(self, pod_id):
         try:
             response = self.runtime_stub.RemovePodSandbox(
                 api_pb2.RemovePodSandboxRequest(pod_sandbox_id=pod_id))
@@ -4868,17 +4984,40 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
                 raise
             LOG.debug("podsandbox %s was already gone", pod_id)
 
-        # The pod cgroup is ours when _apply_pod_ceiling made it before the
-        # runtime did; the runtime removes only what it created, so the
-        # directory would outlive the capsule one empty dir at a time. Gone
-        # already, or still holding the runtime's children, are both fine.
-        if self._systemd_cgroups(self._runtime_of(owner)):
-            self._release_slice(owner)
-            return
-        try:
-            os.rmdir(self.CGROUP_ROOT + self._sandbox_cgroup_parent(owner))
-        except OSError:
-            pass
+    @staticmethod
+    def _kill_vm(pod_id, proc='/proc'):
+        """End the VM of a sandbox that cannot be stopped from within.
+
+        Stopping relies on the guest: its kernel has to end the processes of
+        the pod, and one that holds a lock on an export whose server is gone
+        does not end. Removing the sandbox waits for the very same thing.
+        What the guest is, and whether it wants to go, is the tenant's doing;
+        that it goes is not to depend on either.
+
+        The sandbox id is in the name the runtime gives the VM. Only a whole
+        argument of a QEMU process counts. Returns whether there was one.
+        """
+        found = False
+        name = ('sandbox-%s' % pod_id).encode()
+        for entry in os.listdir(proc):
+            if not entry.isdigit():
+                continue
+            try:
+                exe = os.path.basename(
+                    os.readlink(os.path.join(proc, entry, 'exe')))
+                if not exe.startswith('qemu-system-'):
+                    continue
+                with open(os.path.join(proc, entry, 'cmdline'), 'rb') as f:
+                    if name not in f.read().split(b'\0'):
+                        continue
+                LOG.warning('Killing the VM of podsandbox %(id)s, process '
+                            '%(pid)s', {'id': pod_id, 'pid': entry})
+                os.kill(int(entry), signal.SIGKILL)
+                found = True
+            except OSError as e:
+                LOG.debug('Skipped process %(pid)s: %(err)s',
+                          {'pid': entry, 'err': e})
+        return found
 
     def _remove_container(self, container_id):
         """Remove one container, quietly when it is already gone."""

@@ -1380,7 +1380,19 @@ Zun→Kata direct-volume 通道,见 DESIGN §8.2 P3)。
   - 磁盘上限进调度:`capsule.disk` = 各容器的 `disk`(没写按 `default_disk`)+ 每个磁盘型 emptyDir 的镜像大小(含文件系统开销,10 GiB 算 12),由 placement 的 DISK_GB 按节点拦住。以前 emptyDir 和默认可写层都不计,几个 100 GiB 的 emptyDir 就能写满节点磁盘(kubezun-dev 读代码发现)。⚠️ 只在 API 的配置列了 `guest_volume_runtimes` 时计。⚠️ 只有节点上限,胶囊不受项目配额约束(配额只统计 Docker 容器)。
   - `[volume] empty_dir_image_dir`:镜像放哪个目录,默认 `volume_dir`。镜像随租户写入增长,应放在节点输得起的数据盘;CRI 节点上报的磁盘总量也按它所在的盘算。换目录后旧卷留在原处。
   - ⚠️ 上线顺序:默认 runtime 没进 `guest_volume_runtimes` 之前,不能让租户用 `subPath`(胶囊会 Error)。
-  - NFS(RWX)仍走共享目录,未解决。
+  - NFS(RWX)现在也在 VM 里挂,见下条。
+- **胶囊的 NFS(RWX)卷在它自己的 VM 里挂,经平台的存储网卡,按项目授权(2026-12-13,测试床已通过,⚠️ 未上生产):** RWX 以前是宿主挂 NFS 再 virtiofs 共享进 VM,同样每个打开的文件占宿主一个 inode,和上一条一个毛病。现在 VM 自己挂。
+  - **存储网卡**:`[volume] storage_network` 指平台的一张 Neutron 网络,租户看不到也动不了。带 nfs 卷的胶囊在上面多拿一个端口(`device_owner=compute:zun-storage`,在 service 项目,不进胶囊的 `addresses`),`storage_security_groups` 给它(出方向只放服务器:2049,无入方向)。端口的 VIF 随 `cni_metadata` 的 `additional_vifs[kata-stor0]` 下发。
+  - **按项目授权(用户 12-13 定:都是租户自己的数据,NFS 本来就是多写的)**:每个项目从 `storage_subnet_pool` 切自己的子网(`storage_subnet_prefixlen`,默认 /24;满了再切一个),子网名 `zun-storage:<项目 ID>` 就是归属记录(Neutron 不接受创建时带 tags)。Manila 对每个 share 只给这个子网加一条 `rw` 的 ip 规则,由租户自己的 token 加;同项目的胶囊建、删都不改规则。只读挂载在 VM 里生效。
+  - **网络结构**:Neutron 要求一张网络上的子网都来自同一个池,所以文件服务器在另一张网络上,`storage_router` 把两边连起来;Zun 从路由器在其他网络上的接口推出服务器子网,给项目子网加 host_routes(下一跳=子网网关=路由器)。⚠️ 部署时服务器要有回程路由(子网池→路由器),服务器的安全组要放行整个子网池访问 2049。
+  - **租户网络重叠**:租户网络可以和存储网段、服务器网段重叠(VM 里存储网卡在单独的 netns)。宿主 Pod netns 里两块网卡会短暂共存,存储网卡的路由由 zun-cni 加 oif+metric 1000,否则和租户同前缀的直连路由冲突(`File exists`)胶囊建不出来(测试床实测租户网=服务器网 10.222.77.0/24 正常)。
+  - **只认本项目自己的 share 和它自己的 export**:驱动用租户 token 问 Manila,export 必须是该 share 的 export 路径之一,share 的 project_id 必须是本项目(否则别的项目设成 public 的 share 也会被授权给本项目);`shareID` 必填。share 所有者自己加的规则是所有者的事,不再拒绝。`subPath` 对 nfs 卷放行,在 VM 内解析。
+  - **规则状态**:等规则 active 再挂;规则 error 时撤掉重加一次(否则该项目一直挂不上);两个胶囊同时加同一条规则时后一个的 400 视为已有。
+  - **回收**:删胶囊只删端口。周期巡检(`reclaim_node_resources_interval`)删“胶囊已不存在”的存储端口(不看 host 绑定和状态);项目在 Keystone 明确 404 之后,先撤销该项目所有 share 上对该子网的规则并确认生效,再从路由器摘下、还回子网池(地址会被分给别的项目)。Keystone 答不上来就留着。同项目几个胶囊同时首建可能各切一个子网,无害。
+  - **停不下来的 VM**:进程握着一个服务器已失联的 export 上的锁时不会退,sandbox 的 stop 和强制 remove 都卡在它上面。stop 超时后按名字(QEMU 参数 `sandbox-<id>`)杀掉 VM 进程,再重试 remove。
+  - **guest 内核**:加了 NFSv4 客户端(Kata fork `configs/fragments/common/nfs.conf`,config 版本 209)。不带服务器、不带 v4 以下、不带 Kerberos。
+  - **测试床实测**:同项目两个胶囊共用子网和一条规则、删一个规则保留、跨路由器挂载、只读、租户网与服务器网重叠、删项目后巡检撤规则还子网,全部通过。攻击测试(按端口 /32 授权时做的):特权胶囊看不到存储网卡、kata-agent 和别的 netns;存储网上出方向只有 2049;胶囊之间不可达;未授权地址被服务器拒绝;伪造源 MAC/IP 被 OVS 端口安全丢弃。挂载带 `nosuid,nodev`。生产 Ganesha 上按子网授权由 manila-dev 小规模验证过(2~4 秒 active、撤销后已挂载客户端 Stale file handle)。
+  - ⚠️ **生产前置**:① Kata CI(`build-kata-deploy.yaml`)要改成编译带 NFS 的内核;② 生产 Ganesha 是单实例宿主机网络,地址会随节点变,要先固定(manila-dev 在处理),再定存储网怎么接到它(路由器内部接口,不能 SNAT);③ HA 演练。
 - **Placement 拒绝分配时换下一台节点(2026-12-13,kubezun-dev 并发测试发现):** report client 抄自 nova,按状态码判断 409 是“满了→换节点”还是“并发冲突→重试”,但 Zun 的 keystoneauth adapter 默认遇到 4xx 就抛异常,这些分支从来走不到:同时创建的容器撞上同一台,直接 Error,哪怕别的节点有空位。`clients.placement()` 现在传 `raise_exc=False`,与 nova 一致。Docker 容器走同一段代码,同样受益。
 - **CRI 路径每个容器有自己的 PID 空间(2026-12-13,kubezun-dev 发现):** CRI 不设就是全 Pod 共享,1 号进程是沙箱的 pause,租户在任一容器里 `kill 1` 整台 VM 退出(实测约 135 秒才重建),容器之间还能互相看见、互发信号。kubelet 对 v1 Pod 显式设 CONTAINER,现在 `_get_sandbox_config` 和 `_linux_security_context` 也都设。业务进程变成自己的 1 号,内核会忽略它没装处理函数的信号;Kata 的 agent 对这种进程把 SIGTERM 换成 SIGKILL,停止不会等到超时(测试床实测 0 秒),其他 runtime(runsc/crun)未测。容器里 `kill -9 1` 无效,单个容器停掉只重建它自己,VM 不变(测试床实测)。已在跑的容器到重建时才变。没有 `shareProcessNamespace` 字段,要共享得另加。
 - **胶囊 `update_file` 必定 404(2026-12-13,kubezun-dev 发现):** 按胶囊 uuid 查映射,而映射记在成员容器名下;查到之后还有第二个缺陷,校验装饰器丢掉 `contents` 参数。两个都修了。同一路径上不同成员挂的是不同文件时回 400。

@@ -35,6 +35,8 @@ NO_ROOM = _('The node chosen for this container did not have enough room')
 # runtime's own words on purpose, so a kubezun that matches those still works.
 SANDBOX_NOT_STARTED = _('The runtime failed to start sandbox for this '
                         'container')
+# ⚠️ And this one, which is worth trying again as well.
+EXPORT_NOT_MOUNTED = _('The NFS export could not be mounted')
 NO_RUNTIME = _('This node has no runtime for this container')
 IMAGE_NOT_PULLED = _('The image could not be pulled')
 IMAGE_NOT_FOUND = _('The image could not be pulled: it was not found')
@@ -55,6 +57,9 @@ _WRITTEN_FOR_THE_TENANT = (exception.VolumeNotPrepared,
                            exception.CapsuleCreateAbandoned)
 
 _NO_RUNTIME = re.compile(r'no runtime for')
+# What the Kata agent of this fork says of a share it could not mount as the
+# VM started. Read before _SANDBOX, whose words it comes wrapped in.
+_EXPORT = re.compile(r'could not mount the NFS export')
 _SANDBOX = re.compile(r'failed to start sandbox'
                       r'|failed to setup network for sandbox')
 _PULL = re.compile(r'failed to pull|error on pulling image|pull access denied'
@@ -95,6 +100,8 @@ def for_tenant(error, fallback):
     # that failed to start, and only that one is not worth trying again.
     if _NO_RUNTIME.search(text):
         return NO_RUNTIME
+    if _EXPORT.search(text):
+        return EXPORT_NOT_MOUNTED
     if _SANDBOX.search(text):
         return SANDBOX_NOT_STARTED
     if _PULL.search(text):

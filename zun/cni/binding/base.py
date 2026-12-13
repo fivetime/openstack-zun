@@ -73,6 +73,24 @@ def _enable_ipv6(netns):
         pyroute_netns.setns(self_ns_fd)
 
 
+# The interface of a capsule's VM on the platform's storage network. The VM
+# keeps it, and its routes, apart from the pod's (storage_network.rs in the
+# Kata fork); here they share one namespace.
+STORAGE_IFNAME_PREFIX = 'kata-stor'
+# ⚠️ A tenant chooses their own subnets, the same as the file servers' among
+# them. A route of the storage interface's to the same prefix as one of the
+# pod's is refused unless its metric differs, and that would fail the capsule.
+STORAGE_ROUTE_METRIC = 1000
+
+
+def _route(ifname, ipdb, route):
+    spec = {'gateway': str(route['gateway']), 'dst': str(route['cidr'])}
+    if ifname.startswith(STORAGE_IFNAME_PREFIX):
+        spec['oif'] = ipdb.interfaces[ifname]['index']
+        spec['priority'] = STORAGE_ROUTE_METRIC
+    return spec
+
+
 @privileged.cni.entrypoint
 def _configure_l3(vif_dict, ifname, netns, is_default_gateway):
     with get_ipdb(netns) as ipdb:
@@ -87,8 +105,7 @@ def _configure_l3(vif_dict, ifname, netns, is_default_gateway):
         routes = ipdb.routes
         for subnet in vif_dict['network']['subnets']:
             for route in subnet['routes']:
-                routes.add(gateway=str(route['gateway']),
-                           dst=str(route['cidr'])).commit()
+                routes.add(**_route(ifname, ipdb, route)).commit()
             if is_default_gateway and 'gateway' in subnet:
                 try:
                     routes.add(gateway=str(subnet['gateway']),

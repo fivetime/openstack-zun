@@ -50,6 +50,7 @@ from zun.network import neutron
 from zun import objects
 from zun.scheduler.client import report
 from zun.volume import at_start
+from zun.volume import storage_network
 
 CONF = zun.conf.CONF
 LOG = logging.getLogger(__name__)
@@ -2709,6 +2710,23 @@ class Manager(periodic_task.PeriodicTasks):
             except Exception as e:
                 LOG.warning('Could not delete orphan port %(port)s: %(err)s',
                             {'port': port['id'], 'err': str(e)})
+
+    @periodic_task.periodic_task(
+        spacing=CONF.compute.reclaim_node_resources_interval)
+    @context.set_context
+    def reclaim_storage_ports(self, ctx):
+        """Delete storage ports of capsules that are gone, and give back the
+        storage subnets of projects that are.
+
+        Not a matter of tidiness, and so not for reclaim_orphan_ports to
+        switch off: a subnet is granted its project's shares, and goes back
+        to the pool only once those grants are withdrawn.
+        """
+        try:
+            storage_network.reclaim(
+                lambda: {c.uuid for c in objects.Capsule.list(ctx)})
+        except Exception as e:
+            LOG.warning('Storage port sweep skipped: %s', str(e))
 
     @periodic_task.periodic_task(
         spacing=CONF.compute.reclaim_orphan_containers_interval)

@@ -339,8 +339,11 @@ class CapsuleController(base.Controller):
         Inside a volume shared from the node, what a path leads to is the
         tenant's to choose: a link in it can name any file of the node's.
         """
+        on_the_node = ['file']
+        if not CONF.volume.storage_network:
+            on_the_node.append('nfs')
         kinds = {volume['name']: kind for volume in volumes_spec or []
-                 for kind in ('file', 'nfs') if kind in volume}
+                 for kind in on_the_node if kind in volume}
         for container_spec in containers_spec:
             for item in container_spec.get('volumeMounts') or []:
                 if item.get('subPath') and item.get('name') in kinds:

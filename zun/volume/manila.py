@@ -62,6 +62,10 @@ def _endpoint(context):
         'this deployment has no shared filesystem endpoint'))
 
 
+class ShareNotFound(exception.ZunException):
+    message = _('share %(share)s does not exist')
+
+
 def _action(context, share_id, body, retries=5):
     """One share action, retried while manila is busy applying rules.
 
@@ -81,6 +85,8 @@ def _action(context, share_id, body, retries=5):
                                   _API_VERSION})
         if resp.status_code < 400:
             return resp
+        if resp.status_code == 404 and 'access_list' in body:
+            raise ShareNotFound(share=share_id)
         if resp.status_code == 400 and attempt < retries - 1:
             LOG.debug('manila is busy (%(status)s) for %(action)s on '
                       '%(share)s; asking again',
@@ -101,23 +107,93 @@ def access_rules(context, share_id):
     return resp.json().get('access_list', [])
 
 
-def grant(context, share_id, client_ip, timeout=60):
-    """Let one address mount the share, and wait until the rule is live.
+def export_paths(context, share_id):
+    """The paths the share is exported under."""
+    resp = _session(context).get(
+        '%s/shares/%s/export_locations' % (_endpoint(context), share_id),
+        headers={'X-OpenStack-Manila-API-Version': _API_VERSION},
+        raise_exc=False)
+    if resp.status_code >= 400:
+        raise exception.ZunException(_(
+            'manila refused the export locations of share %(share)s: '
+            '%(status)s %(text)s')
+            % {'share': share_id, 'status': resp.status_code,
+               'text': resp.text[:300]})
+    return [location.get('path')
+            for location in resp.json().get('export_locations', [])]
 
-    A single /32, never a subnet: the grant set is the isolation boundary a
-    host-mounted NFS share has, so it must never be wider than the nodes
-    actually running a pod that mounts it.
 
-    Granting an address that already has a rule is not an error -- a second
-    capsule of the same tenant on the same node arrives here too.
+def grant(context, share_id, client_ip, timeout=60, access_level='rw'):
+    """Let an address, or a subnet, mount the share; wait until it can.
+
+    A rule already there is not an error: every capsule of a project but
+    its first finds one. A rule in error is: it would stay so, and hold up
+    the project's every capsule that mounts the share. It is withdrawn and
+    asked for again, once.
     """
-    for rule in access_rules(context, share_id):
-        if rule.get('access_to') == client_ip:
+    for attempt in range(2):
+        rule = _rule_for(context, share_id, client_ip)
+        if rule is not None and rule.get('state') == 'error' and not attempt:
+            LOG.warning('access rule for %(ip)s on share %(share)s is in '
+                        'error; asking for it again',
+                        {'ip': client_ip, 'share': share_id})
+            _revoke_and_wait(context, share_id, client_ip, [rule], timeout)
+            rule = None
+        if rule is None:
+            try:
+                _action(context, share_id, {'allow_access': {
+                    'access_type': 'ip', 'access_to': client_ip,
+                    'access_level': access_level}})
+            except exception.ZunException:
+                # Another capsule of the project asked first.
+                if _rule_for(context, share_id, client_ip) is None:
+                    raise
+        try:
             _wait_active(context, share_id, client_ip, timeout)
             return
-    _action(context, share_id, {'allow_access': {
-        'access_type': 'ip', 'access_to': client_ip, 'access_level': 'rw'}})
-    _wait_active(context, share_id, client_ip, timeout)
+        except RuleInError:
+            if attempt:
+                raise
+
+
+def _rule_for(context, share_id, client_ip):
+    for rule in access_rules(context, share_id):
+        if rule.get('access_to') == client_ip:
+            return rule
+    return None
+
+
+class RuleInError(exception.ZunException):
+    message = _('the access rule for %(ip)s on share %(share)s failed')
+
+
+def shares_of(context, project_id):
+    """The ids of a project's shares. Needs an admin's context."""
+    resp = _session(context).get(
+        '%s/shares?all_tenants=1&project_id=%s' % (_endpoint(context),
+                                                   project_id),
+        headers={'X-OpenStack-Manila-API-Version': _API_VERSION},
+        raise_exc=False)
+    if resp.status_code >= 400:
+        raise exception.ZunException(_(
+            'manila refused the shares of project %(project)s: '
+            '%(status)s %(text)s')
+            % {'project': project_id, 'status': resp.status_code,
+               'text': resp.text[:300]})
+    return [share['id'] for share in resp.json().get('shares', [])]
+
+
+def share_project(context, share_id):
+    """The project that owns the share, as the context may see it."""
+    resp = _session(context).get(
+        '%s/shares/%s' % (_endpoint(context), share_id),
+        headers={'X-OpenStack-Manila-API-Version': _API_VERSION},
+        raise_exc=False)
+    if resp.status_code >= 400:
+        raise exception.ZunException(_(
+            'manila refused share %(share)s: %(status)s')
+            % {'share': share_id, 'status': resp.status_code})
+    return resp.json()['share'].get('project_id')
 
 
 def _wait_active(context, share_id, client_ip, timeout):
@@ -130,9 +206,7 @@ def _wait_active(context, share_id, client_ip, timeout):
             if state == 'active':
                 return
             if state == 'error':
-                raise exception.ZunException(_(
-                    'the access rule for %(ip)s on share %(share)s failed')
-                    % {'ip': client_ip, 'share': share_id})
+                raise RuleInError(ip=client_ip, share=share_id)
         time.sleep(2)
     raise exception.ZunException(_(
         'the access rule for %(ip)s on share %(share)s did not become '
@@ -140,9 +214,22 @@ def _wait_active(context, share_id, client_ip, timeout):
         % {'ip': client_ip, 'share': share_id, 't': timeout})
 
 
-def revoke(context, share_id, client_ip):
-    """Withdraw an address's access. Quiet when there was none."""
-    for rule in access_rules(context, share_id):
+def revoke(context, share_id, client_ip, wait=False, timeout=60):
+    """Withdraw an address's access. Quiet when there was none.
+
+    wait: return only once the rule is gone, and raise if it does not go.
+    For an address somebody else will be given next.
+    """
+    try:
+        rules = access_rules(context, share_id)
+    except ShareNotFound:
+        # Deleted before the last capsule that had it mounted. Its rules went
+        # with it.
+        return
+    if wait:
+        _revoke_and_wait(context, share_id, client_ip, rules, timeout)
+        return
+    for rule in rules:
         if rule.get('access_to') == client_ip:
             try:
                 _action(context, share_id,
@@ -153,3 +240,27 @@ def revoke(context, share_id, client_ip):
                 LOG.warning('could not revoke %(ip)s on share %(share)s: '
                             '%(err)s',
                             {'ip': client_ip, 'share': share_id, 'err': e})
+
+
+def _revoke_and_wait(context, share_id, client_ip, rules, timeout):
+    deadline = time.time() + timeout
+    asked = set()
+    while True:
+        rules = [r for r in rules if r.get('access_to') == client_ip]
+        if not rules:
+            return
+        for rule in rules:
+            if rule['id'] not in asked:
+                _action(context, share_id,
+                        {'deny_access': {'access_id': rule['id']}})
+                asked.add(rule['id'])
+        if time.time() >= deadline:
+            raise exception.ZunException(_(
+                'the access rule for %(ip)s on share %(share)s did not go '
+                'within %(t)ss')
+                % {'ip': client_ip, 'share': share_id, 't': timeout})
+        time.sleep(1)
+        try:
+            rules = access_rules(context, share_id)
+        except ShareNotFound:
+            return

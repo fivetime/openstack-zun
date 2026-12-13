@@ -1,0 +1,630 @@
+# Licensed under the Apache License, Version 2.0 (the "License"); you may
+# not use this file except in compliance with the License. You may obtain
+# a copy of the License at
+#
+#      http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS, WITHOUT
+# WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the
+# License for the specific language governing permissions and limitations
+# under the License.
+
+"""Shares that the VM of a capsule mounts over a network of the platform's."""
+
+import itertools
+import json
+import os
+import shutil
+import tempfile
+from unittest import mock
+
+from neutronclient.common import exceptions as n_exceptions
+
+from zun.common import consts
+from zun.common import exception
+from zun.compute import reasons
+import zun.conf
+from zun.container.cri import driver as cri_driver
+from zun.tests import base
+from zun.volume import driver as volume_driver
+from zun.volume import manila
+from zun.volume import passthrough
+from zun.volume import storage_network
+
+CONF = zun.conf.CONF
+NET = 'a0a0a0a0-0000-4000-8000-000000000001'
+SHARE = 'b0b0b0b0-0000-4000-8000-000000000001'
+OTHER = 'b0b0b0b0-0000-4000-8000-000000000002'
+EXPORT = '192.0.2.1:/volumes/one'
+MANILA = 'http://manila.example.org/v2'
+
+
+PROJECT = 'p0p0p0p0-0000-4000-8000-000000000001'
+SERVERS = '192.0.2.0/24'
+
+
+class FakeNeutron(object):
+
+    def __init__(self, log, size=3):
+        self.log = log
+        self.size = size
+        self.ports = {}
+        # The file servers' subnet, on a network of their own.
+        self.server_subnet = {'id': 'servers', 'cidr': SERVERS,
+                              'network_id': 'servernet'}
+        self.subnets = {}
+        self.router = []
+        self.router_ports = [
+            {'device_owner': 'network:router_interface',
+             'network_id': 'servernet',
+             'fixed_ips': [{'subnet_id': 'servers'}]},
+            {'device_owner': 'network:router_gateway',
+             'network_id': 'public',
+             'fixed_ips': [{'subnet_id': 'public'}]}]
+        self._numbers = itertools.count(1)
+
+    def list_ports(self, **filters):
+        if filters.get('device_id') == 'router':
+            return {'ports': self.router_ports + [
+                {'device_owner': 'network:router_interface',
+                 'network_id': NET, 'fixed_ips': [{'subnet_id': subnet}]}
+                for subnet in self.router]}
+        return {'ports': [
+            dict(port) for port in self.ports.values()
+            if all(port.get(k) == v for k, v in filters.items())]}
+
+    def create_port(self, body, admin=False):
+        subnet = body['port']['fixed_ips'][0]['subnet_id']
+        used = [p for p in self.ports.values()
+                if p['fixed_ips'][0]['subnet_id'] == subnet]
+        if len(used) >= self.size:
+            raise n_exceptions.IpAddressGenerationFailureClient()
+        number = next(self._numbers)
+        prefix = self.subnets[subnet]['cidr'].rsplit('.', 1)[0]
+        port = dict(body['port'], id='port-%d' % number, tags=[],
+                    status='ACTIVE',
+                    fixed_ips=[{'ip_address': '%s.%d' % (prefix,
+                                                         len(used) + 2),
+                                'subnet_id': subnet}])
+        self.ports[port['id']] = port
+        self.log.append(('port', subnet))
+        return {'port': dict(port)}
+
+    def update_port(self, port, body, admin=False):
+        self.ports[port].update(body['port'])
+        return {'port': dict(self.ports[port])}
+
+    def delete_port(self, port, admin=False):
+        self.log.append(('delete port', port))
+        del self.ports[port]
+
+    def list_subnets(self, **filters):
+        return {'subnets': [
+            dict(subnet) for subnet in self.subnets.values()
+            if all(subnet.get(k) == v for k, v in filters.items())]}
+
+    def show_subnet(self, subnet):
+        if subnet == 'servers':
+            return {'subnet': dict(self.server_subnet)}
+        return {'subnet': dict(self.subnets[subnet])}
+
+    def show_subnetpool(self, pool):
+        return {'subnetpool': {'id': pool, 'ip_version': 4}}
+
+    def create_subnet(self, body):
+        # Neutron's own: the version is not taken from the pool.
+        self.log.append(('version', body['subnet']['ip_version']))
+        number = next(self._numbers)
+        cidr = '10.9.%d.0/28' % number
+        subnet = dict(body['subnet'], id='subnet-%d' % number, cidr=cidr,
+                      gateway_ip='10.9.%d.1' % number, host_routes=[])
+        self.subnets[subnet['id']] = subnet
+        self.log.append(('subnet', cidr))
+        return {'subnet': dict(subnet)}
+
+    def update_subnet(self, subnet, body):
+        self.subnets[subnet].update(body['subnet'])
+        return {'subnet': dict(self.subnets[subnet])}
+
+    def delete_subnet(self, subnet):
+        if any(p['fixed_ips'][0]['subnet_id'] == subnet
+               for p in self.ports.values()):
+            raise n_exceptions.Conflict()
+        self.log.append(('delete subnet', self.subnets[subnet]['cidr']))
+        del self.subnets[subnet]
+
+    def add_interface_router(self, router, body):
+        self.router.append(body['subnet_id'])
+
+    def remove_interface_router(self, router, body):
+        self.router.remove(body['subnet_id'])
+
+
+class FakeManila(object):
+    """The share API, as the session sees it."""
+
+    def __init__(self, log):
+        self.log = log
+        self.shares = {SHARE: [], OTHER: []}
+        self.owners = {SHARE: PROJECT, OTHER: PROJECT}
+        self.exports = {SHARE: [EXPORT], OTHER: ['192.0.2.1:/volumes/two']}
+        self.stuck = False
+        self.fail_next = False
+        self._ids = itertools.count(1)
+
+    @staticmethod
+    def _answer(body, status=200):
+        return mock.Mock(status_code=status, text=json.dumps(body),
+                         json=lambda: body)
+
+    def get(self, url, **kwargs):
+        if '?' in url:
+            project = url.split('project_id=')[1]
+            return self._answer({'shares': [
+                {'id': share} for share, owner in self.owners.items()
+                if owner == project and share in self.shares]})
+        if url.endswith('/export_locations'):
+            share = url.split('/')[-2]
+            return self._answer({'export_locations': [
+                {'path': path} for path in self.exports[share]]})
+        share = url.split('/')[-1]
+        return self._answer({'share': {'id': share,
+                                       'project_id': self.owners[share]}})
+
+    def post(self, url, json=None, **kwargs):
+        share = url.split('/')[-2]
+        if share not in self.shares:
+            return self._answer({'itemNotFound': {}}, status=404)
+        return self._answer(self._act(share, json))
+
+    def _act(self, share, body):
+        rules = self.shares[share]
+        if 'access_list' in body:
+            return {'access_list': [dict(r) for r in rules]}
+        if 'allow_access' in body:
+            asked = body['allow_access']
+            self.log.append(('allow', share, asked['access_to'],
+                             asked['access_level']))
+            state = 'error' if self.fail_next else 'active'
+            self.fail_next = False
+            rules.append(dict(asked, id=str(next(self._ids)), state=state))
+            return {'access': rules[-1]}
+        self.log.append(('deny', share))
+        if not self.stuck:
+            rules[:] = [r for r in rules
+                        if r['id'] != body['deny_access']['access_id']]
+        return {}
+
+
+class _Base(base.TestCase):
+
+    def setUp(self):
+        super(_Base, self).setUp()
+        self.root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
+        self.config(kata_direct_volumes_dir=os.path.join(self.root, 'kata'),
+                    block_passthrough_source_dir=os.path.join(
+                        self.root, 'sources'),
+                    volume_dir=os.path.join(self.root, 'mnt'),
+                    guest_volume_runtimes=['kata-qemu'],
+                    storage_network=NET,
+                    storage_security_groups=['sg-nfs'],
+                    storage_subnet_pool='pool',
+                    storage_subnet_prefixlen=28,
+                    storage_router='router',
+                    group='volume')
+        self._patch(passthrough, '_set_immutable')
+        self.log = []
+        self.neutron = FakeNeutron(self.log)
+        self._patch(storage_network, '_neutron', return_value=self.neutron)
+        self.manila = FakeManila(self.log)
+        self._patch(manila, '_session', return_value=self.manila)
+        self._patch(manila, '_endpoint', return_value=MANILA)
+        self._patch(manila.time, 'sleep')
+        self.context.project_id = PROJECT
+        self.capsule = self._capsule('capsule-1')
+        self.nfs = volume_driver.NFS()
+
+    @staticmethod
+    def _capsule(uuid, project=PROJECT):
+        return mock.Mock(uuid=uuid, host='node-1', project_id=project,
+                         runtime='kata-qemu', cni_metadata=None)
+
+    def _patch(self, target, name, **kwargs):
+        patcher = mock.patch.object(target, name, **kwargs)
+        self.addCleanup(patcher.stop)
+        return patcher.start()
+
+    def _volmap(self, uuid='m-1', share=SHARE, export=EXPORT,
+                read_only=False, sub_path=None, **options):
+        contents = dict(options, export=export, shareID=share)
+        volmap = mock.Mock(uuid=uuid, read_only=read_only,
+                           volume_provider='nfs', sub_path=sub_path,
+                           container_path='/data',
+                           contents=json.dumps(contents))
+        volmap.volume.uuid = 'v-' + uuid
+        volmap.volume.contents = json.dumps(contents)
+        return volmap
+
+
+class PortTest(_Base):
+
+    def _cidr(self, port):
+        return self.neutron.subnets[
+            port['fixed_ips'][0]['subnet_id']]['cidr']
+
+    def test_the_port_is_the_platforms(self):
+        port = storage_network.ensure_port(self.capsule)
+        self.assertEqual(NET, port['network_id'])
+        self.assertEqual(['sg-nfs'], port['security_groups'])
+        self.assertTrue(port['port_security_enabled'])
+        # Not what the sweeps and kubezun take for a tenant's port.
+        self.assertNotEqual('compute:zun', port['device_owner'])
+        # No project named: the service's own.
+        self.assertNotIn('project_id', port)
+        self.assertNotIn('tenant_id', port)
+
+    def test_a_port_with_other_security_groups_is_not_used(self):
+        # Neutron gives the project's default group to a port that names
+        # none; that one lets everything out.
+        create = self.neutron.create_port
+
+        def with_default(body, admin=False):
+            port = create(body)
+            self.neutron.ports[port['port']['id']]['security_groups'] = [
+                'default']
+            return {'port': dict(self.neutron.ports[port['port']['id']])}
+
+        self._patch(self.neutron, 'create_port', side_effect=with_default)
+        self.assertRaises(exception.ZunException,
+                          storage_network.ensure_port, self.capsule)
+        self.assertEqual({}, self.neutron.ports)
+
+    def test_a_subnet_of_the_projects_own(self):
+        port = storage_network.ensure_port(self.capsule)
+        subnet = self.neutron.subnets[port['fixed_ips'][0]['subnet_id']]
+        self.assertEqual('zun-storage:' + PROJECT, subnet['name'])
+        self.assertNotIn('tags', subnet)
+        self.assertEqual('pool', subnet['subnetpool_id'])
+        self.assertEqual(28, subnet['prefixlen'])
+        self.assertFalse(subnet['enable_dhcp'])
+        # Routed to the servers, and only to them.
+        self.assertEqual([subnet['id']], self.neutron.router)
+        self.assertEqual([{'destination': SERVERS,
+                           'nexthop': subnet['gateway_ip']}],
+                         subnet['host_routes'])
+
+    def test_a_server_beyond_the_routers_gateway(self):
+        # A fixed address the router reaches through its gateway, not on
+        # any subnet of its own.
+        self.config(storage_server_address='198.51.100.5', group='volume')
+        port = storage_network.ensure_port(self.capsule)
+        subnet = self.neutron.subnets[port['fixed_ips'][0]['subnet_id']]
+        self.assertEqual(
+            [SERVERS, '198.51.100.5/32'],
+            [route['destination'] for route in subnet['host_routes']])
+
+    def test_a_server_on_the_routers_subnet_needs_no_route_of_its_own(self):
+        self.config(storage_server_address='192.0.2.9', group='volume')
+        port = storage_network.ensure_port(self.capsule)
+        subnet = self.neutron.subnets[port['fixed_ips'][0]['subnet_id']]
+        self.assertEqual(
+            [SERVERS],
+            [route['destination'] for route in subnet['host_routes']])
+
+    def test_capsules_of_a_project_share_its_subnet(self):
+        first = storage_network.ensure_port(self.capsule)
+        second = storage_network.ensure_port(self._capsule('capsule-2'))
+        other = storage_network.ensure_port(
+            self._capsule('capsule-3', project='someone-else'))
+        self.assertEqual(self._cidr(first), self._cidr(second))
+        self.assertNotEqual(self._cidr(first), self._cidr(other))
+
+    def test_a_full_subnet_gets_a_sibling(self):
+        ports = [storage_network.ensure_port(self._capsule('c-%d' % n))
+                 for n in range(4)]
+        cidrs = [self._cidr(port) for port in ports]
+        self.assertEqual(1, len(set(cidrs[:3])))
+        self.assertNotEqual(cidrs[0], cidrs[3])
+
+    def test_a_subnet_that_cannot_be_routed_is_not_kept(self):
+        self._patch(self.neutron, 'add_interface_router',
+                    side_effect=RuntimeError('no router'))
+        self.assertRaises(RuntimeError, storage_network.ensure_port,
+                          self.capsule)
+        self.assertEqual([], list(self.neutron.subnets))
+
+    def test_a_rebuild_keeps_the_address(self):
+        first = storage_network.ensure_port(self.capsule)
+        again = storage_network.ensure_port(self.capsule)
+        self.assertEqual(first['fixed_ips'], again['fixed_ips'])
+        self.assertEqual(1, len(self.neutron.ports))
+
+    def test_one_address_only(self):
+        port = storage_network.ensure_port(self.capsule)
+        port['fixed_ips'].append({'ip_address': '2001:db8::7',
+                                  'subnet_id': 'x'})
+        self.assertRaises(exception.ZunException, storage_network.grant,
+                          self.context, port, SHARE)
+
+    def test_granted_to_the_project_once(self):
+        first = storage_network.ensure_port(self.capsule)
+        second = storage_network.ensure_port(self._capsule('capsule-2'))
+        storage_network.grant(self.context, first, SHARE)
+        storage_network.grant(self.context, second, SHARE)
+        self.assertEqual([('allow', SHARE, self._cidr(first), 'rw')],
+                         [e for e in self.log if e[0] == 'allow'])
+
+    def test_a_rule_in_error_is_asked_for_again(self):
+        port = storage_network.ensure_port(self.capsule)
+        self.manila.fail_next = True
+        self.assertRaises(exception.ZunException, storage_network.grant,
+                          self.context, port, SHARE)
+        # The next capsule is not held up by it.
+        storage_network.grant(self.context, port, SHARE)
+        self.assertEqual(['active'],
+                         [r['state'] for r in self.manila.shares[SHARE]])
+
+    def test_release_changes_no_grant(self):
+        port = storage_network.ensure_port(self.capsule)
+        storage_network.grant(self.context, port, SHARE)
+        del self.log[:]
+        storage_network.release(self.capsule.uuid)
+        self.assertEqual([('delete port', port['id'])], self.log)
+        self.assertEqual(1, len(self.manila.shares[SHARE]))
+
+    def test_the_sweep_lists_the_ports_first(self):
+        def list_known():
+            # Made meanwhile: not in the answer, and not to be touched.
+            storage_network.ensure_port(self._capsule('new'))
+            return set()
+
+        port = storage_network.ensure_port(self.capsule)
+        storage_network.reclaim(list_known, exists=lambda p: True)
+        self.assertNotIn(port['id'], self.neutron.ports)
+        self.assertEqual(1, len(self.neutron.ports))
+
+    def test_the_sweep_leaves_what_is_in_use(self):
+        port = storage_network.ensure_port(self.capsule)
+        self.neutron.ports[port['id']]['status'] = 'DOWN'
+        storage_network.reclaim(lambda: {self.capsule.uuid},
+                                exists=lambda p: False)
+        self.assertIn(port['id'], self.neutron.ports)
+        self.assertEqual(1, len(self.neutron.subnets))
+
+    def test_an_orphan_goes_whatever_its_status_or_host(self):
+        # No host binding and ACTIVE: no node's list owns it, and a leaked
+        # VM could hold it up -- it is the missing capsule that decides.
+        port = storage_network.ensure_port(self.capsule)
+        self.neutron.ports[port['id']].pop(consts.BINDING_HOST_ID, None)
+        storage_network.reclaim(set, exists=lambda p: True)
+        self.assertEqual({}, self.neutron.ports)
+
+    def test_a_subnet_stays_while_its_project_does(self):
+        port = storage_network.ensure_port(self.capsule)
+        storage_network.grant(self.context, port, SHARE)
+        storage_network.release(self.capsule.uuid)
+        storage_network.reclaim(set, exists=lambda p: True)
+        self.assertEqual(1, len(self.neutron.subnets))
+        self.assertEqual(1, len(self.manila.shares[SHARE]))
+
+    def test_a_subnet_goes_with_its_project_after_its_grants(self):
+        port = storage_network.ensure_port(self.capsule)
+        cidr = self._cidr(port)
+        storage_network.grant(self.context, port, SHARE)
+        storage_network.release(self.capsule.uuid)
+        del self.log[:]
+        storage_network.reclaim(set, exists=lambda p: False)
+        self.assertEqual([('deny', SHARE), ('delete subnet', cidr)],
+                         [e for e in self.log if e[0] != 'version'])
+        self.assertEqual([], list(self.neutron.subnets))
+        self.assertEqual([], self.neutron.router)
+
+    def test_a_subnet_stays_while_a_grant_does(self):
+        port = storage_network.ensure_port(self.capsule)
+        storage_network.grant(self.context, port, SHARE)
+        storage_network.release(self.capsule.uuid)
+        self.manila.stuck = True
+        clock = itertools.count(0, 10)
+        self._patch(manila.time, 'time', side_effect=lambda: next(clock))
+        storage_network.reclaim(set, exists=lambda p: False)
+        self.assertEqual(1, len(self.neutron.subnets))
+        # And goes with a later sweep, once Manila lets go.
+        self.manila.stuck = False
+        storage_network.reclaim(set, exists=lambda p: False)
+        self.assertEqual([], list(self.neutron.subnets))
+
+    def test_a_project_keystone_cannot_answer_for_is_kept(self):
+        storage_network.ensure_port(self.capsule)
+        storage_network.release(self.capsule.uuid)
+
+        def exists(project):
+            raise RuntimeError('keystone is down')
+
+        storage_network.reclaim(set, exists=exists)
+        self.assertEqual(1, len(self.neutron.subnets))
+
+    def test_a_subnet_of_no_project_is_never_retired(self):
+        self.neutron.subnets['other'] = {'id': 'other', 'name': 'other',
+                                         'cidr': '10.8.0.0/24',
+                                         'network_id': NET}
+        storage_network.reclaim(set, exists=lambda p: False)
+        self.assertEqual(['other'], list(self.neutron.subnets))
+
+
+class VolumeTest(_Base):
+
+    def _registration(self, source):
+        path = os.path.join(passthrough.registration_dir(source),
+                            passthrough.MOUNT_INFO)
+        with open(path) as f:
+            return json.load(f)
+
+    def test_registered_for_the_vm(self):
+        volmap = self._volmap(fsGroup=1000, sub_path='a/b', read_only=True)
+        info = self._registration(self.nfs.guest_mount(self.context, volmap))
+        self.assertEqual('nfs', info['volume-type'])
+        self.assertEqual(EXPORT, info['device'])
+        self.assertIn('addr=192.0.2.1', info['options'])
+        # One mount for the capsule: read-only is each container's own.
+        self.assertIn('rw', info['options'])
+        self.assertEqual('1000', info['metadata']['fsGroup'])
+        self.assertEqual('a/b', info['metadata']['subPath'])
+
+    def test_the_server_is_elsewhere_on_the_storage_network(self):
+        self.config(storage_server_address='198.51.100.5', group='volume')
+        info = self._registration(
+            self.nfs.guest_mount(self.context, self._volmap()))
+        self.assertEqual('198.51.100.5:/volumes/one', info['device'])
+        self.assertIn('addr=198.51.100.5', info['options'])
+
+    def test_ipv6_export(self):
+        info = self._registration(self.nfs.guest_mount(
+            self.context, self._volmap(export='[2001:db8::1]:/x')))
+        self.assertEqual('[2001:db8::1]:/x', info['device'])
+        self.assertIn('addr=2001:db8::1', info['options'])
+
+    def test_left_on_the_node_where_it_is_mounted(self):
+        volmap = self._volmap()
+        os.makedirs(os.path.join(self.root, 'mnt', volmap.volume.uuid))
+        self.assertIsNone(self.nfs.guest_mount(self.context, volmap))
+
+    def test_without_a_storage_network(self):
+        self.config(storage_network=None, group='volume')
+        self.assertIsNone(self.nfs.guest_mount(self.context, self._volmap()))
+
+    def test_only_an_export_of_the_tenants_share(self):
+        with mock.patch('zun.common.utils.execute') as execute:
+            self.nfs.attach(self.context, self._volmap(), in_guest=True)
+            for volmap in (self._volmap(export='192.0.2.1:/volumes/two'),
+                           self._volmap(export='203.0.113.9:/volumes/one'),
+                           self._volmap(share=None)):
+                self.assertRaises(exception.VolumeNotPrepared,
+                                  self.nfs.attach, self.context, volmap,
+                                  in_guest=True)
+            execute.assert_not_called()
+        self.assertEqual([], self.log)
+
+    def test_not_a_share_of_another_project(self):
+        # Made public by its owner: visible, and still not to be granted to
+        # this project's capsules.
+        self.manila.owners[SHARE] = 'someone-else'
+        self.assertRaises(exception.VolumeNotPrepared, self.nfs.attach,
+                          self.context, self._volmap(), in_guest=True)
+
+    def test_the_owners_own_rules_are_the_owners_affair(self):
+        self.manila.shares[SHARE].append(
+            {'id': '9', 'access_type': 'ip', 'access_to': '0.0.0.0/0'})
+        self.nfs.attach(self.context, self._volmap(), in_guest=True)
+
+    def test_detach_of_what_this_node_never_mounted(self):
+        volmap = self._volmap()
+        source = self.nfs.guest_mount(self.context, volmap)
+        del self.manila.shares[SHARE]
+        self.nfs.detach(self.context, volmap)
+        self.assertFalse(os.path.exists(passthrough.registration_dir(source)))
+        self.assertEqual([], self.log)
+
+
+class CapsuleTest(_Base):
+
+    def setUp(self):
+        super(CapsuleTest, self).setUp()
+        self.driver = cri_driver.CriDriver.__new__(cri_driver.CriDriver)
+        self.driver.volume_drivers = {'nfs': self.nfs}
+        init, main = mock.Mock(uuid='init'), mock.Mock(uuid='main')
+        self.capsule.init_containers = [init]
+        self.capsule.containers = [main]
+        self.volmaps = {'init': [], 'main': []}
+        self._patch(cri_driver.objects.VolumeMapping, 'list_by_container',
+                    side_effect=lambda ctx, uuid: self.volmaps[uuid])
+
+    def _sandbox_registration(self):
+        with open(os.path.join(
+                passthrough.registration_dir('/sandbox/capsule-1'),
+                passthrough.MOUNT_INFO)) as f:
+            return json.load(f)
+
+    def test_nothing_without_shares(self):
+        self.assertIsNone(
+            self.driver._prepare_shares(self.context, self.capsule))
+        self.assertEqual({}, self.neutron.ports)
+
+    def test_nothing_under_another_runtime(self):
+        self.volmaps['main'] = [self._volmap()]
+        self.capsule.runtime = 'runc'
+        self.assertIsNone(
+            self.driver._prepare_shares(self.context, self.capsule))
+        self.assertEqual({}, self.neutron.ports)
+
+    def test_mounted_with_the_sandbox(self):
+        # Of the main container alone, and there before the init one runs.
+        self.volmaps['main'] = [self._volmap()]
+        port = self.driver._prepare_shares(self.context, self.capsule)
+        self.assertIn(port['id'], self.neutron.ports)
+        self.assertEqual([self.nfs.guest_mount(
+            self.context, self.volmaps['main'][0])],
+            self._sandbox_registration()['options'])
+
+    def test_each_share_granted_once_read_write(self):
+        self.volmaps['init'] = [
+            self._volmap('a', read_only=True),
+            self._volmap('b', share=OTHER, read_only=True,
+                         export='192.0.2.1:/volumes/two')]
+        self.volmaps['main'] = [self._volmap('c')]
+        self.driver._prepare_shares(self.context, self.capsule)
+        levels = {entry[1]: entry[3] for entry in self.log
+                  if entry[0] == 'allow'}
+        self.assertEqual({SHARE: 'rw', OTHER: 'rw'}, levels)
+
+    def test_release(self):
+        self.volmaps['main'] = [self._volmap()]
+        self.driver._prepare_shares(self.context, self.capsule)
+        self.driver._release_shares(self.capsule)
+        self.assertEqual({}, self.neutron.ports)
+        self.assertRaises(FileNotFoundError, self._sandbox_registration)
+
+    def test_a_vm_that_will_not_go_keeps_its_address(self):
+        self.volmaps['main'] = [self._volmap()]
+        self.driver._prepare_shares(self.context, self.capsule)
+        self.capsule.container_id = 'sandbox'
+        self.capsule.addresses = {}
+        self._patch(cri_driver.CriDriver, '_delete_sandbox',
+                    side_effect=RuntimeError('stuck'))
+        self.driver._undo_create(self.context, self.capsule)
+        self.assertEqual(1, len(self.neutron.ports))
+
+
+class ReasonTest(base.TestCase):
+
+    def test_kubezun_reads_this_one(self):
+        error = Exception(
+            'rpc error: failed to start sandbox "x": failed to create '
+            'containerd task: create sandbox: could not mount the NFS '
+            'export: failed to mount 192.0.2.1:/volumes/one')
+        self.assertEqual('The NFS export could not be mounted',
+                         reasons.for_tenant(error, 'other'))
+
+
+class StorageRouteTest(base.TestCase):
+    """A tenant may give its own network the file servers' prefix."""
+
+    def setUp(self):
+        super(StorageRouteTest, self).setUp()
+        self.ipdb = mock.Mock()
+        self.ipdb.interfaces = {'kata-stor0': {'index': 7},
+                                'eth0': {'index': 2}}
+        self.route = {'gateway': '10.9.1.1', 'cidr': SERVERS}
+
+    def test_the_storage_routes_stand_apart(self):
+        from zun.cni.binding import base as b_base
+        self.assertEqual(
+            {'gateway': '10.9.1.1', 'dst': SERVERS, 'oif': 7,
+             'priority': b_base.STORAGE_ROUTE_METRIC},
+            b_base._route('kata-stor0', self.ipdb, self.route))
+
+    def test_the_pods_routes_unchanged(self):
+        from zun.cni.binding import base as b_base
+        self.assertEqual({'gateway': '10.9.1.1', 'dst': SERVERS},
+                         b_base._route('eth0', self.ipdb, self.route))

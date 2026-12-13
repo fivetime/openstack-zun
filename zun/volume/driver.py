@@ -35,6 +35,7 @@ from zun.volume import cinder_api
 from zun.volume import cinder_workflow
 from zun.volume import guest_volume
 from zun.volume import passthrough
+from zun.volume import storage_network
 
 LOG = logging.getLogger(__name__)
 
@@ -344,12 +345,54 @@ class NFS(VolumeDriver):
     MOUNT_TIMEOUT = '60'
 
     @validate_volume_provider(supported_providers)
-    def attach(self, context, volmap):
+    def guest_mount(self, context, volmap):
+        """The bind source that stands for this mount of the export in a VM.
+
+        None without a storage network for the VM to mount it over, and for
+        an export the node has mounted: that VM was started without the
+        interface, and keeps the mount it has.
+        """
+        if (not CONF.volume.storage_network or
+                self.is_node_mounted(context, volmap)):
+            return None
+        opts = self._options(volmap)
+        export = opts.get('export') or ''
+        host, address = storage_network.server_address(export)
+        return guest_volume.register_nfs(
+            volmap.volume.uuid, volmap.uuid,
+            self._export_at(export, host, address), address,
+            fs_group=opts.get('fsGroup'),
+            sub_path=getattr(volmap, 'sub_path', None))
+
+    @validate_volume_provider(supported_providers)
+    def is_node_mounted(self, context, volmap):
+        return os.path.isdir(mount.get_mountpoint(volmap.volume.uuid))
+
+    def share_id(self, volmap):
+        return self._options(volmap).get('shareID')
+
+    @staticmethod
+    def _export_at(export, host, address):
+        path = export.split(']:' if export.startswith('[') else ':', 1)[1]
+        return '%s:%s' % ('[%s]' % address if ':' in address else address,
+                          path)
+
+    @validate_volume_provider(supported_providers)
+    def attach(self, context, volmap, in_guest=False):
+        """Mount the export on the node, unless the VM is to mount it.
+
+        in_guest: only what the tenant asked for is checked here. The access
+        is granted with the VM's port (see the CRI driver).
+        """
         opts = self._options(volmap)
         export = opts.get('export')
         if not export:
             raise exception.VolumeNotPrepared(_(
                 'an nfs volume names no export to mount'))
+        if in_guest:
+            self._refuse_unless_shares_own(context, opts.get('shareID'),
+                                           export)
+            return
 
         # ⚠️ Both checks refuse rather than warn, and both default to
         # refusing. The property they protect -- that only this platform can
@@ -364,13 +407,15 @@ class NFS(VolumeDriver):
         # still present and both skip the revoke -- leaking the grant forever.
         with lockutils.lock('knaas-share-%s' % (opts.get('shareID') or export)):
             share_id = opts.get('shareID')
+            # The directory first: a detach without one takes it that this
+            # node was never granted anything.
+            path = mount.get_mountpoint(volmap.volume.uuid)
+            fileutils.ensure_tree(path)
             if share_id:
                 self._refuse_if_grants_are_wider_than_hosts(context, share_id)
                 manila.grant(context, share_id,
                              self._local_ip_for(export.split(':', 1)[0]))
 
-            path = mount.get_mountpoint(volmap.volume.uuid)
-            fileutils.ensure_tree(path)
             if os.path.ismount(path):
                 # Whatever is mounted there must BE this export. A stale mount
                 # of something else, silently accepted, hands the capsule a
@@ -393,6 +438,37 @@ class NFS(VolumeDriver):
                     raise exception.VolumeNotPrepared(_(
                         'The NFS export could not be mounted'))
             self._apply_fs_group(opts, path)
+
+    def _refuse_unless_shares_own(self, context, share_id, export):
+        """Refuse an export that is not one of a share the tenant has.
+
+        The VM mounts what it is told over a network the tenant has no say
+        in. What that is comes from Manila, asked with the tenant's token,
+        and not from what a capsule's template claims.
+        """
+        if not share_id:
+            raise exception.VolumeNotPrepared(_(
+                'An nfs volume needs the shareID of its share on this host.'))
+        try:
+            paths = manila.export_paths(context, share_id)
+        except exception.ZunException:
+            LOG.exception('Could not read the exports of share %s', share_id)
+            paths = []
+        if export not in paths:
+            raise exception.VolumeNotPrepared(_(
+                'The export of an nfs volume is not one of share %s.')
+                % share_id)
+        # The share is granted to every capsule of the project: it has to be
+        # the project's own, not one another project made public. What
+        # other rules its owner adds is the owner's affair.
+        try:
+            owner = manila.share_project(context, share_id)
+        except exception.ZunException:
+            LOG.exception('Could not read share %s', share_id)
+            owner = None
+        if owner != context.project_id:
+            raise exception.VolumeNotPrepared(_(
+                'Share %s is not one of this project.') % share_id)
 
     @staticmethod
     def _refuse_unless_node_is_ours():
@@ -493,7 +569,11 @@ class NFS(VolumeDriver):
             self._detach_locked(context, volmap, opts, export)
 
     def _detach_locked(self, context, volmap, opts, export):
+        guest_volume.unregister(volmap.volume.uuid)
         path = mount.get_mountpoint(volmap.volume.uuid)
+        if not os.path.isdir(path):
+            # Never mounted on this node, so never granted to it.
+            return
         if os.path.ismount(path):
             try:
                 utils.execute('umount', path, run_as_root=True)

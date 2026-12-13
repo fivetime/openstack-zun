@@ -59,6 +59,7 @@ IMAGE = 'disk.img'
 DATA = 'data'
 
 TMPFS_TYPE = 'tmpfs'
+NFS_TYPE = 'nfs'
 
 
 def sources_dir(volume_uuid):
@@ -121,6 +122,28 @@ def register_device(volume_uuid, mapping_uuid, devpath, fstype,
         'device': passthrough.block_device(devpath),
         'fstype': fstype,
         'options': ['rw'],
+        'metadata': metadata,
+    }, sub_path=sub_path)
+
+
+def register_nfs(volume_uuid, mapping_uuid, export, address, fs_group=None,
+                 sub_path=None):
+    """An export the VM mounts itself (see zun.volume.storage_network).
+
+    ⚠️ Mounted writable whatever this container's mount is, as a device is:
+    the others bind from the same one.
+    """
+    metadata = {}
+    if fs_group:
+        metadata['fsGroup'] = str(fs_group)
+    return _register(volume_uuid, mapping_uuid, {
+        'volume-type': NFS_TYPE,
+        'device': export,
+        'fstype': 'nfs4',
+        # mount(2) takes the address from here: there is no mount.nfs in the
+        # VM to look the server up.
+        'options': ['rw', 'vers=4.2', 'proto=tcp', 'hard',
+                    'addr=%s' % address],
         'metadata': metadata,
     }, sub_path=sub_path)
 

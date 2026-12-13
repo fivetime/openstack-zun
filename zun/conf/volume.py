@@ -84,6 +84,66 @@ The runtime has to know direct volumes that the containers of a pod share
 default, keeps every runtime on the shared directory. A capsule created
 before its runtime was listed keeps the directory it has.
 """),
+    cfg.StrOpt('storage_network',
+               help="""
+The Neutron network (an ID) over which a capsule's VM mounts its shares.
+
+An nfs volume is otherwise mounted on the node and shared into the VM, at a
+cost to the node for every file in it that no limit of the capsule's counts.
+With a network named here, a capsule that has nfs volumes, under a runtime in
+``guest_volume_runtimes``, gets a second interface on it and its VM mounts
+them. The share is granted to the subnet of the capsule's project there
+(see ``storage_subnet_pool``).
+
+The network has to lead to the file servers, through ``storage_router``,
+without address translation. Its containers do not see the interface, but a
+tenant who takes over their VM has it, so put nothing else there, and see
+``storage_security_groups``. It belongs to the platform: a tenant that could
+put a port on it would reach the file servers too. Name it for zun-api as
+well, which then takes a ``subPath`` of an nfs volume.
+
+Not set, the default, keeps the mount on the node.
+"""),
+    cfg.ListOpt('storage_security_groups',
+                default=[],
+                help='The security groups (IDs) of a port on '
+                     '``storage_network``. One that lets out TCP 2049 to the '
+                     'file servers and nothing else either way. Empty gives '
+                     'the port none, so that nothing passes.'),
+    cfg.StrOpt('storage_subnet_pool',
+               help="""
+The Neutron subnet pool (an ID) the subnets of projects on
+``storage_network`` are carved from.
+
+Each project whose capsules mount shares gets its own, and a share of the
+project is granted to it: any capsule of the project may mount any share of
+it. A subnet goes back to the pool once its project is deleted and every
+grant to it withdrawn. The network has no other subnets: Neutron takes all
+of a network's from one pool. The pool must overlap neither the file
+servers' subnets nor anything else the router reaches. Tenants' own
+networks may overlap it: the VM keeps the storage interface to itself.
+"""),
+    cfg.IntOpt('storage_subnet_prefixlen',
+               default=24,
+               min=1,
+               max=128,
+               help='The prefix length of a project\'s subnet on '
+                    '``storage_network``. A project with more capsules '
+                    'mounting shares than one holds is given another.'),
+    cfg.StrOpt('storage_router',
+               help='The Neutron router (an ID) that joins the projects\' '
+                    'subnets on ``storage_network`` to the file servers. '
+                    'Neutron takes every subnet of a network from one pool, '
+                    'so the servers are on another network, which the router '
+                    'has an interface on; a project\'s subnet routes to the '
+                    'subnets of those interfaces as it is made. The servers '
+                    'route back to ``storage_subnet_pool`` through the '
+                    'router.'),
+    cfg.StrOpt('storage_server_address',
+               help='The address the file server is mounted from, when it '
+                    'is not the one its exports name. A project\'s subnet on '
+                    '``storage_network`` routes to it through '
+                    '``storage_router`` too, wherever it is.'),
     cfg.StrOpt('empty_dir_image_dir',
                help='Where the disks of emptyDir volumes are made that go '
                     'into a VM. They grow with what tenants write: name a '
