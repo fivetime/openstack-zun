@@ -1991,20 +1991,34 @@ class Manager(periodic_task.PeriodicTasks):
         Only a local file volume can be rewritten. A Cinder volume is a block
         device and this is not what it means to write to one.
         """
-        volmaps = objects.VolumeMapping.list_by_container(context, capsule.uuid)
-        for volmap in volmaps:
-            if volmap.container_path != container_path:
-                continue
-            if volmap.volume.volume_provider != 'local':
-                raise exception.Invalid(
-                    _('%(path)s is not a file volume') % {
-                        'path': container_path})
-            self.driver.update_file_volume(context, volmap, contents)
-            volmap.contents = contents
-            volmap.save(context)
-            return
-
-        raise exception.VolumeMappingNotFound(id=container_path)
+        # ⚠️ Found under the containers inside, as in capsule_extend_volume:
+        # under the capsule's own uuid there is never anything.
+        members = (list(capsule.init_containers or []) +
+                   list(capsule.containers or []))
+        volmaps = [
+            volmap for member in members
+            for volmap in objects.VolumeMapping.list_by_container(
+                context, member.uuid)
+            if volmap.container_path == container_path]
+        if not volmaps:
+            raise exception.VolumeMappingNotFound(
+                volume_mapping=container_path)
+        if any(volmap.volume.volume_provider != 'local'
+               for volmap in volmaps):
+            raise exception.Invalid(
+                _('%(path)s is not a file volume') % {
+                    'path': container_path})
+        # A file several containers mount is one file. Two files that only
+        # share a path are not, and the caller did not say which it means.
+        if len({volmap.volume_id for volmap in volmaps}) > 1:
+            raise exception.Invalid(
+                _('Containers of the capsule have different files at '
+                  '%(path)s') % {'path': container_path})
+        volmap = volmaps[0]
+        self._get_driver(capsule).update_file_volume(context, volmap,
+                                                     contents)
+        volmap.contents = contents
+        volmap.save(context)
 
     @translate_exception
     def capsule_stats(self, context, capsule):

@@ -59,13 +59,13 @@ def validate_volume_provider(supported_providers):
 
     def decorator(function):
         @functools.wraps(function)
-        def decorated_function(self, context, volume, **kwargs):
+        def decorated_function(self, context, volume, *args, **kwargs):
             provider = volume.volume_provider
             if provider not in supported_providers:
                 msg = _("The volume provider '%s' is not supported") % provider
                 raise exception.VolumeNotPrepared(msg)
 
-            return function(self, context, volume, **kwargs)
+            return function(self, context, volume, *args, **kwargs)
 
         return decorated_function
     return decorator

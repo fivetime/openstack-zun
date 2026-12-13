@@ -1,0 +1,7 @@
+---
+fixes:
+  - |
+    ``POST /v1/capsules/{id}/update_file`` answered 404 for every file. The
+    mount was looked for under the capsule, and volumes of a capsule are
+    recorded under the containers in it. Where containers of the capsule have
+    different files at the path given, the request is refused.
