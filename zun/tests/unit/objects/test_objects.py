@@ -344,7 +344,7 @@ object_data = {
     'Container': '1.52-e16be2c8fed73d953bd6073d1d997d8c',
     'Cpuset': '1.0-06c4e6335683c18b87e2e54080f8c341',
     'Volume': '1.0-034768f2f5c5e89acb5ee45c6d3f3403',
-    'VolumeMapping': '1.8-08c5cb727aa9969de1db72da5db7edb8',
+    'VolumeMapping': '1.9-cc4c1e7698e28e73ec507677f13d1be3',
     'Image': '1.2-80504fdd797e9dd86128a91680e876ad',
     'MyObj': '1.0-34c4b1aadefd177b13f9a2f894cc23cd',
     'NUMANode': '1.0-6da86e2dd7f28253e2b9ac60c002ea8f',

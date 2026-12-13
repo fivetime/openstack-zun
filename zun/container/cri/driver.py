@@ -1417,7 +1417,9 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
         mounts = []
         if container.uuid in requested_volumes:
             req_volume = requested_volumes[container.uuid]
-            mounts = self._get_mounts(context, req_volume)
+            mounts = self._get_mounts(
+                context, req_volume,
+                container.runtime or capsule.runtime or CONF.container_runtime)
         probe_mount = self._probe_helper_mount(container)
         if probe_mount is not None:
             mounts.append(probe_mount)
@@ -1718,11 +1720,30 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
         mounts.append(api_pb2.Mount(container_path=hostsfile.CONTAINER_PATH,
                                     host_path=path, readonly=readonly))
 
-    def _get_mounts(self, context, volmaps):
+    def _get_mounts(self, context, volmaps, runtime):
+        """Where each volume is on the node, or what stands for it there.
+
+        ⚠️ Asked again for every container that is made, one that takes the
+        place of another included: what stands for a volume is on tmpfs, and
+        a node that restarted has none of it.
+        """
+        in_guest = runtime in CONF.volume.guest_volume_runtimes
         mounts = []
         for volume in volmaps:
             volume_driver = self._get_volume_driver(volume)
-            source, destination = volume_driver.bind_mount(context, volume)
+            source, destination = None, volume.container_path
+            if in_guest and hasattr(volume_driver, 'guest_mount'):
+                source = volume_driver.guest_mount(context, volume)
+            if source is None:
+                if getattr(volume, 'sub_path', None):
+                    # ⚠️ Never joined to a path on the node: the tenant has
+                    # the run of the volume, and a link in it can name any
+                    # file of the node's.
+                    raise exception.VolumeNotPrepared(_(
+                        'A subPath cannot be mounted from this volume on '
+                        'this host.'))
+                source, destination = volume_driver.bind_mount(context,
+                                                               volume)
             mounts.append(api_pb2.Mount(
                 container_path=destination, host_path=source,
                 readonly=bool(getattr(volume, 'read_only', False))))

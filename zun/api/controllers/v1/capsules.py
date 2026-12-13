@@ -12,6 +12,7 @@
 #    License for the specific language governing permissions and limitations
 #    under the License.
 
+import posixpath
 import re
 import shlex
 
@@ -19,6 +20,7 @@ from neutronclient.common import exceptions as n_exc
 from oslo_log import log as logging
 from oslo_serialization import jsonutils
 from oslo_utils import strutils
+from oslo_utils import units
 import pecan
 
 from zun.api.controllers import base
@@ -280,6 +282,43 @@ class CapsuleController(base.Controller):
                 raise
         return resolved
 
+    @staticmethod
+    def _check_empty_dirs(volumes_spec):
+        """Refuse an emptyDir larger than any that is made.
+
+        Only where a sizeLimit is the size of a filesystem: a directory on
+        the node holds what the node has room for, whatever was asked.
+        """
+        if not CONF.volume.guest_volume_runtimes:
+            return
+        largest = CONF.volume.empty_dir_max_size
+        for volume in volumes_spec or []:
+            options = volume.get('emptyDir') or {}
+            if (options.get('medium') != 'Memory' and
+                    int(options.get('sizeLimit') or 0) > largest * units.Gi):
+                raise exception.InvalidValue(_(
+                    'sizeLimit of emptyDir %(name)s is above the largest '
+                    'allowed, %(size)d GiB.') % {
+                        'name': volume.get('name'), 'size': largest})
+
+    @staticmethod
+    def _check_sub_paths(volumes_spec, containers_spec):
+        """Refuse subPath where the node would have to resolve it.
+
+        Inside a volume shared from the node, what a path leads to is the
+        tenant's to choose: a link in it can name any file of the node's.
+        """
+        kinds = {volume['name']: kind for volume in volumes_spec or []
+                 for kind in ('file', 'nfs') if kind in volume}
+        for container_spec in containers_spec:
+            for item in container_spec.get('volumeMounts') or []:
+                if item.get('subPath') and item.get('name') in kinds:
+                    raise exception.InvalidValue(_(
+                        'subPath cannot be used with volume %(name)s: it is '
+                        'of type %(kind)s.') % {
+                            'name': item['name'],
+                            'kind': kinds[item['name']]})
+
     def _do_post(self, legacy_api_version=False, **capsule_dict):
         context = pecan.request.context
         compute_api = pecan.request.compute_api
@@ -302,6 +341,9 @@ class CapsuleController(base.Controller):
                 policy.enforce(context, "capsule:create:privileged",
                                action="capsule:create:privileged")
                 break
+        self._check_empty_dirs(volumes_spec)
+        self._check_sub_paths(volumes_spec,
+                              containers_spec + init_containers_spec)
         for container_spec in init_containers_spec:
             # As a pod spec: a plain init container is judged by its exit.
             if (container_spec.get('restartPolicy') != 'Always' and
@@ -327,6 +369,7 @@ class CapsuleController(base.Controller):
         new_capsule.volumes = []
         capsule_need_cpu = 0
         capsule_need_memory = 0
+        capsule_need_disk = 0
         container_volume_requests = []
 
         if spec_content.get('restart_policy'):
@@ -469,6 +512,9 @@ class CapsuleController(base.Controller):
                     container_dict['cpu'] = allocation.get('cpu')
                 if allocation.get('memory'):
                     container_dict['memory'] = str(allocation['memory'])
+                if allocation.get('disk'):
+                    container_dict['disk'] = int(allocation['disk'])
+                    capsule_need_disk += container_dict['disk']
                 container_dict.pop('resources')
 
             # Probes ride in the existing healthcheck column rather than a
@@ -545,6 +591,8 @@ class CapsuleController(base.Controller):
                                           new_capsule)
         new_capsule.cpu = capsule_need_cpu
         new_capsule.memory = str(capsule_need_memory)
+        if capsule_need_disk:
+            new_capsule.disk = capsule_need_disk
         new_capsule.save(context)
 
         kwargs = {}
@@ -937,6 +985,8 @@ class CapsuleController(base.Controller):
                     if item['name'] == mount['name']:
                         mount_destination = item['mountPath']
                         container_uuid = item['container_uuid']
+                        sub_path = posixpath.normpath(
+                            item.get('subPath') or '.')
                         volmapp = objects.VolumeMapping(
                             context,
                             container_path=mount_destination,
@@ -944,6 +994,8 @@ class CapsuleController(base.Controller):
                             volume_provider=volume_driver,
                             user_id=context.user_id,
                             project_id=context.project_id,
+                            read_only=bool(item.get('readOnly')),
+                            sub_path=None if sub_path == '.' else sub_path,
                             volume_id=volume_object.id)
                         requested_volumes.setdefault(container_uuid, [])
                         requested_volumes[container_uuid].append(volmapp)

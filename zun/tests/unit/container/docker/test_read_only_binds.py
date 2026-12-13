@@ -22,6 +22,7 @@ class TestReadOnlyBinds(base.TestCase):
     def _volmap(self, read_only):
         volmap = mock.Mock()
         volmap.read_only = read_only
+        volmap.sub_path = None
         return volmap
 
     def test_the_docker_bind_carries_the_mode(self):
@@ -54,7 +55,7 @@ class TestReadOnlyBinds(base.TestCase):
         with mock.patch.object(driver.CriDriver, '_get_volume_driver',
                                return_value=volume_driver):
             mounts = cri_driver._get_mounts(mock.Mock(),
-                                            [self._volmap(True)])
+                                            [self._volmap(True)], 'runc')
 
         self.assertEqual(1, len(mounts))
         self.assertTrue(mounts[0].readonly)

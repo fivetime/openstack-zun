@@ -676,6 +676,8 @@ capsule_container_resources = {
             'properties': {
                 'cpu': cpu,
                 'memory': memory,
+                # 1.73: GiB, the root filesystem's writable layer.
+                'disk': disk,
             },
             'additionalProperties': False,
         },
@@ -717,6 +719,14 @@ capsule_volume_path = {
     'type': ['string']
 }
 
+# Relative, and nowhere up: it is resolved inside the VM, which refuses the
+# same things, but by then the capsule is made and the refusal is a failure.
+capsule_volume_sub_path = {
+    'type': ['string', 'null'],
+    'maxLength': 1024,
+    'pattern': r'^(?!/)(?!(.*/)?\.\.(/|$))[^\x00]*$',
+}
+
 capsule_container_volume_list = {
     'type': ['array'],
     'items': {
@@ -725,6 +735,8 @@ capsule_container_volume_list = {
             'name': volume_name,
             'mountPath': capsule_volume_path,
             'readOnly': boolean,
+            # 1.73: what of the volume to mount, made if it is not there.
+            'subPath': capsule_volume_sub_path,
         },
         'additionalProperties': False,
         'required': ['name', 'mountPath']
@@ -903,9 +915,10 @@ capsule_empty_dir_volume = {
         # wants: speed, and content that never reaches a disk. Anything else
         # is a directory on the node.
         'medium': {'type': ['string', 'null'], 'enum': ['', 'Memory', None]},
-        # Bytes. Only meaningful for a tmpfs, where it is enforced by the
-        # kernel; on a node directory nothing here can enforce it, and
-        # pretending otherwise would be worse than saying so.
+        # Bytes. The size of the filesystem for a tmpfs, and for a directory
+        # under a runtime in [volume]guest_volume_runtimes; on a node
+        # directory nothing here can enforce it, and pretending otherwise
+        # would be worse than saying so.
         'sizeLimit': {'type': ['integer', 'null'], 'minimum': 0},
     },
     'additionalProperties': False,

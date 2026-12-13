@@ -252,6 +252,8 @@ class VolumeMapping(Base):
     read_iops = Column(Integer, nullable=True)
     write_iops = Column(Integer, nullable=True)
     read_only = Column(Boolean, nullable=True)
+    # API 1.73: what of the volume is mounted (migration b5c7d9e1f3a6).
+    sub_path = Column(String(1024), nullable=True)
     # API 1.54: a contents file's mode and owner (migration f2a3b4c5d6e7).
     file_mode = Column(Integer, nullable=True)
     file_uid = Column(BigInteger, nullable=True)

@@ -64,6 +64,37 @@ runtime finds under ``kata_direct_volumes_dir``). A runtime not listed here
 keeps the node mount and bind mount. Empty, the default, keeps every
 runtime on the node mount.
 """),
+    cfg.ListOpt('guest_volume_runtimes',
+                default=[],
+                help="""
+Runtimes whose capsules keep their scratch directories inside the VM.
+
+An emptyDir is otherwise a directory on the node, shared into the VM of the
+capsule. Sharing costs the node a file descriptor and some kernel memory for
+every file in it, which no limit of the capsule's accounts for. Under a
+runtime listed here an emptyDir is an image file of a fixed size, plugged
+into the VM as a disk; one with medium ``Memory`` is a tmpfs of the VM's.
+A mount of only a directory inside such a volume (``subPath``) needs this
+too.
+
+The runtime has to know direct volumes that the containers of a pod share
+(``sharedInPod``), which the Kata Containers of this fork does. Empty, the
+default, keeps every runtime on the shared directory. A capsule created
+before its runtime was listed keeps the directory it has.
+"""),
+    cfg.IntOpt('empty_dir_size',
+               default=10,
+               min=1,
+               help='The size in GiB of an emptyDir that names no sizeLimit, '
+                    'under a runtime in ``guest_volume_runtimes``. Disk is '
+                    'used as files are written, not when it is made.'),
+    cfg.IntOpt('empty_dir_max_size',
+               default=100,
+               min=1,
+               help='The largest emptyDir in GiB under a runtime in '
+                    '``guest_volume_runtimes``. The API refuses a larger '
+                    'sizeLimit where its configuration names those runtimes '
+                    'too; a node that gets one anyway makes this size.'),
     cfg.StrOpt('kata_direct_volumes_dir',
                default='/run/kata-containers/shared/direct-volumes',
                help='Where the Kata runtime looks up a direct volume by its '

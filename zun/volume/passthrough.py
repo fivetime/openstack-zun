@@ -189,6 +189,16 @@ def make_source(volume_uuid):
     return source
 
 
+def write_registration(source, info):
+    """Make a bind source and say what the Kata runtime finds under it."""
+    directory = registration_dir(source)
+    os.makedirs(source, mode=0o700, exist_ok=True)
+    os.makedirs(directory, mode=0o700, exist_ok=True)
+    _seal(source)
+    _write_atomically(os.path.join(directory, MOUNT_INFO),
+                      json.dumps(info, sort_keys=True))
+
+
 def register(volume_uuid, cinder_volume_id, devpath, read_only, fstype):
     """Tell the Kata runtime that this volume's bind source is a device.
 
@@ -197,10 +207,6 @@ def register(volume_uuid, cinder_volume_id, devpath, read_only, fstype):
     """
     device = block_device(devpath)
     source = source_path(volume_uuid)
-    directory = registration_dir(source)
-    os.makedirs(source, mode=0o700, exist_ok=True)
-    os.makedirs(directory, mode=0o700, exist_ok=True)
-    _seal(source)
     info = {
         'volume-type': VOLUME_TYPE,
         'device': device,
@@ -213,15 +219,17 @@ def register(volume_uuid, cinder_volume_id, devpath, read_only, fstype):
             'zun.device_number': _device_number(device),
         },
     }
-    _write_atomically(os.path.join(directory, MOUNT_INFO),
-                      json.dumps(info, sort_keys=True))
+    write_registration(source, info)
     LOG.info('Volume %(vol)s goes to its VM as %(dev)s (%(link)s)',
              {'vol': volume_uuid, 'dev': device, 'link': devpath})
     return source
 
 
 def unregister(volume_uuid):
-    source = source_path(volume_uuid)
+    remove_registration(source_path(volume_uuid))
+
+
+def remove_registration(source):
     shutil.rmtree(registration_dir(source), ignore_errors=True)
     try:
         _set_immutable(source, False)
@@ -231,8 +239,8 @@ def unregister(volume_uuid):
     def _complain(_function, path, exc_info):
         if not issubclass(exc_info[0], FileNotFoundError):
             LOG.warning('Could not remove %(path)s under the bind source '
-                        'of volume %(vol)s: %(e)s',
-                        {'path': path, 'vol': volume_uuid,
+                        '%(source)s: %(e)s',
+                        {'path': path, 'source': source,
                          'e': exc_info[1]})
 
     # With whatever is in it. It should hold nothing, and a source sealed

@@ -21,9 +21,12 @@ from zun.api.controllers.v1 import capsules
 from zun.common import consts
 from zun.common import exception
 from zun.common import policies
+import zun.conf
 from zun import objects
 from zun.tests.unit.api import base as api_base
 from zun.tests.unit.db import utils
+
+CONF = zun.conf.CONF
 
 
 class TestCheckCapsuleTemplate(api_base.FunctionalTest):
@@ -511,6 +514,68 @@ class TestCapsuleController(api_base.FunctionalTest):
         self.assertTrue(mock_container_create.called)
         self.assertTrue(mock_neutron_get_network.called)
         self.assertTrue(mock_create_volume.called)
+
+    def _post_with_mount(self, mount, volume):
+        params = json.dumps({'template': {
+            'kind': 'capsule', 'metadata': {'name': 'capsule-example'},
+            'spec': {
+                'containers': [{
+                    'image': 'test',
+                    'resources': {'requests': {'cpu': 1, 'memory': 1024,
+                                               'disk': 20}},
+                    'volumeMounts': [dict(mount, name='v1',
+                                          mountPath='/data')]}],
+                'volumes': [dict(volume, name='v1')]}}})
+        return self.post('/v1/capsules/', params=params,
+                         content_type='application/json', expect_errors=True)
+
+    @patch('zun.compute.api.API.container_create')
+    @patch('zun.network.neutron.NeutronAPI.get_available_network')
+    def test_create_capsule_bounds_and_mount_options(
+            self, mock_neutron_get_network, mock_container_create):
+        response = self._post_with_mount(
+            {'readOnly': True, 'subPath': 'logs//app/'}, {'emptyDir': {}})
+        self.assertEqual(202, response.status_int)
+        capsule = mock_container_create.call_args[0][1]
+        volumes = mock_container_create.call_args[1]['requested_volumes']
+        volmap = list(volumes.values())[0][0]
+        self.assertTrue(volmap.read_only)
+        self.assertEqual('logs/app', volmap.sub_path)
+        self.assertEqual(20, capsule.disk)
+        self.assertEqual(
+            [20], [member.disk for member in capsule.containers])
+
+    @patch('zun.compute.api.API.container_create')
+    @patch('zun.network.neutron.NeutronAPI.get_available_network')
+    def test_create_capsule_refuses_an_empty_dir_above_the_largest(
+            self, mock_neutron_get_network, mock_container_create):
+        above = {'sizeLimit': 101 * 1024 ** 3}
+        response = self._post_with_mount({}, {'emptyDir': above})
+        self.assertEqual(202, response.status_int)
+        CONF.set_override('guest_volume_runtimes', ['kata'], group='volume')
+        self.addCleanup(CONF.clear_override, 'guest_volume_runtimes',
+                        group='volume')
+        response = self._post_with_mount({}, {'emptyDir': above})
+        self.assertEqual(400, response.status_int)
+        self.assertIn('100 GiB', response.json['errors'][0]['detail'])
+        for allowed in ({'sizeLimit': 100 * 1024 ** 3},
+                        dict(above, medium='Memory')):
+            response = self._post_with_mount({}, {'emptyDir': allowed})
+            self.assertEqual(202, response.status_int)
+
+    @patch('zun.compute.api.API.container_create')
+    @patch('zun.network.neutron.NeutronAPI.get_available_network')
+    def test_create_capsule_refuses_sub_path_out_of_the_volume(
+            self, mock_neutron_get_network, mock_container_create):
+        for sub_path in ('/etc', '..', 'a/../../b', '../x'):
+            response = self._post_with_mount({'subPath': sub_path},
+                                             {'emptyDir': {}})
+            self.assertEqual(400, response.status_int, sub_path)
+        # Resolved on the node, a link the tenant made would lead anywhere.
+        response = self._post_with_mount({'subPath': 'a'}, {
+            'nfs': {'export': '10.0.0.1:/share'}})
+        self.assertEqual(400, response.status_int)
+        self.assertFalse(mock_container_create.called)
 
     @patch('zun.volume.cinder_api.CinderAPI.ensure_volume_usable')
     @patch('zun.volume.cinder_api.CinderAPI.search_volume')

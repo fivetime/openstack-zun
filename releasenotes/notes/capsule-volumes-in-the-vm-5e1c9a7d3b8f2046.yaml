@@ -1,0 +1,26 @@
+---
+features:
+  - |
+    Under a Kata runtime named in the new option ``[volume]
+    guest_volume_runtimes``, an ``emptyDir`` of a capsule is kept inside the
+    VM: on disk it is an image file of a fixed size, plugged into the VM as
+    a block device, and with medium ``Memory`` a tmpfs the VM mounts
+    itself. Shared from the node, as it is otherwise, it costs the node a
+    file descriptor and kernel memory for every file in it, which no limit
+    of the capsule's accounts for. ``sizeLimit`` is now a size the
+    filesystem has, up to ``[volume] empty_dir_max_size``; without one it is
+    ``[volume] empty_dir_size``.
+  - |
+    API version 1.73: a container in a capsule template can name the size of
+    the writable layer of its root filesystem, ``disk`` in
+    ``resources.requests``, and mount a directory or file of a volume with
+    ``subPath`` in ``volumeMounts``. A container of a capsule that names no
+    disk gets ``default_disk`` where the node can enforce it.
+upgrade:
+  - |
+    A database migration adds ``sub_path`` to ``volume_mapping``.
+fixes:
+  - |
+    ``readOnly`` of a ``volumeMounts`` entry in a capsule template was
+    accepted and ignored: the container could write to the volume. The mount
+    is now read-only.

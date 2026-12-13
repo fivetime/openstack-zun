@@ -603,6 +603,9 @@ class Manager(periodic_task.PeriodicTasks):
         raise exception.Conflict(msg)
 
     def _check_support_disk_quota(self, context, container):
+        if isinstance(container, objects.Capsule):
+            self._check_members_disk_quota(context, container)
+            return
         driver = self._get_driver(container)
         base_device_size = driver.get_host_default_base_size()
         if base_device_size:
@@ -650,6 +653,26 @@ class Manager(periodic_task.PeriodicTasks):
         if driver.node_support_disk_quota() and not container.disk:
             container.disk = CONF.default_disk
             return
+
+    def _check_members_disk_quota(self, context, capsule):
+        """As for a container, for each container in the capsule.
+
+        The capsule has no filesystem of its own, so its disk is the sum of
+        theirs.
+        """
+        members = (list(capsule.init_containers or []) +
+                   list(capsule.containers or []))
+        if not self._get_driver(capsule).node_support_disk_quota():
+            if any(member.disk for member in members):
+                msg = _('Your host does not support disk quota feature.')
+                self._fail_container(context, capsule, msg, unset_host=True)
+                raise exception.Invalid(msg)
+            return
+        for member in members:
+            if not member.disk:
+                member.disk = CONF.default_disk
+                member.save(context)
+        capsule.disk = sum(member.disk or 0 for member in members)
 
     def container_create(self, context, limits, requested_networks,
                          requested_volumes, container, run, pci_requests=None):

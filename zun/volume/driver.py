@@ -21,6 +21,7 @@ from oslo_log import log as logging
 from oslo_serialization import jsonutils
 from oslo_utils import excutils
 from oslo_utils import fileutils
+from oslo_utils import units
 from stevedore import driver as stevedore_driver
 
 from zun.common import exception
@@ -32,6 +33,7 @@ import zun.conf
 from zun.volume import at_start
 from zun.volume import cinder_api
 from zun.volume import cinder_workflow
+from zun.volume import guest_volume
 from zun.volume import passthrough
 
 LOG = logging.getLogger(__name__)
@@ -194,40 +196,20 @@ class EmptyDir(VolumeDriver):
 
     @validate_volume_provider(supported_providers)
     def attach(self, context, volmap):
-        path = self._path(volmap)
-        fileutils.ensure_tree(path)
-        os.chmod(path, self.MODE)
-        if self._medium(volmap) != 'Memory':
-            # A directory on the node. Nothing here can enforce a size limit
-            # on it, and the caller was told so rather than being given one
-            # that does not hold.
-            return
+        """Nothing yet: which kind it is depends on who will mount it.
 
-        # A capsule's containers each get their own mapping to the same
-        # volume, so this runs once per container that mounts it. Mounting a
-        # tmpfs over itself would fail the second time and take the capsule
-        # with it.
-        if os.path.ismount(path):
-            return
-
-        # tmpfs: what a caller asking for Memory wants -- speed, and content
-        # that never reaches a disk. The size limit is real here because the
-        # kernel enforces it.
-        opts = ['mode=%o' % self.MODE]
-        limit = self._size_limit(volmap)
-        if limit:
-            opts.append('size=%d' % limit)
-        utils.execute('mount', '-t', 'tmpfs', '-o', ','.join(opts),
-                      'tmpfs', path, run_as_root=True)
+        The directory, or what stands for it, is made by the first mount.
+        """
 
     def _detach(self, volmap):
+        guest_volume.unregister(volmap.volume.uuid)
         path = self._path(volmap)
-        if self._medium(volmap) == 'Memory':
+        if os.path.ismount(path):
             try:
                 utils.execute('umount', path, run_as_root=True)
             except Exception as e:
-                # Already gone, or never mounted. Removing the directory is
-                # still right; leaving it would leak one per capsule.
+                # Removing the directory is still right; leaving it would
+                # leak one per capsule.
                 LOG.debug("Could not unmount %(path)s: %(err)s",
                           {'path': path, 'err': e})
         if os.path.exists(path):
@@ -243,7 +225,56 @@ class EmptyDir(VolumeDriver):
 
     @validate_volume_provider(supported_providers)
     def bind_mount(self, context, volmap):
-        return self._path(volmap), volmap.container_path
+        """The directory on the node, made if this is its first mount."""
+        path = self._path(volmap)
+        fileutils.ensure_tree(path)
+        if os.path.ismount(path):
+            # Another container of the capsule got here first. Mounting a
+            # tmpfs over itself would hide what it has written.
+            return path, volmap.container_path
+        os.chmod(path, self.MODE)
+        if self._medium(volmap) == 'Memory':
+            # tmpfs: what a caller asking for Memory wants -- speed, and
+            # content that never reaches a disk. The size limit is real here
+            # because the kernel enforces it. On a directory on the node
+            # nothing can.
+            opts = ['mode=%o' % self.MODE]
+            limit = self._size_limit(volmap)
+            if limit:
+                opts.append('size=%d' % limit)
+            utils.execute('mount', '-t', 'tmpfs', '-o', ','.join(opts),
+                          'tmpfs', path, run_as_root=True)
+        return path, volmap.container_path
+
+    @validate_volume_provider(supported_providers)
+    def guest_mount(self, context, volmap):
+        """The bind source that stands for this volume inside the VM.
+
+        None for one that was made on the node, before its runtime was said
+        to take it: its files are there, and other containers of the capsule
+        may have it mounted. It stays a directory on the node.
+        """
+        path = self._path(volmap)
+        sub_path = getattr(volmap, 'sub_path', None)
+        limit = self._size_limit(volmap)
+        if self._medium(volmap) == 'Memory':
+            if os.path.isdir(path):
+                return None
+            return guest_volume.register_tmpfs(
+                volmap.volume.uuid, volmap.uuid, self.MODE, size=limit,
+                sub_path=sub_path)
+        with lockutils.lock('zun-empty-dir-%s' % volmap.volume.uuid):
+            image = os.path.join(path, guest_volume.IMAGE)
+            if not os.path.isdir(path):
+                asked = limit or CONF.volume.empty_dir_size * units.Gi
+                largest = CONF.volume.empty_dir_max_size * units.Gi
+                guest_volume.make_image(
+                    path, guest_volume.image_size(min(asked, largest)),
+                    self.MODE)
+            elif not os.path.isfile(image):
+                return None
+        return guest_volume.register_disk(
+            volmap.volume.uuid, volmap.uuid, image, sub_path=sub_path)
 
     def is_volume_available(self, context, volmap):
         return True, False

@@ -616,3 +616,21 @@ user documentation.
   waits for. A start that could not attach a volume leaves the container
   in ``Created`` with the reason, to be started again. Once attached, the
   volume is held until the container is deleted, as before.
+
+1.73
+----
+
+  Bound what a container of a capsule can store, and mount part of a volume.
+
+  ``resources.requests`` of a container in a capsule template takes
+  ``disk``, in GiB: the size of the writable layer of its root filesystem.
+  Without it the default of the node applies, as it does for a container.
+
+  A ``volumeMounts`` entry takes ``subPath``: a directory or a file in the
+  volume, relative to its root, to be mounted in place of the whole. A
+  directory that is not there is made. It applies to ``emptyDir`` and
+  ``cinder`` volumes, on a node that keeps them inside the VM of the
+  capsule.
+
+  ``readOnly`` of a ``volumeMounts`` entry was accepted and ignored. The
+  mount is now read-only, whatever the version asked for.
