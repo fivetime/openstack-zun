@@ -1,0 +1,7 @@
+---
+fixes:
+  - |
+    A create that placement refuses on one node, because another create has
+    just filled it, goes on to the next node, and one that ran into a
+    concurrent update is tried again. Either failed the container at once:
+    the HTTP client raised what the code after it was written to read.

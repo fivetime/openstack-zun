@@ -11,11 +11,16 @@
 #    under the License.
 
 import copy
+import http.server
+import json
+import threading
 import time
 from unittest import mock
 
 import fixtures
 from keystoneauth1 import exceptions as ks_exc
+from keystoneauth1 import session
+from keystoneauth1 import token_endpoint
 import os_resource_classes as orc
 from oslo_serialization import jsonutils
 from oslo_utils.fixture import uuidsentinel as uuids
@@ -117,6 +122,72 @@ class SchedulerReportClientTestCase(base.TestCase):
                 self.fail("Provider with name or UUID %s doesn't have "
                           "attribute %s (expected value: %s)" %
                           (name_or_uuid, attr, expected))
+
+
+class TestClaimOverHTTP(base.TestCase):
+    """A claim placement refuses, through the HTTP client that is used.
+
+    With the client mocked a refusal is whatever the mock returns. The real
+    one raised, and nothing written for a refusal ever ran.
+    """
+
+    def setUp(self):
+        super(TestClaimOverHTTP, self).setUp()
+        self.context = context.get_admin_context()
+        self.answers = answers = []
+        self.asked = asked = []
+
+        class Placement(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_PUT(self):
+                self.rfile.read(int(self.headers['Content-Length']))
+                asked.append(self.path)
+                status, code = answers.pop(0)
+                body = b'' if status == 204 else json.dumps({'errors': [
+                    {'status': status, 'code': code,
+                     'detail': 'Unable to create allocation'}]}).encode()
+                self.send_response(status)
+                self.send_header('Content-Type', 'application/json')
+                self.send_header('Content-Length', str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Placement)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        keystone = mock.Mock(
+            session=session.Session(),
+            auth=token_endpoint.Token(
+                'http://127.0.0.1:%d' % server.server_port, 'token'))
+        with mock.patch('zun.common.clients.OpenStackClients.keystone',
+                        return_value=keystone):
+            self.client = report.SchedulerReportClient()
+        patcher = mock.patch.object(report.time, 'sleep')
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def _claim(self):
+        return self.client.claim_resources(
+            self.context, uuids.consumer,
+            {'allocations': {uuids.cn: {'resources': {'DISK_GB': 113}}}},
+            uuids.project, uuids.user,
+            allocation_request_version=report.INTREE_AC_VERSION)
+
+    def test_a_node_that_is_full_is_a_no(self):
+        # Filled by another since the candidates were read. The scheduler
+        # goes on to the next node on a no, and on nothing else.
+        self.answers.append((409, 'placement.undefined_code'))
+        self.assertFalse(self._claim())
+        self.assertEqual(['/allocations/%s' % uuids.consumer], self.asked)
+
+    def test_a_race_in_placement_is_tried_again(self):
+        self.answers.extend([(409, 'placement.concurrent_update'),
+                             (204, None)])
+        self.assertTrue(self._claim())
+        self.assertEqual(2, len(self.asked))
 
 
 class TestPutAllocations(SchedulerReportClientTestCase):

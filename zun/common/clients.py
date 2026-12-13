@@ -140,6 +140,10 @@ class OpenStackClients(object):
         self._placement_ks_filter = {'service_type': 'placement',
                                      'region_name': region_name,
                                      'interface': endpoint_type}
-        self._placement = ka_adapter.Adapter().load_from_options(**kwargs)
+        # What placement refuses is an answer, read from the status code by
+        # every caller: a node that is full, a race to try again. Raised, as
+        # the default is, it failed the create there and then.
+        self._placement = ka_adapter.Adapter().load_from_options(
+            raise_exc=False, **kwargs)
 
         return self._placement, self._placement_ks_filter
