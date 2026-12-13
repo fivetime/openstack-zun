@@ -770,8 +770,8 @@ capsule-restartPolicy-request:
 capsule-runtime:
   description: |
     The runtime handler the capsule runs under. Reported back so a caller can
-    see that the tier it asked for is the tier it got -- a request that fell
-    back to the node default is otherwise indistinguishable from one that was
+    see that the tier it asked for is the tier it got -- a request that was
+    ignored or fell back to the node default is otherwise indistinguishable from one that was
     honoured.
   in: body
   required: false
@@ -780,6 +780,10 @@ capsule-runtime-request:
   description: |
     The runtime handler this capsule runs under -- the isolation tier. Absent
     means the compute node's configured default.
+
+    Taken from those the ``capsule:create:runtime`` policy allows, by default
+    administrators. From anyone else it is ignored: the capsule is created and
+    runs under the node's default, and the response says so.
 
     ⚠️ Not validated here. Which handlers exist is each compute node's own
     truth, reported by its runtime, and the scheduler refuses hosts that do

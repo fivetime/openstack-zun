@@ -1217,7 +1217,7 @@ kubezoo-deploy 反馈原生 sidecar 跑不起来且能被滥用,查下来是几�
   `CapsuleInitContainer(**dict)`。现在和 `containers` 同一份 schema,多余字段 400。
 - **`securityContext.privileged`**:用户定 zun 保持中性,像 kubelet+containerd,允不允许由部署的 oslo.policy 决定。
   新规则 `capsule:create:privileged`,默认只给管理员,拒绝发生在写任何记录之前。存进容器已有的 `privileged` 字段。
-  沙箱也要标 privileged(`_has_privileged_member`),否则 containerd 拒绝。⚠️ zun 不限制胶囊运行时(用户定,由上层控制)。
+  沙箱也要标 privileged(`_has_privileged_member`),否则 containerd 拒绝。胶囊运行时原来不限制(11-01 用户定由上层控制),2026-12-13 起租户写的被忽略,见 §4.26.1。
 - **删除被创建堵住**:创建等 init 时持胶囊的锁,删除排队;每个 init 单独算 3600 秒,轮询间隔不封顶翻倍,单个实际约
   68 分钟(推算)。现在 `manager.container_delete` 在 spawn 之前调 `abandon_create`(RPC 线程里,线程池满也不受影响),
   等待循环和每个成员创建前检查,抛 `CapsuleCreateAbandoned`,走已有的 `_undo_create`,再由排队的删除收尾。
@@ -1234,6 +1234,13 @@ kubezoo-deploy 反馈原生 sidecar 跑不起来且能被滥用,查下来是几�
   改前实测:init 顶层 `privileged` API 放行,但 containerd 报 "no privileged container allowed in sandbox",没跑起来。
 - 已知:失败的 init 成员记录停在 Creating、退出码只在胶囊状态原因里;打断时日志是 ERROR 带栈(预期路径,只是吵)。
 - 后续见 §4.27。
+
+#### 4.26.1 胶囊运行时由平台决定(2026-12-13 用户定)
+
+胶囊模板的 `runtime`(dbb9d8be 加的)原来不检查权限,租户写 `runc` 就拿到一个和宿主机共用内核的胶囊;Docker 容器的同名字段
+一直有 `container:create:runtime`(默认管理员)。新规则 `capsule:create:runtime`,默认管理员。**没有权限时是忽略,不是 403**:
+kubezun 把 Pod 的 `runtimeClassName` 原样带过来,拒绝会让带这个字段的 Pod 建不出来。胶囊照常创建,用节点的
+`container_runtime`,返回里的 `runtime` 是实际用的那个。没有新微版本,只改 zun-api,无迁移。
 
 ### 4.27 胶囊按 pod 的方式启动:init 退避重试、原生 sidecar、重建不占巡检(API 1.62,2026-11-01)
 

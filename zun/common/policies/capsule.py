@@ -47,6 +47,19 @@ rules = [
             }
         ]
     ),
+    policy.DocumentedRuleDefault(
+        name=CAPSULE % 'create:runtime',
+        check_str=base.RULE_ADMIN_API,
+        description=('Create a capsule under the runtime the template names. '
+                     'For anyone else the name is ignored and the capsule '
+                     'runs under the runtime of the node that takes it.'),
+        operations=[
+            {
+                'path': '/v1/capsules/',
+                'method': 'POST'
+            }
+        ]
+    ),
     # FIXME(lbragstad): This API call isn't actually listed in zun's API
     # reference:
     # https://docs.openstack.org/api-ref/application-container/

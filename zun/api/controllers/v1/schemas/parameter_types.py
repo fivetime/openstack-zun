@@ -1011,7 +1011,8 @@ capsule_template = {
         # Which runtime handler runs this capsule -- the isolation and rootfs
         # tier. The Capsule object has carried the column since v1.19; the
         # template simply never had a way to say it, so every capsule fell to
-        # the node default and a pod's runtimeClassName was silently dropped.
+        # the node default, an administrator's too. Policy decides whose is
+        # taken (capsule:create:runtime); anybody else's is ignored.
         "runtime": runtime,
     },
     "additionalProperties": False,

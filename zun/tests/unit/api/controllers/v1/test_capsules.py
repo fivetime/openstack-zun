@@ -294,6 +294,35 @@ class TestCapsuleController(api_base.FunctionalTest):
 
     @patch('zun.compute.api.API.container_create')
     @patch('zun.network.neutron.NeutronAPI.get_available_network')
+    def _runtime_of_a_capsule(self, mock_neutron_get_network,
+                              mock_container_create):
+        response = self.post_json(
+            '/capsules/',
+            {'template': {'kind': 'capsule', 'runtime': 'runc',
+                          'spec': {'containers': [{'image': 'test'}]},
+                          'metadata': {'name': 'capsule-example'}}})
+        self.assertEqual(202, response.status_int)
+        self.assertEqual(mock_container_create.call_args[0][1].runtime,
+                         response.json['runtime'])
+        return response.json['runtime']
+
+    def test_the_runtime_a_tenant_names_is_ignored(self):
+        self.policy.set_rules({'capsule:create': '@',
+                               'capsule:create:runtime': '!'})
+        self.assertIsNone(self._runtime_of_a_capsule())
+
+    def test_the_runtime_an_admin_names_is_used(self):
+        self.policy.set_rules({'capsule:create': '@',
+                               'capsule:create:runtime': '@'})
+        self.assertEqual('runc', self._runtime_of_a_capsule())
+
+    def test_runtime_rule_defaults_to_admin(self):
+        rules = {r.name: r.check_str for r in policies.list_rules()}
+        self.assertEqual('rule:context_is_admin',
+                         rules.get('capsule:create:runtime'))
+
+    @patch('zun.compute.api.API.container_create')
+    @patch('zun.network.neutron.NeutronAPI.get_available_network')
     def test_create_capsule_init_container_is_validated(
             self, mock_neutron_get_network, mock_container_create):
         # The same fields as a main container: unlisted in the schema, these

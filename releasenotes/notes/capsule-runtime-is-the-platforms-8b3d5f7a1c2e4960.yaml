@@ -1,0 +1,13 @@
+---
+security:
+  - |
+    The ``runtime`` of a capsule template is taken only from those the new
+    ``capsule:create:runtime`` policy rule allows, administrators by default.
+    Anybody could name one, ``runc`` among them, and so leave the isolation
+    the platform gives its containers. ``container:create:runtime`` has always
+    guarded the same field of a container.
+upgrade:
+  - |
+    A capsule created without that permission runs under the compute node's
+    ``container_runtime`` whatever its template names. The name is ignored
+    rather than refused.

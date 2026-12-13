@@ -423,13 +423,17 @@ class CapsuleController(base.Controller):
         new_capsule.security_groups = self._resolve_security_groups(
             context, template_json.get('securityGroups'))
 
-        # The tier the caller asked for; absent means the node's configured
-        # default, the same contract as the Container API's runtime field.
-        # Not checked here: the scheduler's RuntimeFilter places the capsule
+        # What keeps a capsule from the node is the platform's to choose, not
+        # the tenant's: runc would hand it the host's kernel. The name is
+        # ignored rather than refused, for a pod written elsewhere carries a
+        # runtimeClassName and has to run all the same. Absent means the
+        # node's configured default.
+        # The name itself is not checked: RuntimeFilter places the capsule
         # on a host whose capsule driver reports the handler (the host's
         # capsule_runtimes, not its container runtimes), and a name no host
         # offers is NoValidHost.
-        if template_json.get('runtime'):
+        if template_json.get('runtime') and policy.enforce(
+                context, "capsule:create:runtime", do_raise=False):
             new_capsule.runtime = template_json['runtime']
 
         requested_networks_info = template_json.get('nets', [])
