@@ -1,0 +1,8 @@
+---
+features:
+  - |
+    Under a runtime in ``[volume] guest_volume_runtimes`` a Cinder volume of
+    a capsule is connected by the node and plugged into the VM, which mounts
+    it; the node does not. ``extend_volume`` grows the filesystem in the VM,
+    asking the runtime at its management socket under the new option
+    ``[volume] kata_sandboxes_dir``.
