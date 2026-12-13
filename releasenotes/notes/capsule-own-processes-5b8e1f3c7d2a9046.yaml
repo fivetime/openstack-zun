@@ -5,5 +5,6 @@ upgrade:
     as a Kubernetes pod's containers have by default. They used to share one:
     a container saw the processes of the others, and killing process 1 ended
     the whole capsule. A container's own program is now its process 1, which
-    has no default action for signals it does not handle. Capsules that run
+    has no default action for signals it does not handle; Kata's agent sends
+    such a one SIGKILL when it is to stop. Capsules that run
     already keep what they have until a container of theirs is recreated.
