@@ -13,6 +13,7 @@
 
 import copy
 import datetime
+import os
 import platform
 import re
 import sys
@@ -203,7 +204,10 @@ class BaseDriver(object):
         return os_capability_linux.LinuxHost().get_host_mem()
 
     def get_total_disk_for_container(self):
-        disk_usage = psutil.disk_usage('/')
+        # The filesystem tenants fill, which is not always the system's.
+        path = CONF.volume.empty_dir_image_dir
+        disk_usage = psutil.disk_usage(
+            path if path and os.path.isdir(path) else '/')
         total_disk = disk_usage.total / 1024 ** 3
         # TODO(hongbin): deprecate reserve_disk_for_image in flavor of
         # reserved_host_disk_mb

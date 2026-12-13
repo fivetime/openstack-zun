@@ -27,6 +27,7 @@ from oslo_utils import units
 from zun.common import exception
 import zun.conf
 from zun.container.cri import driver as cri_driver
+from zun.container import driver as container_driver
 from zun.tests import base
 from zun.volume import driver as volume_driver
 from zun.volume import guest_volume
@@ -100,6 +101,35 @@ class TestEmptyDirInGuest(_Base):
             size = os.path.getsize(self.image)
             self.assertTrue(low < size < high, size)
             self.driver.detach(None, self._volmap())
+
+    @mock.patch('zun.container.driver.psutil.disk_usage')
+    def test_the_disk_reported_is_the_one_they_are_on(self, mock_usage):
+        mock_usage.return_value = mock.Mock(total=1000 * units.Gi)
+        node = container_driver.BaseDriver.__new__(container_driver.BaseDriver)
+        node.get_total_disk_for_container()
+        mock_usage.assert_called_with('/')
+        self.config(empty_dir_image_dir=self.root, group='volume')
+        self.assertEqual(1000, node.get_total_disk_for_container()[0])
+        mock_usage.assert_called_with(self.root)
+
+    def test_images_go_where_they_are_told_to(self):
+        before = self._volmap()
+        self.driver.guest_mount(None, before)
+        images = os.path.join(self.root, 'data-disk')
+        self.config(empty_dir_image_dir=images, group='volume')
+        # One made before stays where it is, with what is in it.
+        source = self.driver.guest_mount(None, before)
+        self.assertEqual(self.image, self._registration(source)['device'])
+        self.driver.detach(None, before)
+        self.assertFalse(os.path.exists(self.image))
+
+        source = self.driver.guest_mount(None, self._volmap())
+        image = os.path.join(images, VOL, guest_volume.IMAGE)
+        self.assertEqual(image, self._registration(source)['device'])
+        self.assertTrue(os.path.isfile(image))
+        self.assertFalse(os.path.exists(self.image))
+        self.driver.detach(None, self._volmap())
+        self.assertEqual([], os.listdir(images))
 
     def test_containers_of_the_capsule_get_the_same_image(self):
         a = self.driver.guest_mount(None, self._volmap(MAPPING_A))

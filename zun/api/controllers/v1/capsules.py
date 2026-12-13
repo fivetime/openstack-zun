@@ -12,6 +12,7 @@
 #    License for the specific language governing permissions and limitations
 #    under the License.
 
+import math
 import posixpath
 import re
 import shlex
@@ -44,6 +45,7 @@ from zun.container import driver
 from zun.network import neutron
 from zun import objects
 from zun.volume import cinder_api as cinder
+from zun.volume import guest_volume
 
 
 CONF = zun.conf.CONF
@@ -302,6 +304,35 @@ class CapsuleController(base.Controller):
                         'name': volume.get('name'), 'size': largest})
 
     @staticmethod
+    def _disk_not_in_requests(volumes_spec, containers_spec):
+        """GiB the capsule can fill besides the `disk` its containers ask for.
+
+        An emptyDir on disk, and the root filesystem of a container that
+        names no size: both are files on the node's disk that grow up to a
+        size known here. Asked of the scheduler with the rest, or enough of
+        them would fill the disk of everything else on the node. What an
+        emptyDir comes to includes its filesystem's own structures.
+
+        Only where these have a size at all, see _check_empty_dirs.
+        """
+        if not CONF.volume.guest_volume_runtimes:
+            return 0
+        total = 0
+        for volume in volumes_spec or []:
+            options = volume.get('emptyDir')
+            if options is None or options.get('medium') == 'Memory':
+                continue
+            limit = (int(options.get('sizeLimit') or 0) or
+                     CONF.volume.empty_dir_size * units.Gi)
+            total += math.ceil(guest_volume.image_size(limit) / units.Gi)
+        for container_spec in containers_spec:
+            asked = ((container_spec.get('resources') or {})
+                     .get('requests') or {})
+            if not asked.get('disk'):
+                total += CONF.default_disk or 0
+        return total
+
+    @staticmethod
     def _check_sub_paths(volumes_spec, containers_spec):
         """Refuse subPath where the node would have to resolve it.
 
@@ -472,6 +503,8 @@ class CapsuleController(base.Controller):
                                   peak_memory)
 
         merged_containers_spec = init_containers_spec + containers_spec
+        capsule_need_disk += self._disk_not_in_requests(
+            volumes_spec, merged_containers_spec)
         for container_spec in merged_containers_spec:
             if container_spec.get('image_pull_policy'):
                 if not policy.enforce(

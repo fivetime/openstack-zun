@@ -657,8 +657,8 @@ class Manager(periodic_task.PeriodicTasks):
     def _check_members_disk_quota(self, context, capsule):
         """As for a container, for each container in the capsule.
 
-        The capsule has no filesystem of its own, so its disk is the sum of
-        theirs.
+        The capsule has no filesystem of its own: its disk is the sum of
+        theirs, or the more the API has had placed for its scratch volumes.
         """
         members = (list(capsule.init_containers or []) +
                    list(capsule.containers or []))
@@ -672,7 +672,8 @@ class Manager(periodic_task.PeriodicTasks):
             if not member.disk:
                 member.disk = CONF.default_disk
                 member.save(context)
-        capsule.disk = sum(member.disk or 0 for member in members)
+        capsule.disk = max(capsule.disk or 0,
+                           sum(member.disk or 0 for member in members))
 
     def container_create(self, context, limits, requested_networks,
                          requested_volumes, container, run, pci_requests=None):

@@ -84,6 +84,11 @@ The runtime has to know direct volumes that the containers of a pod share
 default, keeps every runtime on the shared directory. A capsule created
 before its runtime was listed keeps the directory it has.
 """),
+    cfg.StrOpt('empty_dir_image_dir',
+               help='Where the disks of emptyDir volumes are made that go '
+                    'into a VM. They grow with what tenants write: name a '
+                    'directory on a filesystem the node can live without. '
+                    'volume_dir when not set.'),
     cfg.IntOpt('empty_dir_size',
                default=10,
                min=1,

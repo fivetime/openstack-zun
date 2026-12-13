@@ -1,0 +1,13 @@
+---
+features:
+  - |
+    New option ``[volume] empty_dir_image_dir``: where the disks of emptyDir
+    volumes are made that go into a VM. They are made in ``volume_dir`` when
+    it is not set. A node reports the size of the filesystem it is on.
+fixes:
+  - |
+    Where ``[volume] guest_volume_runtimes`` is set for the API, a capsule is
+    placed by all the disk it can fill: its emptyDir volumes on disk, and
+    ``default_disk`` for each container that names no size, besides what its
+    containers ask for. Enough scratch volumes could fill a node's disk
+    before, with the scheduler none the wiser.

@@ -212,8 +212,9 @@ class EmptyDir(VolumeDriver):
                 # leak one per capsule.
                 LOG.debug("Could not unmount %(path)s: %(err)s",
                           {'path': path, 'err': e})
-        if os.path.exists(path):
-            shutil.rmtree(path, ignore_errors=True)
+        for left in {path, self._image_dir(volmap)}:
+            if os.path.exists(left):
+                shutil.rmtree(left, ignore_errors=True)
 
     @validate_volume_provider(supported_providers)
     def detach(self, context, volmap):
@@ -255,15 +256,18 @@ class EmptyDir(VolumeDriver):
         may have it mounted. It stays a directory on the node.
         """
         path = self._path(volmap)
+        before = os.path.isdir(path)
         sub_path = getattr(volmap, 'sub_path', None)
         limit = self._size_limit(volmap)
         if self._medium(volmap) == 'Memory':
-            if os.path.isdir(path):
+            if before:
                 return None
             return guest_volume.register_tmpfs(
                 volmap.volume.uuid, volmap.uuid, self.MODE, size=limit,
                 sub_path=sub_path)
         with lockutils.lock('zun-empty-dir-%s' % volmap.volume.uuid):
+            if not before:
+                path = self._image_dir(volmap)
             image = os.path.join(path, guest_volume.IMAGE)
             if not os.path.isdir(path):
                 asked = limit or CONF.volume.empty_dir_size * units.Gi
@@ -285,6 +289,12 @@ class EmptyDir(VolumeDriver):
     @staticmethod
     def _path(volmap):
         return mount.get_mountpoint(volmap.volume.uuid)
+
+    @staticmethod
+    def _image_dir(volmap):
+        return os.path.join(
+            CONF.volume.empty_dir_image_dir or CONF.volume.volume_dir,
+            volmap.volume.uuid)
 
     @staticmethod
     def _options(volmap):

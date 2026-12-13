@@ -1370,6 +1370,8 @@ Zun→Kata direct-volume 通道,见 DESIGN §8.2 P3)。
   - 已经在宿主上的旧目录/旧挂载保持原样,不会中途切换。
   - 新字段:`resources.requests.disk`(容器根目录可写层 GiB,不写用 `default_disk`)、`volumeMounts[].subPath`(在 VM 内解析;`file`/`nfs` 卷回 400,因为在宿主上解析等于让租户选宿主路径)。`volumeMounts[].readOnly` 以前收下不生效,现在生效。
   - ⚠️ 配合 Kata 的 `copy_writable_files = true`:可写的单个文件挂载(/etc/hosts、/etc/resolv.conf、/etc/hostname)改成拷进 VM,否则容器能往里追加把宿主磁盘写满(测试床实测)。拷进去之后宿主上的修改在容器里看不到,所以会被 `update_file` 更新的文件必须只读挂载。
+  - 磁盘上限进调度:`capsule.disk` = 各容器的 `disk`(没写按 `default_disk`)+ 每个磁盘型 emptyDir 的镜像大小(含文件系统开销,10 GiB 算 12),由 placement 的 DISK_GB 按节点拦住。以前 emptyDir 和默认可写层都不计,几个 100 GiB 的 emptyDir 就能写满节点磁盘(kubezun-dev 读代码发现)。⚠️ 只在 API 的配置列了 `guest_volume_runtimes` 时计。⚠️ 只有节点上限,胶囊不受项目配额约束(配额只统计 Docker 容器)。
+  - `[volume] empty_dir_image_dir`:镜像放哪个目录,默认 `volume_dir`。镜像随租户写入增长,应放在节点输得起的数据盘;CRI 节点上报的磁盘总量也按它所在的盘算。换目录后旧卷留在原处。
   - ⚠️ 上线顺序:默认 runtime 没进 `guest_volume_runtimes` 之前,不能让租户用 `subPath`(胶囊会 Error)。
   - NFS(RWX)仍走共享目录,未解决。
 - **CRI 路径每个容器有自己的 PID 空间(2026-12-13,kubezun-dev 发现):** CRI 不设就是全 Pod 共享,1 号进程是沙箱的 pause,租户在任一容器里 `kill 1` 整台 VM 退出(实测约 135 秒才重建),容器之间还能互相看见、互发信号。kubelet 对 v1 Pod 显式设 CONTAINER,现在 `_get_sandbox_config` 和 `_linux_security_context` 也都设。业务进程变成自己的 1 号,内核会忽略它没装处理函数的信号;Kata 的 agent 对这种进程把 SIGTERM 换成 SIGKILL,停止不会等到超时(测试床实测 0 秒),其他 runtime(runsc/crun)未测。容器里 `kill -9 1` 无效,单个容器停掉只重建它自己,VM 不变(测试床实测)。已在跑的容器到重建时才变。没有 `shareProcessNamespace` 字段,要共享得另加。

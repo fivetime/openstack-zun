@@ -32,7 +32,7 @@ class TestCapsuleDisk(base.TestCase):
         self.driver = mock.Mock()
         self.manager._get_driver = mock.Mock(return_value=self.driver)
         self.manager._fail_container = mock.Mock()
-        self.capsule = objects.Capsule()
+        self.capsule = objects.Capsule(disk=None)
         self.members = [mock.Mock(disk=0), mock.Mock(disk=3),
                         mock.Mock(disk=None)]
         self.capsule.init_containers = []
@@ -52,6 +52,12 @@ class TestCapsuleDisk(base.TestCase):
         self.assertEqual(23, self.capsule.disk)
         self.members[0].save.assert_called_once_with(None)
         self.members[1].save.assert_not_called()
+
+    def test_what_was_placed_for_scratch_volumes_is_kept(self):
+        self.driver.node_support_disk_quota.return_value = True
+        self.capsule.disk = 138
+        self._check()
+        self.assertEqual(138, self.capsule.disk)
 
     def test_a_node_that_cannot_refuses_what_was_asked_for(self):
         self.driver.node_support_disk_quota.return_value = False

@@ -531,6 +531,42 @@ class TestCapsuleController(api_base.FunctionalTest):
 
     @patch('zun.compute.api.API.container_create')
     @patch('zun.network.neutron.NeutronAPI.get_available_network')
+    def test_what_a_capsule_can_fill_is_placed_with_it(
+            self, mock_neutron_get_network, mock_container_create):
+        # A node's disk holds all of it, whoever asked for how much.
+        def disk(volumes, requests):
+            params = json.dumps({'template': {
+                'kind': 'capsule', 'metadata': {'name': 'capsule-example'},
+                'spec': {
+                    'containers': [
+                        {'image': 'test', 'resources': {'requests': dict(
+                            {'cpu': 1, 'memory': 1024}, **r)},
+                         'volumeMounts': [
+                             {'name': v['name'], 'mountPath': '/' + v['name']}
+                             for v in volumes]}
+                        for r in requests],
+                    'volumes': volumes}}})
+            self.assertEqual(202, self.post(
+                '/v1/capsules/', params=params,
+                content_type='application/json').status_int)
+            return mock_container_create.call_args[0][1].disk
+
+        gib = 1024 ** 3
+        volumes = [{'name': 'a', 'emptyDir': {}},
+                   {'name': 'b', 'emptyDir': {'sizeLimit': 100 * gib}},
+                   {'name': 'c', 'emptyDir': {'medium': 'Memory'}}]
+        CONF.set_override('default_disk', 10)
+        # Where a scratch directory has no size there is none to count.
+        self.assertEqual(20, disk(volumes, [{'disk': 20}, {}]))
+        CONF.set_override('guest_volume_runtimes', ['kata-qemu'],
+                          group='volume')
+        # 10 GiB and 100 GiB of files come to 12 and 103 with what their
+        # filesystems need.
+        self.assertEqual(20 + 10 + 12 + 103, disk(volumes, [{'disk': 20}, {}]))
+        self.assertEqual(10, disk([], [{}]))
+
+    @patch('zun.compute.api.API.container_create')
+    @patch('zun.network.neutron.NeutronAPI.get_available_network')
     def test_create_capsule_bounds_and_mount_options(
             self, mock_neutron_get_network, mock_container_create):
         response = self._post_with_mount(
