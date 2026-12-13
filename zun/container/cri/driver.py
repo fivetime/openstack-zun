@@ -1720,6 +1720,18 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
         mounts.append(api_pb2.Mount(container_path=hostsfile.CONTAINER_PATH,
                                     host_path=path, readonly=readonly))
 
+    def uses_block_passthrough(self, container, volume_mapping):
+        """A Cinder volume under a runtime that takes it into its VM.
+
+        A volume the node has mounted stays as it is until it is attached
+        anew.
+        """
+        return (volume_mapping.volume_provider == 'cinder' and
+                (container.runtime or CONF.container_runtime) in
+                CONF.volume.guest_volume_runtimes and
+                not self._get_volume_driver(volume_mapping).is_node_mounted(
+                    None, volume_mapping))
+
     def _get_mounts(self, context, volmaps, runtime):
         """Where each volume is on the node, or what stands for it there.
 

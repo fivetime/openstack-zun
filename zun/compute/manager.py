@@ -868,9 +868,11 @@ class Manager(periodic_task.PeriodicTasks):
     def _attach_volumes_for_capsule(self, context, capsule, requested_volumes):
         try:
             for c in (capsule.init_containers or []):
-                self._attach_volumes(context, c, requested_volumes)
+                self._attach_volumes(context, c, requested_volumes,
+                                     capsule=capsule)
             for c in (capsule.containers or []):
-                self._attach_volumes(context, c, requested_volumes)
+                self._attach_volumes(context, c, requested_volumes,
+                                     capsule=capsule)
         except Exception as e:
             # The member has been marked, but the capsule is what a tenant
             # reads and what the create waits on: left alone it stays in
@@ -879,7 +881,8 @@ class Manager(periodic_task.PeriodicTasks):
                 self._fail_container(context, capsule, self._reason_for(e),
                                      unset_host=True)
 
-    def _attach_volumes(self, context, container, requested_volumes):
+    def _attach_volumes(self, context, container, requested_volumes,
+                        capsule=None):
         if isinstance(container, objects.Capsule):
             self._attach_volumes_for_capsule(context, container,
                                              requested_volumes)
@@ -903,7 +906,8 @@ class Manager(periodic_task.PeriodicTasks):
                     # This will happen only if there are multiple containers
                     # inside a capsule sharing the same volume.
                     continue
-                self._attach_volume(context, container, volmap)
+                self._attach_volume(context, container, volmap,
+                                    capsule=capsule)
                 self._refresh_attached_volumes(requested_volumes, volmap)
         except Exception as e:
             with excutils.save_and_reraise_exception():
@@ -946,14 +950,17 @@ class Manager(periodic_task.PeriodicTasks):
                 LOG.exception("Failed to delete volume %s, made for a "
                               "mount the create did not reach.", volume_id)
 
-    def _attach_volume(self, context, container, volmap):
+    def _attach_volume(self, context, container, volmap, capsule=None):
         driver = self._get_driver(container)
         context = context.elevated()
         LOG.info('Attaching volume %(volume_id)s to %(host)s',
                  {'volume_id': volmap.cinder_volume_id,
                   'host': CONF.host})
         try:
-            driver.attach_volume(context, volmap, container=container)
+            # The runtime, which decides how a volume is handed over, is the
+            # capsule's: a member's record may not name one.
+            driver.attach_volume(context, volmap,
+                                 container=capsule or container)
         except Exception:
             with excutils.save_and_reraise_exception():
                 LOG.error("Failed to attach volume %(volume_id)s to "
@@ -1962,7 +1969,8 @@ class Manager(periodic_task.PeriodicTasks):
                 if volmap.cinder_volume_id != volume_id:
                     continue
                 driver.extend_volume(context.elevated(), volmap,
-                                     int(requested_gib))
+                                     int(requested_gib),
+                                     sandbox_id=capsule.container_id)
                 found = True
         if not found:
             raise exception.ZunException(_(

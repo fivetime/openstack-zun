@@ -573,7 +573,9 @@ class Cinder(VolumeDriver):
 
         block_passthrough: the container is a Kata VM that takes the volume
         as a block device (see zun.volume.passthrough); the node connects it
-        and never mounts it.
+        and never mounts it. In a capsule every mount of the volume has a
+        registration of its own besides, made by guest_mount when its
+        container is.
         """
         cinder = cinder_workflow.CinderWorkflow(context)
         first_attach = not volmap.connection_info
@@ -646,6 +648,34 @@ class Cinder(VolumeDriver):
             bool(volmap.read_only), CONF.volume.fstype)
 
     @validate_volume_provider(supported_providers)
+    def guest_mount(self, context, volmap):
+        """The bind source that stands for this mount of the volume in a VM.
+
+        None for a volume the node has mounted, which it keeps until it is
+        attached anew (see is_node_mounted).
+
+        The connection is made again when the device is not there, as after
+        a reboot. ⚠️ Only a link is trusted to say so: it carries the name
+        of the volume, where a bare device node may by now be another one.
+        """
+        if self.is_node_mounted(context, volmap):
+            return None
+        if not volmap.connection_info:
+            raise exception.VolumeNotPrepared(_(
+                'volume %s has no connection on this node') %
+                volmap.volume.uuid)
+        devpath = jsonutils.loads(volmap.connection_info).get(
+            'data', {}).get('device_path')
+        if not (devpath and os.path.islink(devpath) and
+                os.path.exists(devpath)):
+            cinder = cinder_workflow.CinderWorkflow(context)
+            devpath = self._connect(context, volmap, cinder)
+        return guest_volume.register_device(
+            volmap.volume.uuid, volmap.uuid, devpath, CONF.volume.fstype,
+            fs_group=self._fs_group(volmap),
+            sub_path=getattr(volmap, 'sub_path', None))
+
+    @validate_volume_provider(supported_providers)
     def is_node_mounted(self, context, volmap):
         """Whether this volume was attached by mounting it on the node.
 
@@ -671,12 +701,13 @@ class Cinder(VolumeDriver):
         container, on this node even, and is none of this mapping's.
         """
         passthrough.unregister(volmap.volume.uuid)
+        guest_volume.unregister(volmap.volume.uuid)
         try:
             os.rmdir(mount.get_mountpoint(volmap.volume.uuid))
         except OSError:
             pass
 
-    def extend(self, context, volmap, requested_gib):
+    def extend(self, context, volmap, requested_gib, sandbox_id=None):
         """Grow the filesystem after Cinder has grown the device.
 
         Two steps, and the second is ours alone. os-brick makes the kernel see
@@ -685,7 +716,8 @@ class Cinder(VolumeDriver):
         filesystem lives. Nova hands a raw device to a virtual machine whose
         guest kernel grows it. This mounts the filesystem on the compute node
         and bind mounts the directory into the capsule, so the node is the only
-        place that can.
+        place that can -- unless the volume went into a VM here too, that of
+        the sandbox `sandbox_id`, whose runtime is then asked to do it.
 
         Until this runs, a pod sees the old size however large the volume is --
         which looks exactly like an expansion that did not happen.
@@ -696,6 +728,11 @@ class Cinder(VolumeDriver):
         conn_info = jsonutils.loads(volmap.connection_info)
         cinder = cinder_workflow.CinderWorkflow(context)
         cinder.extend_volume(conn_info, requested_gib)
+
+        if guest_volume.is_registered(volmap.volume.uuid, volmap.uuid):
+            guest_volume.grow(sandbox_id, volmap.volume.uuid, volmap.uuid,
+                              requested_gib * units.Gi)
+            return
 
         devpath = conn_info['data'].get('device_path')
         mountpoint = mount.get_mountpoint(volmap.volume.uuid)
@@ -715,6 +752,17 @@ class Cinder(VolumeDriver):
         self._apply_fs_group(volmap, mountpoint)
 
     @staticmethod
+    def _fs_group(volmap):
+        raw = volmap.volume.contents
+        if not raw:
+            return None
+        try:
+            fs_group = int(jsonutils.loads(raw).get('fsGroup') or 0)
+        except (ValueError, TypeError, AttributeError):
+            return None
+        return fs_group if fs_group > 0 else None
+
+    @staticmethod
     def _apply_fs_group(volmap, mountpoint):
         """Give the pod's fsGroup ownership of the volume, as a kubelet would.
 
@@ -728,14 +776,8 @@ class Cinder(VolumeDriver):
         the workload stay reachable by the group when the pod is recreated
         with a different uid.
         """
-        raw = volmap.volume.contents
-        if not raw:
-            return
-        try:
-            fs_group = int(jsonutils.loads(raw).get('fsGroup') or 0)
-        except (ValueError, TypeError, AttributeError):
-            return
-        if fs_group <= 0:
+        fs_group = Cinder._fs_group(volmap)
+        if not fs_group:
             return
         utils.execute('chown', '-R', ':%d' % fs_group, mountpoint,
                       run_as_root=True)
@@ -758,6 +800,7 @@ class Cinder(VolumeDriver):
             passthrough.wait_released(
                 device, CONF.volume.block_passthrough_release_timeout)
         passthrough.unregister(volmap.volume.uuid)
+        guest_volume.unregister(volmap.volume.uuid)
         cinder = cinder_workflow.CinderWorkflow(context)
         cinder.detach_volume(context, volmap)
 

@@ -12,11 +12,14 @@
 
 """Scratch directories of a capsule kept inside its Kata VM."""
 
+import http.server
 import json
 import os
 import shutil
+import socketserver
 import subprocess
 import tempfile
+import threading
 from unittest import mock
 
 from oslo_utils import units
@@ -177,6 +180,134 @@ class TestImage(_Base):
             self.assertEqual(['disk.img'], os.listdir(directory))
 
 
+class _Shim(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
+    """The management socket of a sandbox's runtime."""
+
+    daemon_threads = True
+
+
+class TestCinderInGuest(_Base):
+
+    def setUp(self):
+        super(TestCinderInGuest, self).setUp()
+        self.config(kata_sandboxes_dir=os.path.join(self.root, 'run'),
+                    group='volume')
+        self.cinder = volume_driver.Cinder()
+        patcher = mock.patch('zun.volume.cinder_workflow.CinderWorkflow')
+        self.workflow = patcher.start().return_value
+        self.addCleanup(patcher.stop)
+        patcher = mock.patch.object(passthrough, 'block_device',
+                                    side_effect=os.path.realpath)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.device = os.path.join(self.root, 'rbd1')
+        open(self.device, 'w').close()
+        self.link = os.path.join(self.root, 'volume-x')
+        os.symlink(self.device, self.link)
+
+    def _cinder(self, mapping=MAPPING_A, link=None, **kwargs):
+        volmap = self._volmap(mapping, provider='cinder', **kwargs)
+        volmap.connection_info = json.dumps(
+            {'driver_volume_type': 'rbd',
+             'data': {'device_path': link or self.link}})
+        return volmap
+
+    def test_each_mount_names_the_device(self):
+        a = self.cinder.guest_mount(None, self._cinder(fsGroup=2000))
+        b = self.cinder.guest_mount(None, self._cinder(
+            MAPPING_B, sub_path='db', read_only=True))
+        self.assertEqual(
+            {'volume-type': 'directvol', 'device': self.device,
+             'fstype': 'ext4', 'options': ['rw'],
+             'metadata': {'sharedInPod': 'true', 'fsGroup': '2000',
+                          'zun.volume_uuid': VOL,
+                          'zun.device_link': self.link}},
+            self._registration(a))
+        # Read-only is this container's bind. The device is the capsule's.
+        self.assertEqual(['rw'], self._registration(b)['options'])
+        self.assertEqual('db', self._registration(b)['metadata']['subPath'])
+        self.workflow._connect_volume.assert_not_called()
+
+    def test_a_device_that_is_gone_is_connected_again(self):
+        volmap = self._cinder(link=os.path.join(self.root, 'gone'))
+        self.workflow._connect_volume.return_value = {'path': self.link}
+        source = self.cinder.guest_mount(None, volmap)
+        self.assertEqual(self.device, self._registration(source)['device'])
+        self.assertIn(self.link, volmap.connection_info)
+        # A bare node may be another volume's since: not taken on trust.
+        self.workflow._connect_volume.reset_mock()
+        self.cinder.guest_mount(None, self._cinder(link=self.device))
+        self.workflow._connect_volume.assert_called_once()
+
+    def test_one_the_node_has_mounted_stays_there(self):
+        os.makedirs(os.path.join(self.root, 'mnt', VOL))
+        self.assertIsNone(self.cinder.guest_mount(None, self._cinder()))
+
+    def test_one_that_is_not_attached_is_refused(self):
+        volmap = self._cinder()
+        volmap.connection_info = None
+        self.assertRaises(exception.VolumeNotPrepared,
+                          self.cinder.guest_mount, None, volmap)
+
+    @mock.patch.object(passthrough, 'wait_released')
+    @mock.patch('zun.common.mount.do_unmount')
+    def test_detach_forgets_every_mount(self, mock_unmount, mock_released):
+        sources = [self.cinder.guest_mount(None, self._cinder(mapping))
+                   for mapping in (MAPPING_A, MAPPING_B)]
+        self.cinder.detach(None, self._cinder())
+        for source in sources:
+            self.assertFalse(os.path.exists(source))
+            self.assertFalse(os.path.exists(
+                passthrough.registration_dir(source)))
+        self.workflow.detach_volume.assert_called_once()
+
+    def _shim(self, sandbox, status, said):
+        asked = []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def address_string(self):
+                return 'unix'
+
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                asked.append((self.path, json.loads(self.rfile.read(
+                    int(self.headers['Content-Length'])))))
+                self.send_response(status)
+                self.send_header('Content-Length', str(len(said)))
+                self.end_headers()
+                self.wfile.write(said)
+
+        os.makedirs(os.path.join(self.root, 'run', sandbox))
+        server = _Shim(os.path.join(self.root, 'run', sandbox,
+                                    'shim-monitor.sock'), Handler)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        return asked
+
+    def test_extend_is_passed_on_to_the_vm(self):
+        asked = self._shim('sb1', 200, b'')
+        source = self.cinder.guest_mount(None, self._cinder())
+        self.cinder.extend(None, self._cinder(), 5, sandbox_id='sb1')
+        self.workflow.extend_volume.assert_called_once()
+        self.assertEqual(
+            [('/direct-volume/resize',
+              {'volume_guest_path': source, 'size': 5 * units.Gi})], asked)
+        self.execute.assert_not_called()
+
+    def test_extend_the_vm_did_not_take_up_is_an_error(self):
+        self._shim('sb1', 500, b'the device has 1 bytes')
+        self.cinder.guest_mount(None, self._cinder())
+        e = self.assertRaises(exception.ZunException, self.cinder.extend,
+                              None, self._cinder(), 5, sandbox_id='sb1')
+        self.assertIn('the device has 1 bytes', str(e))
+        for sandbox in ('not-there', None):
+            self.assertRaises(exception.ZunException, self.cinder.extend,
+                              None, self._cinder(), 5, sandbox_id=sandbox)
+
+
 class TestCriMounts(_Base):
 
     def setUp(self):
@@ -208,6 +339,20 @@ class TestCriMounts(_Base):
             self.assertRaises(
                 exception.VolumeNotPrepared, self.cri._get_mounts, None,
                 [self._volmap(sub_path='a', provider=provider)], runtime)
+
+    def test_which_cinder_volumes_go_into_the_vm(self):
+        self.cri.volume_drivers['cinder'] = volume_driver.Cinder()
+        self.config(container_runtime='runc')
+        volmap = self._volmap(provider='cinder')
+        uses = self.cri.uses_block_passthrough
+        self.assertTrue(uses(mock.Mock(runtime='kata-qemu'), volmap))
+        self.assertFalse(uses(mock.Mock(runtime='runsc'), volmap))
+        self.assertFalse(uses(mock.Mock(runtime=None), volmap))
+        self.config(container_runtime='kata-qemu')
+        self.assertTrue(uses(mock.Mock(runtime=None), volmap))
+        self.assertFalse(uses(mock.Mock(runtime=None), self._volmap()))
+        os.makedirs(os.path.join(self.root, 'mnt', VOL))
+        self.assertFalse(uses(mock.Mock(runtime='kata-qemu'), volmap))
 
     def test_memory_on_the_node_is_mounted_once(self):
         volmaps = [self._volmap(mapping, medium='Memory', sizeLimit=4096)

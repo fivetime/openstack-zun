@@ -18,7 +18,8 @@ has looked at, whatever the size of the VM. A tenant who writes a few
 hundred thousand small files takes from the node what none of their limits
 count. So nothing a container can fill is shared. A scratch directory on
 disk is an image of a fixed size, given to the VM as a block device; one in
-memory is a tmpfs the VM mounts itself.
+memory is a tmpfs the VM mounts itself. A Cinder volume is connected here and
+given to the VM as the device it is.
 
 Each mount -- one volume in one container -- has a registration of its own,
 found by the runtime under the bind source of that mount (see
@@ -31,13 +32,18 @@ one that does: it would take the disk for a volume of one container's own.
 Only [volume]guest_volume_runtimes says which is which.
 """
 
+import http.client
+import json
 import os
 import shutil
+import socket
 import tempfile
 
 from oslo_log import log as logging
 from oslo_utils import units
 
+from zun.common import exception
+from zun.common.i18n import _
 from zun.common import utils
 import zun.conf
 from zun.volume import passthrough
@@ -96,6 +102,76 @@ def register_tmpfs(volume_uuid, mapping_uuid, mode, size=None, sub_path=None):
         'fstype': 'tmpfs',
         'options': options,
     }, sub_path=sub_path)
+
+
+def register_device(volume_uuid, mapping_uuid, devpath, fstype,
+                    fs_group=None, sub_path=None):
+    """Mount a connected block volume, or a directory inside it.
+
+    ⚠️ The device is always given to the VM writable. It is plugged and
+    mounted once for all of the capsule, and a container whose mount is
+    read-only has that in its own bind: said here, the first container to
+    start would decide it for the others.
+    """
+    metadata = {'zun.volume_uuid': volume_uuid, 'zun.device_link': devpath}
+    if fs_group:
+        metadata['fsGroup'] = str(fs_group)
+    return _register(volume_uuid, mapping_uuid, {
+        'volume-type': passthrough.VOLUME_TYPE,
+        'device': passthrough.block_device(devpath),
+        'fstype': fstype,
+        'options': ['rw'],
+        'metadata': metadata,
+    }, sub_path=sub_path)
+
+
+def is_registered(volume_uuid, mapping_uuid):
+    return os.path.exists(os.path.join(
+        passthrough.registration_dir(source_path(volume_uuid, mapping_uuid)),
+        passthrough.MOUNT_INFO))
+
+
+class _UnixHTTPConnection(http.client.HTTPConnection):
+
+    def __init__(self, path, timeout):
+        super(_UnixHTTPConnection, self).__init__('localhost',
+                                                  timeout=timeout)
+        self._path = path
+
+    def connect(self):
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.settimeout(self.timeout)
+        self.sock.connect(self._path)
+
+
+def grow(sandbox_id, volume_uuid, mapping_uuid, size):
+    """Have the VM take up a device that has grown to at least `size`.
+
+    The node sees a larger device and can do no more: the filesystem is the
+    VM's to grow. The runtime tells the VM the new size and has its agent
+    grow the filesystem, mounted as it is.
+    """
+    path = os.path.join(CONF.volume.kata_sandboxes_dir, sandbox_id or '',
+                        'shim-monitor.sock')
+    body = json.dumps({
+        'volume_guest_path': source_path(volume_uuid, mapping_uuid),
+        'size': size})
+    conn = _UnixHTTPConnection(path, timeout=60)
+    try:
+        conn.request('POST', '/direct-volume/resize', body=body,
+                     headers={'Content-Type': 'application/json'})
+        response = conn.getresponse()
+        said = response.read().decode(errors='replace')
+        if response.status != 200:
+            raise exception.ZunException(_(
+                'The VM did not take up the new size of volume %(vol)s: '
+                '%(said)s') % {'vol': volume_uuid, 'said': said[:500]})
+    except (OSError, http.client.HTTPException) as e:
+        raise exception.ZunException(_(
+            'The VM could not be told of the new size of volume %(vol)s: '
+            '%(e)s') % {'vol': volume_uuid, 'e': e})
+    finally:
+        conn.close()
 
 
 def unregister(volume_uuid):

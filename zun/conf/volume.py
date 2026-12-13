@@ -74,6 +74,8 @@ capsule. Sharing costs the node a file descriptor and some kernel memory for
 every file in it, which no limit of the capsule's accounts for. Under a
 runtime listed here an emptyDir is an image file of a fixed size, plugged
 into the VM as a disk; one with medium ``Memory`` is a tmpfs of the VM's.
+A Cinder volume is connected by the node and plugged into the VM, which
+mounts it; the node never does.
 A mount of only a directory inside such a volume (``subPath``) needs this
 too.
 
@@ -100,6 +102,11 @@ before its runtime was listed keeps the directory it has.
                help='Where the Kata runtime looks up a direct volume by its '
                     'mount source. Must be the path the runtime uses on the '
                     'node.'),
+    cfg.StrOpt('kata_sandboxes_dir',
+               default='/run/kata',
+               help='Where the Kata runtime keeps the management socket of '
+                    'each sandbox. It is asked there to grow a volume inside '
+                    'the VM.'),
     cfg.StrOpt('block_passthrough_source_dir',
                default='/run/zun/block-volumes',
                help="""

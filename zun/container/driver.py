@@ -244,12 +244,14 @@ class BaseDriver(object):
         self._get_volume_driver(volume_mapping).forget(context,
                                                        volume_mapping)
 
-    def extend_volume(self, context, volume_mapping, requested_gib):
+    def extend_volume(self, context, volume_mapping, requested_gib,
+                      sandbox_id=None):
         """Grow an attached volume in place.
 
         Not every volume kind can be: a share is grown by the file server and
         never touched here, and an emptyDir has no size to grow. The driver
-        that can says so by implementing it.
+        that can says so by implementing it. `sandbox_id` names the VM a
+        volume may have been given to, which then has to be told.
         """
         volume_driver = self._get_volume_driver(volume_mapping)
         extend = getattr(volume_driver, 'extend', None)
@@ -257,7 +259,8 @@ class BaseDriver(object):
             raise exception.ZunException(_(
                 'volumes of type %s cannot be extended in place')
                 % volume_mapping.volume_provider)
-        extend(context, volume_mapping, requested_gib)
+        extend(context, volume_mapping, requested_gib,
+               sandbox_id=sandbox_id)
 
     def update_file_volume(self, context, volume_mapping, contents):
         volume_driver = self._get_volume_driver(volume_mapping)

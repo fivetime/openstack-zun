@@ -10,7 +10,7 @@
 # License for the specific language governing permissions and limitations
 # under the License.
 
-"""The disk of each container in a capsule."""
+"""Storage of a capsule's members, decided by the capsule."""
 
 from unittest import mock
 
@@ -59,3 +59,25 @@ class TestCapsuleDisk(base.TestCase):
         self.members[1].disk = None
         self._check()
         self.assertEqual(0, self.members[0].disk)
+
+
+class TestCapsuleVolumes(base.TestCase):
+
+    def test_the_capsule_says_how_a_volume_is_handed_over(self):
+        # A member's record need not name a runtime. Asked about the member,
+        # the driver would go by the node's default.
+        m = manager.Manager.__new__(manager.Manager)
+        m.host = 'here'
+        driver = mock.Mock()
+        m._get_driver = mock.Mock(return_value=driver)
+        capsule = objects.Capsule()
+        member = mock.Mock(uuid='member')
+        volmap = mock.Mock(connection_info=None, contents=None)
+        with mock.patch.object(objects.Capsule, 'init_containers', [],
+                               create=True), \
+                mock.patch.object(objects.Capsule, 'containers', [member],
+                                  create=True):
+            m._attach_volumes(mock.Mock(), capsule, {'member': [volmap]})
+        self.assertIs(capsule,
+                      driver.attach_volume.call_args[1]['container'])
+        self.assertEqual('member', volmap.container_uuid)
