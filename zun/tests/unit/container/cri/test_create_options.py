@@ -16,6 +16,7 @@ from unittest import mock
 
 from zun.common import exception
 from zun.container.cri import driver as cri_driver
+from zun.criapi import api_pb2
 from zun.tests import base
 
 
@@ -43,6 +44,14 @@ class TestCarried(base.TestCase):
             healthcheck={'k8s_security_context': {'fsGroup': 2000}}))
 
         self.assertEqual([1001, 2000], list(sc.supplemental_groups))
+
+    def test_each_container_has_its_own_processes(self):
+        # Left unset the CRI shares them: PID 1 is the sandbox's, and a
+        # container that kills it takes the whole capsule down.
+        sc = cri_driver._linux_security_context(_container())
+        self.assertEqual(api_pb2.CONTAINER, sc.namespace_options.pid)
+        self.assertEqual(api_pb2.POD, sc.namespace_options.network)
+        self.assertEqual(api_pb2.POD, sc.namespace_options.ipc)
 
     def test_nothing_asked_sets_nothing(self):
         sc = cri_driver._linux_security_context(_container())

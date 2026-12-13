@@ -15,6 +15,7 @@
 from unittest import mock
 
 from zun.container.cri import driver as cri_driver
+from zun.criapi import api_pb2
 from zun.tests import base
 
 
@@ -52,6 +53,12 @@ class PrivilegedSandboxTest(base.TestCase):
         config = self._config(containers=[self._member(None)],
                               init_containers=[self._member(False)])
         self.assertFalse(config.linux.security_context.privileged)
+
+    def test_the_sandbox_does_not_share_its_processes(self):
+        config = self._config()
+        self.assertEqual(
+            api_pb2.CONTAINER,
+            config.linux.security_context.namespace_options.pid)
 
     def test_a_lone_container_is_its_own_member(self):
         container = mock.Mock(uuid='c-1', hostname=None, cpu=None, memory=None,

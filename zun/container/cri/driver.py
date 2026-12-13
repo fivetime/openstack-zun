@@ -482,7 +482,13 @@ def _linux_security_context(container):
     means in Kubernetes too.
     """
     sc = _security_context(container)
-    kwargs = {'privileged': container.privileged}
+    # Processes are the one thing that is set unasked, as a kubelet does. The
+    # interface shares them in the pod when nothing is said: PID 1 is then
+    # the sandbox's own, every container sees and may signal the others'
+    # processes, and a container that kills 1 ends the whole capsule.
+    kwargs = {'privileged': container.privileged,
+              'namespace_options': api_pb2.NamespaceOption(
+                  pid=api_pb2.CONTAINER)}
     # The container's own field first; a capsule's securityContext below
     # is the more specific request of the two and overrides it.
     _apply_user(container, kwargs)
@@ -1016,6 +1022,9 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
             # --total-memory 31G for a capsule limited to 1 cpu / 256Mi.
             config.linux.resources.CopyFrom(
                 api_pb2.LinuxContainerResources(**agg))
+        # Not shared between the containers: see _linux_security_context.
+        config.linux.security_context.namespace_options.pid = \
+            api_pb2.CONTAINER
         if self._has_privileged_member(capsule):
             # containerd refuses a privileged container in a sandbox not
             # marked so ("no privileged container allowed in sandbox"), and
