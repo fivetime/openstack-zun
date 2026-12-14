@@ -183,10 +183,24 @@ trust this authority.
                     '``storage_tls_ca_cert``. The certificate has to name '
                     'the address the server is mounted from.'),
     cfg.IntOpt('storage_tls_cert_days',
-               default=30, min=1,
+               default=90, min=2,
                help='How long a VM\'s client certificate is good for. A VM '
-                    'gets a new one each time it starts, and none while it '
-                    'runs.'),
+                    'gets a new one each time it starts, and while it runs '
+                    'once fewer than ``storage_tls_renew_days`` are left.'),
+    cfg.IntOpt('storage_tls_renew_days',
+               default=60, min=1,
+               help="""
+A running VM is given a new client certificate once the one it has is good
+for fewer days than this. Leave room: a VM whose certificate ran out keeps the
+connection it has, loses its mounts when that connection is next made anew
+(the file server restarting is enough), and does not get them back. Must be
+less than ``storage_tls_cert_days``.
+"""),
+    cfg.IntOpt('storage_tls_renew_interval',
+               default=3600,
+               help='Seconds between looks at the client certificates of the '
+                    'VMs on this node. A negative value disables the look, '
+                    'and with it renewal.'),
     cfg.StrOpt('empty_dir_image_dir',
                help='Where the disks of emptyDir volumes are made that go '
                     'into a VM. They grow with what tenants write: name a '

@@ -65,6 +65,7 @@ from zun import monkey_patch
 from zun.network import neutron
 from zun.network import os_vif_util
 from zun import objects
+from zun.volume import guest_volume
 from zun.volume import storage_link
 from zun.volume import storage_network
 from zun.volume import storage_tls
@@ -1836,11 +1837,43 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
         if not storage_tls.enabled():
             return
         try:
-            storage_network.forget_sandbox_metadata(capsule.uuid)
+            storage_network.forget_sandbox_metadata(
+                capsule.uuid, keep=storage_tls.KEPT)
         except Exception as e:
             LOG.error('Could not remove the storage key of capsule %(uuid)s '
                       'from the node: %(err)s',
                       {'uuid': capsule.uuid, 'err': e})
+
+    def renew_share_certificate(self, capsule):
+        """Give the capsule's VM a new client certificate if one is due.
+
+        Returns how long the one it then has is good for, or None if it
+        has none. Raises if one was due and the VM did not get it.
+        """
+        if not storage_tls.enabled():
+            return None
+        metadata = storage_network.sandbox_metadata(capsule.uuid)
+        request = metadata.get(storage_tls.REQUEST)
+        expires = metadata.get(storage_tls.EXPIRES)
+        if not request or not expires:
+            return None
+        if not storage_tls.due(expires):
+            return storage_tls.remaining(expires)
+        try:
+            cert, renewed = storage_tls.renew(capsule.project_id, request)
+            guest_volume.update_storage_tls(capsule.container_id, cert)
+        except Exception as e:
+            raise exception.ZunException(_(
+                'The storage certificate of capsule %(uuid)s runs out '
+                '%(expires)s and was not renewed: %(err)s') % {
+                    'uuid': capsule.uuid, 'expires': expires, 'err': e})
+        # The VM has it. If this is lost, it is given another next time.
+        storage_network.update_sandbox_metadata(
+            capsule.uuid, {storage_tls.EXPIRES: renewed})
+        LOG.info('Capsule %(uuid)s has a new storage certificate, good '
+                 'until %(expires)s', {'uuid': capsule.uuid,
+                                       'expires': renewed})
+        return storage_tls.remaining(renewed)
 
     def _release_shares(self, capsule):
         """Give back what _prepare_shares took, the VM being gone.

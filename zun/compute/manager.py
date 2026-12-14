@@ -2729,6 +2729,33 @@ class Manager(periodic_task.PeriodicTasks):
             LOG.warning('Storage port sweep skipped: %s', str(e))
 
     @periodic_task.periodic_task(
+        spacing=CONF.volume.storage_tls_renew_interval)
+    @context.set_context
+    def renew_storage_certificates(self, ctx):
+        """Give the VMs here new client certificates for their network
+        storage before the ones they have run out.
+
+        ⚠️ A failure is an error, not a warning, and is said every time
+        until it is mended: a VM whose certificate ran out loses its mounts
+        the next time its connection is made anew, and for good.
+        """
+        renew = getattr(self.driver, 'renew_share_certificate', None)
+        if renew is None:
+            return
+        try:
+            capsules = objects.Capsule.list_by_host(ctx, self.host)
+        except Exception as e:
+            LOG.error('Storage certificates not looked at: %s', str(e))
+            return
+        for capsule in capsules:
+            if not capsule.container_id:
+                continue
+            try:
+                renew(capsule)
+            except Exception as e:
+                LOG.error('%s', str(e))
+
+    @periodic_task.periodic_task(
         spacing=CONF.compute.reclaim_orphan_containers_interval)
     @context.set_context
     def reclaim_orphan_containers(self, ctx):

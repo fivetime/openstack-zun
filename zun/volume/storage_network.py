@@ -376,17 +376,42 @@ def register_sandbox(capsule_uuid, sources, metadata=None):
     })
 
 
-def forget_sandbox_metadata(capsule_uuid):
-    """Keep what the sandbox mounts, drop what only its start needed."""
+def _read_registration(capsule_uuid):
     directory = _sandbox_registration(capsule_uuid)
-    path = os.path.join(directory, passthrough.MOUNT_INFO)
     try:
-        with open(path) as f:
-            info = json.load(f)
+        with open(os.path.join(directory, passthrough.MOUNT_INFO)) as f:
+            return directory, json.load(f)
     except FileNotFoundError:
+        return directory, None
+
+
+def sandbox_metadata(capsule_uuid):
+    """What is kept with the sandbox's registration; {} if it has none."""
+    info = _read_registration(capsule_uuid)[1]
+    return (info or {}).get('metadata') or {}
+
+
+def forget_sandbox_metadata(capsule_uuid, keep=()):
+    """Keep what the sandbox mounts, drop what only its start needed.
+
+    keep: the keys of what is no secret and has a use later.
+    """
+    directory, info = _read_registration(capsule_uuid)
+    if info is None:
         return
-    if info.get('metadata'):
-        passthrough.write_mount_info(directory, dict(info, metadata={}))
+    metadata = info.get('metadata') or {}
+    kept = {key: metadata[key] for key in keep if key in metadata}
+    if kept != metadata:
+        passthrough.write_mount_info(directory, dict(info, metadata=kept))
+
+
+def update_sandbox_metadata(capsule_uuid, changes):
+    directory, info = _read_registration(capsule_uuid)
+    if info is None:
+        raise exception.ZunException(_(
+            'Capsule %s has no sandbox registration') % capsule_uuid)
+    metadata = dict(info.get('metadata') or {}, **changes)
+    passthrough.write_mount_info(directory, dict(info, metadata=metadata))
 
 
 def unregister_sandbox(capsule_uuid):

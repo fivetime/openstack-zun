@@ -197,6 +197,32 @@ def grow(sandbox_id, volume_uuid, mapping_uuid, size):
         conn.close()
 
 
+def update_storage_tls(sandbox_id, cert, ca=''):
+    """Give the VM a new client certificate for its network storage.
+
+    For the key it has: see zun.volume.storage_tls. Raises if the VM did not
+    take it, and then still has the old one.
+    """
+    path = os.path.join(CONF.volume.kata_sandboxes_dir, sandbox_id or '',
+                        'shim-monitor.sock')
+    conn = _UnixHTTPConnection(path, timeout=60)
+    try:
+        conn.request('POST', '/storage-tls',
+                     body=json.dumps({'cert': cert, 'ca': ca}),
+                     headers={'Content-Type': 'application/json'})
+        response = conn.getresponse()
+        said = response.read().decode(errors='replace')
+        if response.status != 200:
+            raise exception.ZunException(_(
+                'The VM did not take the new certificate: %(status)s '
+                '%(said)s') % {'status': response.status, 'said': said[:500]})
+    except (OSError, http.client.HTTPException) as e:
+        raise exception.ZunException(_(
+            'The VM could not be given the new certificate: %s') % e)
+    finally:
+        conn.close()
+
+
 def unregister(volume_uuid):
     """Forget every mount of the volume."""
     directory = sources_dir(volume_uuid)

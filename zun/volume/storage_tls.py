@@ -23,6 +23,13 @@ runs for. Both are made here, in memory, and go to the VM with the list of
 what it is to mount (see zun.volume.storage_network.register_sandbox); the
 Kata agent keeps them in the VM's memory, outside every container.
 
+A certificate runs out, and a VM may outlive it. A connection that stands
+is not asked for it again, but the next one is, and a mount that was
+refused once does not come back. So the VM is given a new certificate well
+before: for the same key, which never leaves it, from the request that was
+signed the first time (``renew``). The request is no secret and stays on
+the node with the day the certificate runs out.
+
 ⚠️ Prototype: the CA key is read from a file on the compute node. A node
 that is broken into can then name any project. It belongs with a signing
 service the nodes ask.
@@ -54,6 +61,13 @@ CA = 'tls.ca'
 CERT = 'tls.cert'
 KEY = 'tls.key'
 
+# What stays on the node with the registration, and the runtime leaves
+# there: the signing request of the VM's key, and when its certificate runs
+# out (ISO 8601).
+REQUEST = 'zun.tls.request'
+EXPIRES = 'zun.tls.expires'
+KEPT = (REQUEST, EXPIRES)
+
 # Clocks differ; a certificate not yet valid is refused.
 BACKDATED = datetime.timedelta(minutes=5)
 
@@ -72,23 +86,25 @@ def _read(path):
         return f.read()
 
 
-def issue(project_id, capsule_uuid):
-    """A new key and a certificate for one VM of the project.
+def _sign(request, project_id):
+    """A certificate for the key of a signing request.
 
-    Returns the metadata for its sandbox registration.
+    ⚠️ Prototype, see above: what an authority elsewhere is to do. Nothing
+    of the request is believed but the key and the name it gives the VM:
+    which project the certificate names is for the signer to say.
     """
-    ca_pem = _read(CONF.volume.storage_tls_ca_cert)
-    ca = x509.load_pem_x509_certificate(ca_pem)
+    if not request.is_signature_valid:
+        raise ValueError('the signing request is not signed by its key')
+    ca = x509.load_pem_x509_certificate(
+        _read(CONF.volume.storage_tls_ca_cert))
     ca_key = serialization.load_pem_private_key(
         _read(CONF.volume.storage_tls_ca_key), password=None)
-    key = ec.generate_private_key(ec.SECP256R1())
     now = timeutils.utcnow(with_timezone=True)
-    cert = (
+    return (
         x509.CertificateBuilder()
-        .subject_name(x509.Name([
-            x509.NameAttribute(NameOID.COMMON_NAME, capsule_uuid)]))
+        .subject_name(request.subject)
         .issuer_name(ca.subject)
-        .public_key(key.public_key())
+        .public_key(request.public_key())
         .serial_number(x509.random_serial_number())
         .not_valid_before(now - BACKDATED)
         .not_valid_after(now + datetime.timedelta(
@@ -109,15 +125,74 @@ def issue(project_id, capsule_uuid):
         .add_extension(x509.ExtendedKeyUsage(
             [ExtendedKeyUsageOID.CLIENT_AUTH]), critical=False)
         .sign(ca_key, hashes.SHA256()))
-    server_ca = CONF.volume.storage_tls_server_ca
+
+
+def _pem(what):
+    return what.public_bytes(serialization.Encoding.PEM).decode()
+
+
+def _expires(cert):
+    return cert.not_valid_after_utc.isoformat()
+
+
+def issue(project_id, capsule_uuid):
+    """A new key and a certificate for one VM of the project.
+
+    Returns the metadata for its sandbox registration.
+    """
+    key = ec.generate_private_key(ec.SECP256R1())
+    request = (
+        x509.CertificateSigningRequestBuilder()
+        .subject_name(x509.Name([
+            x509.NameAttribute(NameOID.COMMON_NAME, capsule_uuid)]))
+        .sign(key, hashes.SHA256()))
+    cert = _sign(request, project_id)
+    server_ca = (CONF.volume.storage_tls_server_ca or
+                 CONF.volume.storage_tls_ca_cert)
     return {
-        CA: (_read(server_ca) if server_ca else ca_pem).decode(),
-        CERT: cert.public_bytes(serialization.Encoding.PEM).decode(),
+        CA: _read(server_ca).decode(),
+        CERT: _pem(cert),
         KEY: key.private_bytes(
             serialization.Encoding.PEM,
             serialization.PrivateFormat.PKCS8,
             serialization.NoEncryption()).decode(),
+        REQUEST: _pem(request),
+        EXPIRES: _expires(cert),
     }
+
+
+def remaining(expires):
+    """How long the certificate that runs out then is still good for."""
+    return (datetime.datetime.fromisoformat(expires) -
+            timeutils.utcnow(with_timezone=True))
+
+
+def due(expires):
+    return remaining(expires) < datetime.timedelta(
+        days=CONF.volume.storage_tls_renew_days)
+
+
+def renew(project_id, request_pem):
+    """A new certificate for the key a VM has.
+
+    Returns it and when it runs out.
+
+    ⚠️ What comes back is checked to be for that key and good for longer
+    than a renewal is due in. The VM would present anything it is given,
+    be refused, and lose its mounts for good.
+    """
+    request = x509.load_pem_x509_csr(request_pem.encode())
+    cert = _sign(request, project_id)
+    encoded = (serialization.Encoding.DER,
+               serialization.PublicFormat.SubjectPublicKeyInfo)
+    if (cert.public_key().public_bytes(*encoded) !=
+            request.public_key().public_bytes(*encoded)):
+        raise ValueError('the new certificate is for another key')
+    expires = _expires(cert)
+    if due(expires):
+        raise ValueError('the new certificate runs out %s, before the next '
+                         'would be due' % expires)
+    return _pem(cert), expires
 
 
 def server_name(address):

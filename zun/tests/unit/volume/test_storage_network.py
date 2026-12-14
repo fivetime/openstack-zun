@@ -637,7 +637,6 @@ class _TlsBase(_CapsuleBase):
         self.volmaps['main'] = [self._volmap()]
 
 
-
 class TlsTest(_TlsBase):
     """The file server goes by the VM's certificate, not its address."""
 
@@ -709,7 +708,9 @@ class TlsTest(_TlsBase):
         with open(path) as f:
             self.assertNotIn('PRIVATE KEY', f.read())
         registration = self._sandbox_registration()
-        self.assertEqual({}, registration['metadata'])
+        # What a new certificate for that key is asked with stays.
+        self.assertEqual(set(storage_tls.KEPT),
+                         set(registration['metadata']))
         # What the VM is to mount when it starts again is kept.
         self.assertEqual(1, len(registration['options']))
 
@@ -718,6 +719,90 @@ class TlsTest(_TlsBase):
         self.driver._prepare_shares(self.context, self.capsule)
         self.assertEqual({}, self._sandbox_registration()['metadata'])
         self.assertEqual(1, len([e for e in self.log if e[0] == 'allow']))
+
+
+class RenewalTest(_TlsBase):
+    """A VM gets a new certificate before the one it has runs out."""
+
+    def setUp(self):
+        super(RenewalTest, self).setUp()
+        self.config(storage_tls_renew_days=3, group='volume')
+        self.capsule.container_id = 'sandbox-1'
+        self.driver._prepare_shares(self.context, self.capsule)
+        self.first = x509.load_pem_x509_certificate(
+            self._sandbox_registration()['metadata'][storage_tls.CERT]
+            .encode())
+        self.driver._forget_share_secrets(self.capsule)
+        patcher = mock.patch.object(cri_driver.guest_volume,
+                                    'update_storage_tls')
+        self.update = patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def _runs_out_in(self, **delta):
+        expires = (timeutils.utcnow(with_timezone=True) +
+                   datetime.timedelta(**delta)).isoformat()
+        storage_network.update_sandbox_metadata(
+            'capsule-1', {storage_tls.EXPIRES: expires})
+        return expires
+
+    def _key(self, cert):
+        return cert.public_key().public_bytes(
+            serialization.Encoding.DER,
+            serialization.PublicFormat.SubjectPublicKeyInfo)
+
+    def test_left_alone_while_it_is_good(self):
+        left = self.driver.renew_share_certificate(self.capsule)
+        self.assertGreater(left, datetime.timedelta(days=6))
+        self.update.assert_not_called()
+
+    def test_a_new_one_for_the_key_the_vm_has(self):
+        self._runs_out_in(days=2)
+        left = self.driver.renew_share_certificate(self.capsule)
+        self.assertGreater(left, datetime.timedelta(days=6))
+        (sandbox, pem), _kw = self.update.call_args
+        self.assertEqual('sandbox-1', sandbox)
+        cert = x509.load_pem_x509_certificate(pem.encode())
+        self.assertEqual(self._key(self.first), self._key(cert))
+        self.assertNotEqual(self.first.serial_number, cert.serial_number)
+        san = cert.extensions.get_extension_for_class(
+            x509.SubjectAlternativeName).value
+        self.assertEqual(
+            ['urn:openstack:project:' + self.capsule.project_id],
+            san.get_values_for_type(x509.UniformResourceIdentifier))
+        # No key goes anywhere: the VM has it and the node does not.
+        self.assertNotIn('PRIVATE KEY', pem)
+        metadata = self._sandbox_registration()['metadata']
+        self.assertEqual(cert.not_valid_after_utc.isoformat(),
+                         metadata[storage_tls.EXPIRES])
+        # And so it is not done again.
+        self.update.reset_mock()
+        self.driver.renew_share_certificate(self.capsule)
+        self.update.assert_not_called()
+
+    def test_tried_again_when_the_vm_did_not_take_it(self):
+        expires = self._runs_out_in(days=2)
+        self.update.side_effect = exception.ZunException('no answer')
+        e = self.assertRaises(exception.ZunException,
+                              self.driver.renew_share_certificate,
+                              self.capsule)
+        self.assertIn(expires, str(e))
+        self.assertIn('capsule-1', str(e))
+        self.assertEqual(
+            expires,
+            self._sandbox_registration()['metadata'][storage_tls.EXPIRES])
+
+    def test_one_that_would_be_due_at_once_is_not_given(self):
+        # The VM would present it, and one day be refused with it.
+        self._runs_out_in(days=2)
+        self.config(storage_tls_cert_days=2, group='volume')
+        self.assertRaises(exception.ZunException,
+                          self.driver.renew_share_certificate, self.capsule)
+        self.update.assert_not_called()
+
+    def test_nothing_for_a_capsule_without_a_certificate(self):
+        storage_network.forget_sandbox_metadata('capsule-1')
+        self.assertIsNone(self.driver.renew_share_certificate(self.capsule))
+        self.update.assert_not_called()
 
 
 class LinkTest(_TlsBase):
