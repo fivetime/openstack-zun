@@ -2747,13 +2747,24 @@ class Manager(periodic_task.PeriodicTasks):
         except Exception as e:
             LOG.error('Storage certificates not looked at: %s', str(e))
             return
+        left = []
+        failed = 0
         for capsule in capsules:
             if not capsule.container_id:
                 continue
             try:
-                renew(capsule)
+                left.append(renew(capsule))
             except Exception as e:
+                failed += 1
                 LOG.error('%s', str(e))
+        left = [one for one in left if one is not None]
+        if left or failed:
+            # One line a look, for whoever watches: the errors above say
+            # which and why, this says how long there is.
+            LOG.info('Storage certificates: %(good)d good, the first runs '
+                     'out in %(days)s days; %(failed)d not renewed',
+                     {'good': len(left), 'failed': failed,
+                      'days': min(left).days if left else '-'})
 
     @periodic_task.periodic_task(
         spacing=CONF.compute.reclaim_orphan_containers_interval)
