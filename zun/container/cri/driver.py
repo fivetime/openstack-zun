@@ -177,6 +177,10 @@ _READ_CALLS = frozenset([
 # call has to outlast that, or it is abandoned before the runtime has done
 # what it was asked.
 _CALLS_WITH_THEIR_OWN_TIMEOUT = frozenset(['StopContainer', 'ExecSync'])
+# ⚠️ A stop that does not end in time gets its VM killed (_delete_sandbox),
+# and a VM runtime stopping a sandbox may first be writing back what the
+# guest has not: killed, the guest loses it. These have a bound of their own.
+_STOP_CALLS = frozenset(['StopPodSandbox', 'StopContainer'])
 
 # containerd keeps at most this much of each stream of a synchronous exec
 # and drops the rest without saying so (maxStreamSize in
@@ -198,6 +202,8 @@ def _deadline_for(method, request):
     if method in _READ_CALLS:
         return CONF.cri_read_timeout
     deadline = CONF.cri_request_timeout
+    if method in _STOP_CALLS and CONF.cri_stop_timeout:
+        deadline = CONF.cri_stop_timeout
     if method in _CALLS_WITH_THEIR_OWN_TIMEOUT:
         deadline += int(getattr(request, 'timeout', 0) or 0)
     return deadline

@@ -62,6 +62,17 @@ class DeadlineTest(base.TestCase):
 
         self.assertEqual(150, self._deadline('StopContainer', request))
 
+    def test_a_stop_may_be_given_longer_than_a_change(self):
+        # A VM runtime writes back what the guest has not before its VM
+        # goes; killed sooner, the guest loses it.
+        self.config(cri_stop_timeout=660)
+        self.assertEqual(660, self._deadline('StopPodSandbox'))
+        request = api_pb2.StopContainerRequest(container_id='c', timeout=30)
+        self.assertEqual(690, self._deadline('StopContainer', request))
+        # Not what is not a stop.
+        for method in ('RemovePodSandbox', 'RemoveContainer', 'Kill'):
+            self.assertEqual(120, self._deadline(method), method)
+
     def test_a_pull_gets_the_long_bound(self):
         self.assertEqual(1800, self._deadline('PullImage'))
 

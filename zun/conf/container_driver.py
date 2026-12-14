@@ -162,6 +162,20 @@ Interdependencies to other options:
                     'container -- may take. The same bound, and the same '
                     'default, as the kubelet\'s --runtime-request-timeout. '
                     'A stop is allowed its grace period on top.'),
+    cfg.IntOpt('cri_stop_timeout',
+               min=1,
+               help="""
+Seconds the stop of a sandbox, or of one of its containers, may take; unset is
+``cri_request_timeout``. A stop is allowed its grace period on top.
+
+When the stop does not end in time, the VM of a sandbox is killed so that it
+goes at all. A VM runtime may need long to stop for a good reason: it unmounts
+the volumes it was handed as block devices, and an unmount writes back what the
+guest has not written yet -- on a volume whose writes are throttled, minutes'
+worth. Killed before that ends, the guest loses it. Set this above the longest
+the runtime waits for that (ten minutes for the Kata Containers fork that
+waits for it).
+"""),
     cfg.IntOpt('cri_pull_timeout',
                default=1800,
                help='Seconds an image pull may take. Far longer than any '
