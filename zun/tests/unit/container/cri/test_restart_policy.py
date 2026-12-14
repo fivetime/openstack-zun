@@ -30,6 +30,7 @@ from unittest import mock
 
 from zun.common import consts
 from zun.common import exception
+from zun.compute import reasons
 from zun.container.cri import driver as cri_driver
 from zun.tests import base
 
@@ -353,6 +354,49 @@ class SandboxDeathTest(RestartOnExitTest):
         self.assertEqual(consts.STOPPED, fresh.status)
         fresh.save.assert_called_once()
 
+    def test_a_rebuild_that_fails_tells_the_owner_why(self):
+        # Written for the tenant already: passed on as it is.
+        fresh = mock.Mock(status=consts.REBUILDING, task_state=None,
+                          status_reason=None)
+        self.rebuilt.side_effect = exception.VolumeNotPrepared(
+            reasons.CERTIFICATE_REFUSED)
+        self._rebuild(fresh)
+        self.assertEqual(consts.STOPPED, fresh.status)
+        self.assertEqual(reasons.CERTIFICATE_REFUSED, fresh.status_reason)
+
+    def test_a_rebuild_that_fails_keeps_the_runtimes_words_to_the_log(self):
+        fresh = mock.Mock(status=consts.REBUILDING, task_state=None,
+                          status_reason=None)
+        self.rebuilt.side_effect = exception.ZunException(
+            'rpc error: failed to start sandbox: could not mount the NFS '
+            'export 10.0.0.1:/volumes/x on /run/kata-containers/y')
+        self._rebuild(fresh)
+        self.assertEqual(reasons.EXPORT_NOT_MOUNTED, fresh.status_reason)
+
+    def test_a_rebuild_that_fails_for_no_known_reason_says_so(self):
+        fresh = mock.Mock(status=consts.REBUILDING, task_state=None,
+                          status_reason=None)
+        self.rebuilt.side_effect = exception.ZunException('/etc/x: no')
+        self._rebuild(fresh)
+        self.assertEqual(reasons.NOT_REBUILT, fresh.status_reason)
+
+    def test_a_rebuild_that_fails_again_says_what_is_wrong_now(self):
+        fresh = mock.Mock(status=consts.REBUILDING, task_state=None,
+                          status_reason=reasons.CERTIFICATE_NOT_OBTAINED)
+        self.rebuilt.side_effect = exception.VolumeNotPrepared(
+            reasons.CERTIFICATE_REFUSED)
+        self._rebuild(fresh)
+        self.assertEqual(reasons.CERTIFICATE_REFUSED, fresh.status_reason)
+
+    def test_a_dead_sandbox_keeps_its_reason_until_it_is_rebuilt(self):
+        # Cleared as the rebuild began, the owner would see the reason go
+        # and come back with every attempt.
+        self.member_capsule.status_reason = reasons.EXPORT_NOT_MOUNTED
+        self._dies()
+        self.assertEqual(consts.REBUILDING, self.member_capsule.status)
+        self.assertEqual(reasons.EXPORT_NOT_MOUNTED,
+                         self.member_capsule.status_reason)
+
     def test_a_rebuild_stopped_by_a_delete_leaves_the_record_alone(self):
         fresh = mock.Mock(status=consts.REBUILDING, task_state=None)
         self.rebuilt.side_effect = exception.CapsuleCreateAbandoned(
@@ -386,3 +430,49 @@ class SandboxDeathTest(RestartOnExitTest):
 
         self.assertFalse(self.driver._restart_on_exit(
             {}, self.member_capsule, self.container))
+
+
+class RebuiltCapsuleTest(base.TestCase):
+    """What a rebuild that went through leaves on the record."""
+
+    def setUp(self):
+        super(RebuiltCapsuleTest, self).setUp()
+        with mock.patch.object(cri_driver.CriDriver, '__init__',
+                               return_value=None):
+            self.driver = cri_driver.CriDriver()
+        for name in ('_delete_sandbox', '_create_pod_sandbox',
+                     '_run_init_members', '_stop_if_abandoned',
+                     '_record_start'):
+            patcher = mock.patch.object(self.driver, name)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        patcher = mock.patch.object(self.driver, '_create_container')
+        self.create = patcher.start()
+        self.addCleanup(patcher.stop)
+        patcher = mock.patch.object(
+            cri_driver.objects.VolumeMapping, 'list_by_container',
+            return_value=[])
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.member = mock.Mock(uuid='m-1', healthcheck={})
+        self.capsule = mock.Mock(
+            uuid='cap-1', container_id='sb-1', user_id='u', project_id='p',
+            status=consts.REBUILDING, containers=[self.member],
+            addresses={'net-1': [{'port': 'port-1'}]},
+            status_reason=reasons.EXPORT_NOT_MOUNTED)
+
+    def test_a_rebuilt_capsule_has_no_reason_left(self):
+        saved = []
+        self.capsule.save.side_effect = lambda c: saved.append(
+            (self.capsule.status, self.capsule.status_reason))
+        self.driver._rebuild_capsule({}, self.capsule)
+        self.assertEqual((consts.RUNNING, None), saved[-1])
+        # Until then it stands: nothing says the attempt will go through.
+        self.assertEqual(reasons.EXPORT_NOT_MOUNTED, saved[0][1])
+
+    def test_a_rebuild_failing_at_a_container_keeps_the_reason(self):
+        self.create.side_effect = exception.ZunException('no')
+        self.assertRaises(exception.ZunException,
+                          self.driver._rebuild_capsule, {}, self.capsule)
+        self.assertEqual(reasons.EXPORT_NOT_MOUNTED,
+                         self.capsule.status_reason)

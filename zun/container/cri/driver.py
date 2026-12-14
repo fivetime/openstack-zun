@@ -41,6 +41,7 @@ from zun.common import context as zun_context
 from zun.common import exception
 from zun.common.i18n import _
 from zun.common import utils
+from zun.compute import reasons
 import zun.conf
 from zun.container import driver
 from zun.container import exec_output
@@ -3363,8 +3364,14 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
                     self._undo_create(context, capsule)
                     on_done(capsule, e)
                 else:
-                    # Still dead, and the sweep tries again from this.
+                    # Still dead, and the sweep tries again from this. Stopped
+                    # and not Error: Error is where a capsule ends, and this
+                    # one comes back when what is in its way is gone. Its
+                    # owner is told what that is, since a share that has
+                    # moved, say, is in the way until the owner acts.
                     capsule.status = consts.STOPPED
+                    capsule.status_reason = reasons.for_tenant(
+                        e, reasons.NOT_REBUILT)
                     capsule.save(context)
                 return
             if on_done:
@@ -3444,6 +3451,9 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
             member.save(context)
         capsule.status = consts.RUNNING
         capsule.task_state = None
+        # What an earlier rebuild failed for is over. Not before this: an
+        # owner would see the reason go and come back with every attempt.
+        capsule.status_reason = None
         if not capsule.started_at:
             capsule.started_at = timeutils.utcnow()
         capsule.save(context)
