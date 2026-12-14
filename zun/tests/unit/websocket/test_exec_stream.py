@@ -13,11 +13,13 @@
 """API 1.59: a streamed exec's token, frames and handshake."""
 
 import json
+import queue
 import socket
 import struct
 import threading
 import time
 from unittest import mock
+import websocket
 
 from websockify import websockifyserver
 
@@ -177,7 +179,6 @@ class TestCriStream(base.TestCase):
         stream.protocol = protocol
         stream.handler = mock.Mock(send_parts=[])
         stream.backend = mock.Mock()
-        stream._stdin = mock.Mock()
         return stream
 
     def test_closing_stdin_on_a_v4_runtime_fails_at_once(self):
@@ -188,21 +189,89 @@ class TestCriStream(base.TestCase):
 
         sent = stream.handler.send_frames.call_args.args[0][0]
         self.assertEqual('BadRequest', json.loads(sent[1:])['reason'])
-        stream._stdin.put.assert_not_called()
+        self.assertTrue(stream._stdin.empty())
 
     def test_closing_stdin_on_a_v5_runtime_is_passed_on(self):
         stream = self._stream(channel.V5)
 
         self.assertTrue(stream._from_client(bytes((channel.CLOSE, 0))))
 
-        stream._stdin.put.assert_called_once()
+        self.assertEqual(bytes((channel.CLOSE, 0)),
+                         stream._stdin.get_nowait())
 
     def test_no_stdin_when_none_was_asked_for(self):
         stream = self._stream(channel.V5, stdin=False)
 
         stream._from_client(bytes((channel.STDIN,)) + b'x')
 
-        stream._stdin.put.assert_not_called()
+        self.assertTrue(stream._stdin.empty())
+
+    def test_input_is_handed_on_in_the_order_it_came(self):
+        stream = self._stream(channel.V5)
+        stream._stdin = queue.Queue(2)
+        frames = [bytes((channel.STDIN,)) + b'%d' % i for i in range(5)]
+
+        for frame in frames:
+            self.assertTrue(stream._from_client(frame))
+        # The runtime is behind: the rest waits here, and nothing waited.
+        self.assertEqual(frames[2:], list(stream._waiting))
+        taken = [stream._stdin.get_nowait(), stream._stdin.get_nowait()]
+        stream._hand_on()
+        taken += [stream._stdin.get_nowait(), stream._stdin.get_nowait()]
+        stream._hand_on()
+        taken.append(stream._stdin.get_nowait())
+
+        self.assertEqual(frames, taken)
+        self.assertFalse(stream._waiting)
+
+    def test_a_command_that_left_its_input_unread_still_ends(self):
+        """The runtime stops reading and says how the command ended.
+
+        Handed on by waiting, the input held the one loop there is, the
+        status was read by nobody, and the client waited for good: every
+        other time with 3 MB piped into `sh -c 'exit 3'`.
+        """
+        unread = threading.Event()
+        self.addCleanup(unread.set)
+        ours, runtime = socket.socketpair()
+        client, theirs = socket.socketpair()
+        for end in (ours, runtime, client, theirs):
+            self.addCleanup(end.close)
+        said = [(websocket.ABNF.OPCODE_BINARY, channel.exit_code(3)),
+                (websocket.ABNF.OPCODE_CLOSE, b'')]
+
+        backend = mock.Mock(sock=ours)
+        backend.send_binary.side_effect = lambda message: unread.wait()
+        backend.recv_data.side_effect = lambda: said.pop(0)
+        runtime.send(b'.')
+
+        handler = _SlowClient()
+        handler.request = client
+        handler.send_ping = mock.Mock()
+        piped = [[bytes((channel.STDIN,)) + b'x' * 1024] *
+                 (exec_stream.STDIN_QUEUE * 4)]
+        handler.recv_frames = lambda: (piped.pop() if piped else [], None)
+        theirs.send(b'.')
+
+        stream = exec_stream.CriExecStream(
+            {'target': {'kind': 'cri', 'url': 'http://x'}, 'stdin': True})
+        stream.protocol = channel.V5
+        stream.backend = backend
+
+        failed = []
+
+        def run():
+            try:
+                stream.run(handler)
+            except Exception as e:
+                failed.append(e)
+        worker = threading.Thread(target=run, daemon=True)
+        worker.start()
+        worker.join(10)
+
+        self.assertFalse(worker.is_alive(), 'the stream never ended')
+        self.assertEqual([], failed)
+        self.assertIn(channel.exit_code(3), handler.sent)
 
     @mock.patch('websocket.create_connection')
     def test_a_runtime_that_names_no_subprotocol_is_v4(self, connect):

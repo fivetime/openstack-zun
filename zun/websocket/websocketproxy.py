@@ -196,7 +196,8 @@ class ZunProxyRequestHandlerBase(object):
                 payload = self.tqueue.pop(0)
                 remaining = self._send_buffer(payload, target)
                 if remaining is not None:
-                    self.tqueue.appendleft(remaining)
+                    # A list: it has no appendleft.
+                    self.tqueue.insert(0, remaining)
                     break
 
         if target in ins:

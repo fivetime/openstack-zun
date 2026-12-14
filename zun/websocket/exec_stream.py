@@ -30,6 +30,7 @@ runtime only while what the client has not taken is under
 instead of growing this process.
 """
 
+import collections
 import errno
 import os
 import queue
@@ -214,6 +215,15 @@ class ExecStream(object):
 class CriExecStream(ExecStream):
     """The runtime's own stream, passed through frame for frame."""
 
+    def __init__(self, payload):
+        super(CriExecStream, self).__init__(payload)
+        self._stdin = queue.Queue(STDIN_QUEUE)
+        self._writer = None
+        # What the client sent and the runtime has not taken yet.
+        self._waiting = collections.deque()
+        # A pipe the writer says "taken" through.
+        self._room = None
+
     def connect(self):
         url = self.target['url']
         if url.startswith('https'):
@@ -238,8 +248,6 @@ class CriExecStream(ExecStream):
         # A runtime that predates v5 answers v4, or nothing at all, which is
         # v4 too: the subprotocol it serves exec on before any had a name.
         self.protocol = self.backend.subprotocol or channel.V4
-        self._stdin = queue.Queue(STDIN_QUEUE)
-        self._writer = None
 
     def end_command(self):
         # The runtime ends the command when its stream ends.
@@ -251,6 +259,7 @@ class CriExecStream(ExecStream):
     def _write_stdin(self):
         while True:
             message = self._stdin.get()
+            self._say_there_is_room()
             if message is None:
                 return
             try:
@@ -258,16 +267,49 @@ class CriExecStream(ExecStream):
             except (OSError, websocket.WebSocketException):
                 return
 
+    def _say_there_is_room(self):
+        if self._room:
+            try:
+                os.write(self._room[1], b'.')
+            except OSError:
+                # Full, which says the same; or closed, and nobody waits.
+                pass
+
+    def _hand_on(self):
+        """Give the runtime's writer what waits for it, as far as it takes.
+
+        ⚠️ Never waits. A command that has ended does not read its input,
+        and neither does the runtime for it: waited for here, what the
+        runtime says of how the command ended would be read by nobody, and
+        the client would wait for good. That was the case with every
+        command that left more input behind than the queue holds.
+        """
+        # Asked first: under eventlet even put_nowait gives way to the hub
+        # when the queue is full. This is the only one that puts, so room
+        # seen is room had.
+        while self._waiting and not self._stdin.full():
+            self._stdin.put_nowait(self._waiting.popleft())
+
     def relay(self):
         # Written from a thread of its own: a command that does not read
         # its stdin must not stop its output from being read.
+        self._room = os.pipe()
+        for end in self._room:
+            os.set_blocking(end, False)
         self._writer = threading.Thread(target=self._write_stdin,
                                         daemon=True)
         self._writer.start()
         backend = self.backend.sock
         status_seen = False
         while True:
-            rlist = [self.handler.request]
+            rlist = []
+            if self._waiting:
+                # The client is not read while the runtime is behind: it
+                # is the client that has to wait, not this process to
+                # grow. The writer says when it has taken something.
+                rlist.append(self._room[0])
+            else:
+                rlist.append(self.handler.request)
             if self._pending(self.handler) < CONF.websocket_proxy.\
                     stream_buffer_limit:
                 rlist.append(backend)
@@ -285,6 +327,12 @@ class CriExecStream(ExecStream):
             if self.timed_out:
                 self._end_with(channel.timeout(self.timeout))
                 return
+            if self._room[0] in ins:
+                try:
+                    os.read(self._room[0], 4096)
+                except OSError:
+                    pass
+            self._hand_on()
             if self.handler.request in ins:
                 messages, closed = self.handler.recv_frames()
                 for message in messages:
@@ -325,23 +373,26 @@ class CriExecStream(ExecStream):
             return False
         if message[0] in (channel.STDIN, channel.CLOSE) and not self.stdin:
             return True
-        try:
-            self._stdin.put(message, timeout=1)
-        except queue.Full:
-            # Held until the runtime takes it; the client waits meanwhile.
-            self._stdin.put(message)
+        # In order, and without waiting: see _hand_on.
+        self._waiting.append(message)
+        self._hand_on()
         return True
 
     def close(self):
-        if self._writer:
-            try:
-                self._stdin.put_nowait(None)
-            except queue.Full:
-                pass
+        # A writer the queue has no room to tell ends when the runtime's
+        # socket is closed under it, below.
+        if self._writer and not self._stdin.full():
+            self._stdin.put_nowait(None)
         try:
             self.backend.close(timeout=1)
         except Exception:
             pass
+        room, self._room = self._room, None
+        for end in room or ():
+            try:
+                os.close(end)
+            except OSError:
+                pass
 
 
 class _DockerFrames(object):
