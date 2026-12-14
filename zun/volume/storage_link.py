@@ -47,8 +47,7 @@ def check():
     """
     if not storage_tls.enabled():
         raise exception.VolumeNotPrepared(_(
-            'storage_link_cidr needs storage_tls_ca_cert and '
-            'storage_tls_ca_key'))
+            'storage_link_cidr needs storage_tls'))
     try:
         ipaddress.ip_address(CONF.volume.storage_server_address or '')
     except ValueError:

@@ -184,10 +184,50 @@ class FakeManila(object):
                                        'project_id': self.owners[share]}})
 
     def post(self, url, json=None, **kwargs):
+        if '/share-access-rules/' in url:
+            return self._certificate(url.split('/')[-2], json, kwargs)
         share = url.split('/')[-2]
         if share not in self.shares:
             return self._answer({'itemNotFound': {}}, status=404)
         return self._answer(self._act(share, json))
+
+    def _certificate(self, rule_id, body, kwargs):
+        """What the authority does: sign the key for whom the rule names."""
+        self.log.append(('certificate', rule_id, kwargs['headers'][
+            'X-OpenStack-Manila-API-Version']))
+        rule = [r for rules in self.shares.values() for r in rules
+                if r['id'] == rule_id]
+        if not rule:
+            return self._answer({'itemNotFound': {}}, status=404)
+        if rule[0]['state'] != 'active':
+            return self._answer({'conflict': {}}, status=409)
+        request = x509.load_pem_x509_csr(
+            body['issue_certificate']['csr'].encode())
+        key = self.sign_for or request.public_key()
+        now = timeutils.utcnow(with_timezone=True)
+        name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, 'x')])
+        cert = (x509.CertificateBuilder().subject_name(name)
+                .issuer_name(name).public_key(key)
+                .serial_number(x509.random_serial_number())
+                .not_valid_before(now)
+                .not_valid_after(now + datetime.timedelta(days=self.days))
+                .add_extension(x509.SubjectAlternativeName([
+                    x509.UniformResourceIdentifier(
+                        self.names or rule[0]['access_to'][len('URI:'):])]),
+                    False)
+                .sign(self.authority, hashes.SHA256()))
+        return self._answer({'certificate': {
+            'access_id': rule_id, 'access_to': rule[0]['access_to'],
+            'certificate': cert.public_bytes(
+                serialization.Encoding.PEM).decode(),
+            'ca_certificates': self.server_ca,
+            'expires_at': cert.not_valid_after_utc.isoformat()}})
+
+    authority = ec.generate_private_key(ec.SECP256R1())
+    server_ca = 'whom to believe'
+    sign_for = None
+    names = None
+    days = 90
 
     def _act(self, share, body):
         rules = self.shares[share]
@@ -633,7 +673,8 @@ class _TlsBase(_CapsuleBase):
                 serialization.PrivateFormat.PKCS8,
                 serialization.NoEncryption()))
         self.config(storage_tls_ca_cert=ca_cert, storage_tls_ca_key=ca_key,
-                    storage_tls_cert_days=7, group='volume')
+                    storage_tls_cert_days=7, storage_tls_renew_days=3,
+                    group='volume')
         self.volmaps['main'] = [self._volmap()]
 
 
@@ -709,7 +750,7 @@ class TlsTest(_TlsBase):
             self.assertNotIn('PRIVATE KEY', f.read())
         registration = self._sandbox_registration()
         # What a new certificate for that key is asked with stays.
-        self.assertEqual(set(storage_tls.KEPT),
+        self.assertEqual({storage_tls.REQUEST, storage_tls.EXPIRES},
                          set(registration['metadata']))
         # What the VM is to mount when it starts again is kept.
         self.assertEqual(1, len(registration['options']))
@@ -719,6 +760,122 @@ class TlsTest(_TlsBase):
         self.driver._prepare_shares(self.context, self.capsule)
         self.assertEqual({}, self._sandbox_registration()['metadata'])
         self.assertEqual(1, len([e for e in self.log if e[0] == 'allow']))
+
+
+class ManilaSignsTest(_CapsuleBase):
+    """The authority is Manila's, and no key of it is on the node."""
+
+    IDENTITY = 'urn:openstack:project:' + PROJECT
+
+    def setUp(self):
+        super(ManilaSignsTest, self).setUp()
+        self.config(storage_tls=True, group='volume')
+        self.volmaps['main'] = [self._volmap()]
+        self.capsule.container_id = 'sandbox-1'
+        patcher = mock.patch.object(cri_driver.guest_volume,
+                                    'update_storage_tls')
+        self.update = patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def _metadata(self):
+        return self._sandbox_registration()['metadata']
+
+    def test_the_share_is_let_to_the_project_and_the_vm_certified(self):
+        self.driver._prepare_shares(self.context, self.capsule)
+        self.assertEqual(
+            [('cert', 'URI:' + self.IDENTITY, 'rw', 'active')],
+            [(r['access_type'], r['access_to'], r['access_level'],
+              r['state']) for r in self.manila.shares[SHARE]])
+        rule = self.manila.shares[SHARE][0]['id']
+        self.assertIn(('certificate', rule, '2.100'), self.log)
+        metadata = self._metadata()
+        self.assertEqual('whom to believe', metadata[storage_tls.CA])
+        self.assertEqual(rule, metadata[storage_tls.RULES])
+        cert = x509.load_pem_x509_certificate(
+            metadata[storage_tls.CERT].encode())
+        key = serialization.load_pem_private_key(
+            metadata[storage_tls.KEY].encode(), password=None)
+        self.assertEqual(
+            key.public_key().public_numbers(),
+            cert.public_key().public_numbers())
+        # Mounted by it.
+        with open(os.path.join(
+                passthrough.registration_dir(
+                    self._sandbox_registration()['options'][0]),
+                passthrough.MOUNT_INFO)) as f:
+            self.assertIn('xprtsec=mtls', json.load(f)['options'])
+
+    def test_the_second_vm_finds_the_rule(self):
+        self.driver._prepare_shares(self.context, self.capsule)
+        self.driver._prepare_shares(self.context, self.capsule)
+        self.assertEqual(1, len(self.manila.shares[SHARE]))
+        self.assertEqual(1, len([e for e in self.log if e[0] == 'allow']))
+
+    def test_a_rule_in_error_is_left_and_the_vm_not_started(self):
+        self.manila.fail_next = True
+        self.assertRaises(manila.RuleInError, self.driver._prepare_shares,
+                          self.context, self.capsule)
+        self.assertEqual([], [e for e in self.log if e[0] == 'deny'])
+        self.assertEqual([], [e for e in self.log if e[0] == 'certificate'])
+
+    def test_a_certificate_for_another_key_is_not_passed_on(self):
+        self.manila.sign_for = ec.generate_private_key(
+            ec.SECP256R1()).public_key()
+        self.assertRaises(ValueError, self.driver._prepare_shares,
+                          self.context, self.capsule)
+
+    def test_a_certificate_naming_another_project_is_not_passed_on(self):
+        self.manila.names = 'urn:openstack:project:someone-else'
+        self.assertRaises(ValueError, self.driver._prepare_shares,
+                          self.context, self.capsule)
+
+    def test_whom_to_believe_has_to_be_said_by_someone(self):
+        self.manila.server_ca = None
+        self.assertRaises(exception.VolumeNotPrepared,
+                          self.driver._prepare_shares,
+                          self.context, self.capsule)
+
+    def _renewal_due(self):
+        self.driver._prepare_shares(self.context, self.capsule)
+        self.driver._forget_share_secrets(self.capsule)
+        storage_network.update_sandbox_metadata('capsule-1', {
+            storage_tls.EXPIRES: (
+                timeutils.utcnow(with_timezone=True) +
+                datetime.timedelta(days=2)).isoformat()})
+        del self.log[:]
+
+    def test_renewed_by_the_rule_with_the_service_s_own_credentials(self):
+        self._renewal_due()
+        contexts = []
+        self._patch(manila, '_session',
+                    side_effect=lambda c: contexts.append(c) or self.manila)
+        left = self.driver.renew_share_certificate(self.capsule)
+        self.assertGreater(left, datetime.timedelta(days=80))
+        self.assertEqual(
+            [('certificate', self.manila.shares[SHARE][0]['id'], '2.100')],
+            self.log)
+        self.assertTrue(all(c.is_admin for c in contexts))
+        (sandbox, pem), _kw = self.update.call_args
+        self.assertNotIn('PRIVATE KEY', pem)
+
+    def test_renewed_by_another_rule_when_one_is_gone(self):
+        self.volmaps['main'] = [
+            self._volmap(),
+            self._volmap(share=OTHER, uuid='m-2',
+                         export='192.0.2.1:/volumes/two')]
+        self._renewal_due()
+        gone = sorted([SHARE, OTHER])[0]
+        del self.manila.shares[gone][:]
+        self.driver.renew_share_certificate(self.capsule)
+        self.assertEqual(2, len(self.log))
+        self.update.assert_called_once()
+
+    def test_one_that_would_be_due_at_once_is_not_given(self):
+        self._renewal_due()
+        self.manila.days = 30
+        self.assertRaises(exception.ZunException,
+                          self.driver.renew_share_certificate, self.capsule)
+        self.update.assert_not_called()
 
 
 class RenewalTest(_TlsBase):

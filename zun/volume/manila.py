@@ -156,6 +156,56 @@ def grant(context, share_id, client_ip, timeout=60, access_level='rw'):
                 raise
 
 
+# The microversion a certificate is asked of an access rule with.
+_CERTIFICATE_API_VERSION = '2.100'
+
+
+class CertificateRefused(exception.ZunException):
+    message = _('manila gave no certificate for access rule %(rule)s: '
+                '%(status)s %(text)s')
+
+
+def grant_certificate_identity(context, share_id, identity, timeout=60):
+    """Let who presents a certificate with this identity mount the share.
+
+    Returns the id of the rule, there already or asked for now.
+
+    ⚠️ Nothing is withdrawn here, a rule in error neither: the rule is the
+    project's, every VM of the project mounts by it, and it is asked for
+    with the token of whoever happened to start one.
+    """
+    rule = _rule_for(context, share_id, identity)
+    if rule is None:
+        try:
+            _action(context, share_id, {'allow_access': {
+                'access_type': 'cert', 'access_to': identity,
+                'access_level': 'rw'}})
+        except exception.ZunException:
+            # Another capsule of the project asked first.
+            if _rule_for(context, share_id, identity) is None:
+                raise
+    _wait_active(context, share_id, identity, timeout)
+    return _rule_for(context, share_id, identity)['id']
+
+
+def issue_certificate(context, rule_id, request_pem):
+    """Have the authority sign a client certificate for an access rule.
+
+    Whom the certificate names is the rule's to say: nothing of the request
+    counts but its key. Returns {'certificate', 'ca_certificates',
+    'expires_at', 'access_to', ...}.
+    """
+    resp = _session(context).post(
+        '%s/share-access-rules/%s/action' % (_endpoint(context), rule_id),
+        json={'issue_certificate': {'csr': request_pem}}, raise_exc=False,
+        headers={'X-OpenStack-Manila-API-Version':
+                 _CERTIFICATE_API_VERSION})
+    if resp.status_code != 200:
+        raise CertificateRefused(rule=rule_id, status=resp.status_code,
+                                 text=resp.text[:300])
+    return resp.json()['certificate']
+
+
 def _rule_for(context, share_id, client_ip):
     for rule in access_rules(context, share_id):
         if rule.get('access_to') == client_ip:

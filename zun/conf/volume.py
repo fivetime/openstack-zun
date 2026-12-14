@@ -163,28 +163,43 @@ that node, so this is refused without ``storage_tls_ca_cert``.
                min=1, max=65535,
                help='The port the file server is mounted at, when it is not '
                     '2049.'),
+    cfg.BoolOpt('storage_tls',
+                default=False,
+                help="""
+VMs that mount NFS exports themselves do so with a client certificate naming
+their project (``urn:openstack:project:<id>``, as a URI subject alternative
+name) and ``xprtsec=mtls``: the file server is to go by the certificate, not
+by the address, and no access is asked of Manila for an address. Instead each
+share gets one access rule of type ``cert`` for the project's identity, asked
+for with the token of whoever starts a VM that mounts it, and never withdrawn
+here. The certificate is asked of Manila by that rule
+(``issue_certificate``), again while the VM runs and with this service's own
+credentials, which therefore need the role Manila's policy asks for it. No
+key of any authority is on the node.
+"""),
     cfg.StrOpt('storage_tls_ca_cert',
                help="""
-The certificate of the authority that signs the client certificates of VMs
-that mount NFS exports themselves, in PEM. With it and ``storage_tls_ca_key``
-set, each such VM gets a certificate naming its project
-(``urn:openstack:project:<id>``, as a URI subject alternative name) and mounts
-with ``xprtsec=mtls``: the file server is to go by the certificate, not by the
-address, and no access is asked of Manila for the address. The server must
-trust this authority.
+For trying things out without an authority: the certificate of one that signs
+the client certificates on the node itself, in PEM. With it and
+``storage_tls_ca_key`` set, ``storage_tls`` is taken as set and Manila is
+asked for neither rule nor certificate: the server must trust this authority
+and know the identities by other means.
 """),
     cfg.StrOpt('storage_tls_ca_key',
                help='The private key of ``storage_tls_ca_cert``, in PEM, '
                     'not encrypted. Whoever reads it can name any project to '
-                    'the file server.'),
+                    'the file server: not for a node tenants run on.'),
     cfg.StrOpt('storage_tls_server_ca',
                help='The authority the VMs check the file server\'s '
-                    'certificate against, in PEM, when it is not '
-                    '``storage_tls_ca_cert``. The certificate has to name '
-                    'the address the server is mounted from.'),
+                    'certificate against, in PEM, when Manila names none '
+                    'with the certificates it signs (or, signing on the '
+                    'node, when it is not ``storage_tls_ca_cert``). The '
+                    'server\'s certificate has to name the address it is '
+                    'mounted from.'),
     cfg.IntOpt('storage_tls_cert_days',
                default=90, min=2,
-               help='How long a VM\'s client certificate is good for. A VM '
+               help='How long a VM\'s client certificate is good for when '
+                    'it is signed on the node; otherwise Manila says. A VM '
                     'gets a new one each time it starts, and while it runs '
                     'once fewer than ``storage_tls_renew_days`` are left.'),
     cfg.IntOpt('storage_tls_renew_days',
@@ -194,7 +209,8 @@ A running VM is given a new client certificate once the one it has is good
 for fewer days than this. Leave room: a VM whose certificate ran out keeps the
 connection it has, loses its mounts when that connection is next made anew
 (the file server restarting is enough), and does not get them back. Must be
-less than ``storage_tls_cert_days``.
+less than the certificates are good for: one that would be due at once is
+refused.
 """),
     cfg.IntOpt('storage_tls_renew_interval',
                default=3600,

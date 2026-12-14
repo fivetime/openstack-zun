@@ -1821,7 +1821,8 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
             # The server goes by the certificate: the address is granted
             # nothing. That a share is the project's own was checked as the
             # volume was attached.
-            metadata = storage_tls.issue(capsule.project_id, capsule.uuid)
+            metadata = storage_tls.issue(context, capsule.project_id,
+                                         capsule.uuid, shares)
         else:
             for share_id in sorted(shares):
                 storage_network.grant(context, port, share_id)
@@ -1860,7 +1861,9 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
         if not storage_tls.due(expires):
             return storage_tls.remaining(expires)
         try:
-            cert, renewed = storage_tls.renew(capsule.project_id, request)
+            cert, renewed = storage_tls.renew(
+                capsule.project_id, request,
+                metadata.get(storage_tls.RULES))
             guest_volume.update_storage_tls(capsule.container_id, cert)
         except Exception as e:
             raise exception.ZunException(_(
