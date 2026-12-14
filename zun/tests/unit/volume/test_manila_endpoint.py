@@ -64,3 +64,10 @@ class ManilaEndpointTest(base.TestCase):
         CONF.set_override('endpoint_type', 'internal', group='manila_client')
         CONF.set_override('region_name', 'RegionTwo', group='manila_client')
         self.assertEqual(OTHER_REGION, manila._endpoint(self.context))
+
+    def test_override(self):
+        CONF.set_override('region_name', 'RegionOne', group='manila_client')
+        CONF.set_override('endpoint_override', 'http://192.0.2.9:8786/v2/',
+                          group='manila_client')
+        self.assertEqual('http://192.0.2.9:8786/v2',
+                         manila._endpoint(self.context))

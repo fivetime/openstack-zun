@@ -25,6 +25,10 @@ manila_client_opts = [
     cfg.StrOpt('region_name',
                help='Region in Identity service catalog to use for '
                     'communication with the OpenStack service.'),
+    cfg.StrOpt('endpoint_override',
+               help='The URL of the shared filesystem API, with its version '
+                    '(``https://host:8786/v2``), to use in place of what '
+                    'the Identity service catalog says.'),
     cfg.StrOpt('endpoint_type',
                default='publicURL',
                help='Type of endpoint in Identity service catalog to use '

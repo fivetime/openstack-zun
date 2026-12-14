@@ -44,6 +44,8 @@ def _session(context):
 
 
 def _endpoint(context):
+    if CONF.manila_client.endpoint_override:
+        return CONF.manila_client.endpoint_override.rstrip('/')
     sess = _session(context)
     # The interface and region come from [manila_client], as they do for
     # every other service this code calls: a compute node often reaches only
