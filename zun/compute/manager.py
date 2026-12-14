@@ -51,6 +51,7 @@ from zun import objects
 from zun.scheduler.client import report
 from zun.volume import at_start
 from zun.volume import storage_network
+from zun.volume import storage_tls
 
 CONF = zun.conf.CONF
 LOG = logging.getLogger(__name__)
@@ -2743,9 +2744,13 @@ class Manager(periodic_task.PeriodicTasks):
         ⚠️ A failure is an error, not a warning, and is said every time
         until it is mended: a VM whose certificate ran out loses its mounts
         the next time its connection is made anew, and for good.
+
+        ⚠️ The driver of capsules is the one to ask: where containers are
+        docker's, theirs knows nothing of this, and asked instead of the
+        other it had every look end here without a word.
         """
-        renew = getattr(self.driver, 'renew_share_certificate', None)
-        if renew is None:
+        renew = getattr(self.capsule_driver, 'renew_share_certificate', None)
+        if renew is None or not storage_tls.enabled():
             return
         try:
             capsules = objects.Capsule.list_by_host(ctx, self.host)
@@ -2763,13 +2768,14 @@ class Manager(periodic_task.PeriodicTasks):
                 failed += 1
                 LOG.error('%s', str(e))
         left = [one for one in left if one is not None]
-        if left or failed:
-            # One line a look, for whoever watches: the errors above say
-            # which and why, this says how long there is.
-            LOG.info('Storage certificates: %(good)d good, the first runs '
-                     'out in %(days)s days; %(failed)d not renewed',
-                     {'good': len(left), 'failed': failed,
-                      'days': min(left).days if left else '-'})
+        # One line a look, for whoever watches: the errors above say which
+        # and why, this says how long there is. ⚠️ Said with nothing to
+        # say as well: that the line is there is how a node that looks is
+        # told from one that does not.
+        LOG.info('Storage certificates: %(good)d good, the first runs '
+                 'out in %(days)s days; %(failed)d not renewed',
+                 {'good': len(left), 'failed': failed,
+                  'days': min(left).days if left else '-'})
 
     @periodic_task.periodic_task(
         spacing=CONF.compute.reclaim_orphan_containers_interval)
