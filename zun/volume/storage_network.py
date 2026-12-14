@@ -36,6 +36,7 @@ with its project, after every grant to it has.
 """
 
 import ipaddress
+import json
 import os
 import socket
 
@@ -351,8 +352,13 @@ def _sandbox_registration(capsule_uuid):
                                                     capsule_uuid))
 
 
-def register_sandbox(capsule_uuid, sources):
-    """Have the VM mount these as it starts, before any container runs."""
+def register_sandbox(capsule_uuid, sources, metadata=None):
+    """Have the VM mount these as it starts, before any container runs.
+
+    metadata: what the VM needs to do so and no container is to have, such
+    as its client certificate (see zun.volume.storage_tls). It is read as
+    the VM starts; registering again without it takes it off the node.
+    """
     directory = _sandbox_registration(capsule_uuid)
     os.makedirs(directory, mode=0o700, exist_ok=True)
     passthrough.write_mount_info(directory, {
@@ -360,7 +366,21 @@ def register_sandbox(capsule_uuid, sources):
         'device': '',
         'fstype': '',
         'options': sources,
+        'metadata': metadata or {},
     })
+
+
+def forget_sandbox_metadata(capsule_uuid):
+    """Keep what the sandbox mounts, drop what only its start needed."""
+    directory = _sandbox_registration(capsule_uuid)
+    path = os.path.join(directory, passthrough.MOUNT_INFO)
+    try:
+        with open(path) as f:
+            info = json.load(f)
+    except FileNotFoundError:
+        return
+    if info.get('metadata'):
+        passthrough.write_mount_info(directory, dict(info, metadata={}))
 
 
 def unregister_sandbox(capsule_uuid):

@@ -12,6 +12,7 @@
 
 """Shares that the VM of a capsule mounts over a network of the platform's."""
 
+import datetime
 import itertools
 import json
 import os
@@ -19,7 +20,14 @@ import shutil
 import tempfile
 from unittest import mock
 
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives import serialization
+from cryptography import x509
+from cryptography.x509.oid import ExtendedKeyUsageOID
+from cryptography.x509.oid import NameOID
 from neutronclient.common import exceptions as n_exceptions
+from oslo_utils import timeutils
 
 from zun.common import consts
 from zun.common import exception
@@ -31,6 +39,7 @@ from zun.volume import driver as volume_driver
 from zun.volume import manila
 from zun.volume import passthrough
 from zun.volume import storage_network
+from zun.volume import storage_tls
 
 CONF = zun.conf.CONF
 NET = 'a0a0a0a0-0000-4000-8000-000000000001'
@@ -527,10 +536,10 @@ class VolumeTest(_Base):
         self.assertEqual([], self.log)
 
 
-class CapsuleTest(_Base):
+class _CapsuleBase(_Base):
 
     def setUp(self):
-        super(CapsuleTest, self).setUp()
+        super(_CapsuleBase, self).setUp()
         self.driver = cri_driver.CriDriver.__new__(cri_driver.CriDriver)
         self.driver.volume_drivers = {'nfs': self.nfs}
         init, main = mock.Mock(uuid='init'), mock.Mock(uuid='main')
@@ -545,6 +554,9 @@ class CapsuleTest(_Base):
                 passthrough.registration_dir('/sandbox/capsule-1'),
                 passthrough.MOUNT_INFO)) as f:
             return json.load(f)
+
+
+class CapsuleTest(_CapsuleBase):
 
     def test_nothing_without_shares(self):
         self.assertIsNone(
@@ -594,6 +606,112 @@ class CapsuleTest(_Base):
                     side_effect=RuntimeError('stuck'))
         self.driver._undo_create(self.context, self.capsule)
         self.assertEqual(1, len(self.neutron.ports))
+
+
+class TlsTest(_CapsuleBase):
+    """The file server goes by the VM's certificate, not its address."""
+
+    def setUp(self):
+        super(TlsTest, self).setUp()
+        key = ec.generate_private_key(ec.SECP256R1())
+        name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, 'ca')])
+        now = timeutils.utcnow(with_timezone=True)
+        self.ca = (x509.CertificateBuilder().subject_name(name)
+                   .issuer_name(name).public_key(key.public_key())
+                   .serial_number(1).not_valid_before(now)
+                   .not_valid_after(now + datetime.timedelta(days=1))
+                   .add_extension(x509.BasicConstraints(True, None), True)
+                   .sign(key, hashes.SHA256()))
+        ca_cert = os.path.join(self.root, 'ca.pem')
+        ca_key = os.path.join(self.root, 'ca.key')
+        with open(ca_cert, 'wb') as f:
+            f.write(self.ca.public_bytes(serialization.Encoding.PEM))
+        with open(ca_key, 'wb') as f:
+            f.write(key.private_bytes(
+                serialization.Encoding.PEM,
+                serialization.PrivateFormat.PKCS8,
+                serialization.NoEncryption()))
+        self.config(storage_tls_ca_cert=ca_cert, storage_tls_ca_key=ca_key,
+                    storage_tls_cert_days=7, group='volume')
+        self.volmaps['main'] = [self._volmap()]
+
+    def _issued(self):
+        metadata = self._sandbox_registration()['metadata']
+        cert = x509.load_pem_x509_certificate(
+            metadata[storage_tls.CERT].encode())
+        key = serialization.load_pem_private_key(
+            metadata[storage_tls.KEY].encode(), password=None)
+        return metadata, cert, key
+
+    def test_the_certificate_names_the_project_and_nothing_else(self):
+        self.driver._prepare_shares(self.context, self.capsule)
+        metadata, cert, key = self._issued()
+        san = cert.extensions.get_extension_for_class(
+            x509.SubjectAlternativeName).value
+        self.assertEqual(
+            ['urn:openstack:project:' + PROJECT],
+            san.get_values_for_type(x509.UniformResourceIdentifier))
+        self.assertEqual(1, len(san))
+        # Signed by the authority, for the key that goes with it.
+        cert.verify_directly_issued_by(self.ca)
+        self.assertEqual(cert.public_key().public_numbers(),
+                         key.public_key().public_numbers())
+        # A client's, and no more: it cannot sign or stand for a server.
+        self.assertFalse(cert.extensions.get_extension_for_class(
+            x509.BasicConstraints).value.ca)
+        self.assertEqual(
+            [ExtendedKeyUsageOID.CLIENT_AUTH],
+            list(cert.extensions.get_extension_for_class(
+                x509.ExtendedKeyUsage).value))
+        self.assertFalse(cert.extensions.get_extension_for_class(
+            x509.KeyUsage).value.key_cert_sign)
+        lifetime = cert.not_valid_after_utc - cert.not_valid_before_utc
+        self.assertLessEqual(lifetime, datetime.timedelta(days=7, minutes=5))
+        self.assertEqual(self.ca.public_bytes(serialization.Encoding.PEM),
+                         metadata[storage_tls.CA].encode())
+
+    def test_each_vm_has_a_key_of_its_own(self):
+        self.driver._prepare_shares(self.context, self.capsule)
+        first = self._issued()[2].private_numbers()
+        self.driver._prepare_shares(self.context, self.capsule)
+        self.assertNotEqual(first, self._issued()[2].private_numbers())
+
+    def test_mounted_with_the_certificate(self):
+        self.config(storage_server_port=12049, group='volume')
+        self.driver._prepare_shares(self.context, self.capsule)
+        with open(os.path.join(
+                passthrough.registration_dir(
+                    self._sandbox_registration()['options'][0]),
+                passthrough.MOUNT_INFO)) as f:
+            options = json.load(f)['options']
+        self.assertIn('xprtsec=mtls', options)
+        self.assertIn('port=12049', options)
+
+    def test_the_address_is_granted_nothing(self):
+        self.driver._prepare_shares(self.context, self.capsule)
+        self.assertEqual([], [e for e in self.log if e[0] == 'allow'])
+
+    def test_the_key_is_for_root_only_and_leaves_the_node(self):
+        self.driver._prepare_shares(self.context, self.capsule)
+        path = os.path.join(
+            passthrough.registration_dir('/sandbox/capsule-1'),
+            passthrough.MOUNT_INFO)
+        self.assertEqual(0o600, os.stat(path).st_mode & 0o777)
+        with open(path) as f:
+            self.assertIn('PRIVATE KEY', f.read())
+        self.driver._forget_share_secrets(self.capsule)
+        with open(path) as f:
+            self.assertNotIn('PRIVATE KEY', f.read())
+        registration = self._sandbox_registration()
+        self.assertEqual({}, registration['metadata'])
+        # What the VM is to mount when it starts again is kept.
+        self.assertEqual(1, len(registration['options']))
+
+    def test_no_certificate_without_the_authority(self):
+        self.config(storage_tls_ca_key=None, group='volume')
+        self.driver._prepare_shares(self.context, self.capsule)
+        self.assertEqual({}, self._sandbox_registration()['metadata'])
+        self.assertEqual(1, len([e for e in self.log if e[0] == 'allow']))
 
 
 class ReasonTest(base.TestCase):

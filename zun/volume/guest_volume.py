@@ -127,7 +127,7 @@ def register_device(volume_uuid, mapping_uuid, devpath, fstype,
 
 
 def register_nfs(volume_uuid, mapping_uuid, export, address, fs_group=None,
-                 sub_path=None):
+                 sub_path=None, options=()):
     """An export the VM mounts itself (see zun.volume.storage_network).
 
     ⚠️ Mounted writable whatever this container's mount is, as a device is:
@@ -143,7 +143,7 @@ def register_nfs(volume_uuid, mapping_uuid, export, address, fs_group=None,
         # mount(2) takes the address from here: there is no mount.nfs in the
         # VM to look the server up.
         'options': ['rw', 'vers=4.2', 'proto=tcp', 'hard',
-                    'addr=%s' % address],
+                    'addr=%s' % address] + list(options),
         'metadata': metadata,
     }, sub_path=sub_path)
 

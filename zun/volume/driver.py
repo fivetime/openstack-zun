@@ -36,6 +36,7 @@ from zun.volume import cinder_workflow
 from zun.volume import guest_volume
 from zun.volume import passthrough
 from zun.volume import storage_network
+from zun.volume import storage_tls
 
 LOG = logging.getLogger(__name__)
 
@@ -358,11 +359,17 @@ class NFS(VolumeDriver):
         opts = self._options(volmap)
         export = opts.get('export') or ''
         host, address = storage_network.server_address(export)
+        options = []
+        if CONF.volume.storage_server_port:
+            options.append('port=%d' % CONF.volume.storage_server_port)
+        if storage_tls.enabled():
+            options.extend(storage_tls.MOUNT_OPTIONS)
         return guest_volume.register_nfs(
             volmap.volume.uuid, volmap.uuid,
             self._export_at(export, host, address), address,
             fs_group=opts.get('fsGroup'),
-            sub_path=getattr(volmap, 'sub_path', None))
+            sub_path=getattr(volmap, 'sub_path', None),
+            options=options)
 
     @validate_volume_provider(supported_providers)
     def is_node_mounted(self, context, volmap):

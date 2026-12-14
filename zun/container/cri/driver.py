@@ -66,6 +66,7 @@ from zun.network import neutron
 from zun.network import os_vif_util
 from zun import objects
 from zun.volume import storage_network
+from zun.volume import storage_tls
 
 
 CONF = zun.conf.CONF
@@ -903,12 +904,16 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
         # after the boot enforces without informing.
         self._apply_pod_ceiling(capsule, capsule.runtime
                                 or CONF.container_runtime)
-        sandbox_resp = self.runtime_stub.RunPodSandbox(
-            api_pb2.RunPodSandboxRequest(
-                config=sandbox_config,
-                runtime_handler=runtime,
+        try:
+            sandbox_resp = self.runtime_stub.RunPodSandbox(
+                api_pb2.RunPodSandboxRequest(
+                    config=sandbox_config,
+                    runtime_handler=runtime,
+                )
             )
-        )
+        finally:
+            # The VM has read it, or there is none to.
+            self._forget_share_secrets(capsule)
         LOG.debug("podsandbox is created: %s", sandbox_resp)
         capsule.container_id = sandbox_resp.pod_sandbox_id
         self._apply_host_io_limits(capsule, sandbox_resp.pod_sandbox_id)
@@ -1802,10 +1807,32 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
             shares.add(volume_driver.share_id(volmap))
             sources.append(volume_driver.guest_mount(context, volmap))
         port = storage_network.ensure_port(capsule)
-        for share_id in sorted(shares):
-            storage_network.grant(context, port, share_id)
-        storage_network.register_sandbox(capsule.uuid, sources)
+        metadata = None
+        if storage_tls.enabled():
+            # The server goes by the certificate: the address is granted
+            # nothing. That a share is the project's own was checked as the
+            # volume was attached.
+            metadata = storage_tls.issue(capsule.project_id, capsule.uuid)
+        else:
+            for share_id in sorted(shares):
+                storage_network.grant(context, port, share_id)
+        storage_network.register_sandbox(capsule.uuid, sources,
+                                         metadata=metadata)
         return port
+
+    def _forget_share_secrets(self, capsule):
+        """Take the VM's key off the node, the VM having it.
+
+        ⚠️ Never raises: the capsule runs.
+        """
+        if not storage_tls.enabled():
+            return
+        try:
+            storage_network.forget_sandbox_metadata(capsule.uuid)
+        except Exception as e:
+            LOG.error('Could not remove the storage key of capsule %(uuid)s '
+                      'from the node: %(err)s',
+                      {'uuid': capsule.uuid, 'err': e})
 
     def _release_shares(self, capsule):
         """Give back what _prepare_shares took, the VM being gone.

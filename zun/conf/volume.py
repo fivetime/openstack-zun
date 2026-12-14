@@ -144,6 +144,34 @@ networks may overlap it: the VM keeps the storage interface to itself.
                     'is not the one its exports name. A project\'s subnet on '
                     '``storage_network`` routes to it through '
                     '``storage_router`` too, wherever it is.'),
+    cfg.IntOpt('storage_server_port',
+               min=1, max=65535,
+               help='The port the file server is mounted at, when it is not '
+                    '2049.'),
+    cfg.StrOpt('storage_tls_ca_cert',
+               help="""
+The certificate of the authority that signs the client certificates of VMs
+that mount NFS exports themselves, in PEM. With it and ``storage_tls_ca_key``
+set, each such VM gets a certificate naming its project
+(``urn:openstack:project:<id>``, as a URI subject alternative name) and mounts
+with ``xprtsec=mtls``: the file server is to go by the certificate, not by the
+address, and no access is asked of Manila for the address. The server must
+trust this authority.
+"""),
+    cfg.StrOpt('storage_tls_ca_key',
+               help='The private key of ``storage_tls_ca_cert``, in PEM, '
+                    'not encrypted. Whoever reads it can name any project to '
+                    'the file server.'),
+    cfg.StrOpt('storage_tls_server_ca',
+               help='The authority the VMs check the file server\'s '
+                    'certificate against, in PEM, when it is not '
+                    '``storage_tls_ca_cert``. The certificate has to name '
+                    'the address the server is mounted from.'),
+    cfg.IntOpt('storage_tls_cert_days',
+               default=30, min=1,
+               help='How long a VM\'s client certificate is good for. A VM '
+                    'gets a new one each time it starts, and none while it '
+                    'runs.'),
     cfg.StrOpt('empty_dir_image_dir',
                help='Where the disks of emptyDir volumes are made that go '
                     'into a VM. They grow with what tenants write: name a '

@@ -137,7 +137,9 @@ def _device_number(device):
 
 def _write_atomically(path, payload):
     tmp = path + '.tmp'
-    with open(tmp, 'w') as f:
+    # For root only: a registration may carry a key (see storage_tls).
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, 'w') as f:
         f.write(payload)
         f.flush()
         os.fsync(f.fileno())
