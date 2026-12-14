@@ -45,9 +45,15 @@ TABLE = 'zun_storage'
 
 def ruleset(link_cidr, server, port):
     """What the node does with packets from the capsules' storage links."""
+    # ⚠️ inet, not ip: a table of the ip family sees no IPv6 packet, and the
+    # node's end of a link would answer on its link-local address with every
+    # port the node listens on. The table of the ip family is what an earlier
+    # version of this left behind.
     return '''table ip %(table)s
 delete table ip %(table)s
-table ip %(table)s {
+table inet %(table)s
+delete table inet %(table)s
+table inet %(table)s {
     chain forward {
         type filter hook forward priority -10; policy accept;
         iifname "%(glob)s" ip daddr %(server)s tcp dport %(port)d accept
@@ -66,6 +72,21 @@ table ip %(table)s {
 }
 ''' % {'table': TABLE, 'glob': HOST_IFNAME_GLOB, 'cidr': link_cidr,
        'server': server, 'port': port}
+
+
+def no_ipv6(ifname, conf='/proc/sys/net/ipv6/conf'):
+    """Keep the node's end of a link from taking an IPv6 address at all.
+
+    The rules already drop what comes from it. This is for the day they are
+    not there: no address, nothing of the node to reach.
+    """
+    try:
+        with open(os.path.join(conf, ifname, 'disable_ipv6'), 'w') as f:
+            f.write('1')
+    except FileNotFoundError:
+        if os.path.isdir(conf):
+            raise
+        # A node without IPv6 has nothing to turn off.
 
 
 def free_pair(link_cidr, used):
@@ -123,6 +144,9 @@ def _connect(host_ifname, mac, ifname, netns, link_cidr, server, mtu,
         with c_ipdb.interfaces[host_ifname] as h_iface:
             h_iface.net_ns_pid = os.getpid()
 
+    # Before it is up: an interface takes its link-local address as it
+    # comes up, and has the defaults of this namespace since it came here.
+    no_ipv6(host_ifname)
     with b_base.get_ipdb() as h_ipdb:
         with h_ipdb.interfaces[host_ifname] as h_iface:
             h_iface.mtu = mtu

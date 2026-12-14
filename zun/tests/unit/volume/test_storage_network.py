@@ -1105,6 +1105,28 @@ class LinkTest(_TlsBase):
         self.assertIn('ip saddr 169.254.64.0/20 oifname != "zst*" masquerade',
                       rules)
 
+    def test_the_rules_hold_ipv6_as_well(self):
+        # A table of the ip family would let the capsule at the node's
+        # link-local address.
+        rules = link_binding.ruleset('169.254.64.0/20', '192.0.2.1', 2049)
+        self.assertIn('table inet zun_storage {', rules)
+        self.assertNotIn('table ip zun_storage {', rules)
+        # What a node that ran the ip table still has goes.
+        self.assertIn('delete table ip zun_storage', rules)
+
+    def test_the_nodes_end_takes_no_ipv6_address(self):
+        conf = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, conf)
+        os.makedirs(os.path.join(conf, 'zst0'))
+        link_binding.no_ipv6('zst0', conf)
+        with open(os.path.join(conf, 'zst0', 'disable_ipv6')) as f:
+            self.assertEqual('1', f.read())
+        # An interface that is not there is not passed over in silence.
+        self.assertRaises(FileNotFoundError, link_binding.no_ipv6, 'zst1',
+                          conf)
+        # A node without IPv6 has nothing to turn off.
+        link_binding.no_ipv6('zst0', os.path.join(conf, 'none'))
+
 
 class ReasonTest(base.TestCase):
 
