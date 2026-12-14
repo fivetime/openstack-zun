@@ -74,6 +74,52 @@ table inet %(table)s {
        'server': server, 'port': port}
 
 
+# ⚠️ The table above accepts and drops for itself alone. A packet goes on
+# to every other chain at the hook, and the filter table of iptables drops
+# what is forwarded when its policy is DROP: dockerd sets that when it is
+# the one to turn forwarding on, and so may anything else. The file server
+# was then out of reach of every capsule, the mounts already made included.
+# What the table lets through is let through there as well, from a chain
+# of this node's own at the head of FORWARD.
+IPTABLES_CHAIN = 'ZUN-STORAGE'
+
+
+def iptables_rules(server, port, forward):
+    """Input for iptables-restore --noflush, given `iptables -S FORWARD`.
+
+    One transaction: the chain is filled anew, and the jump to it goes to
+    the head of FORWARD, any other jumps to it out. A FORWARD that already
+    starts with it is left as it is (None).
+    """
+    rules = [line.strip() for line in forward.splitlines()
+             if line.startswith('-A FORWARD ')]
+    jump = '-A FORWARD -j %s' % IPTABLES_CHAIN
+    chain = [':%s - [0:0]' % IPTABLES_CHAIN,
+             '-A %s -i %s -d %s/32 -p tcp -m tcp --dport %d -j ACCEPT' % (
+                 IPTABLES_CHAIN, HOST_IFNAME_GLOB.replace('*', '+'), server,
+                 port),
+             '-A %s -o %s -m conntrack --ctstate RELATED,ESTABLISHED '
+             '-j ACCEPT' % (IPTABLES_CHAIN,
+                            HOST_IFNAME_GLOB.replace('*', '+'))]
+    at_head = bool(rules) and rules[0] == jump
+    if at_head and rules.count(jump) == 1:
+        moves = []
+    else:
+        moves = (['-D FORWARD -j %s' % IPTABLES_CHAIN] * rules.count(jump) +
+                 ['-I FORWARD 1 -j %s' % IPTABLES_CHAIN])
+    return '\n'.join(['*filter'] + chain + moves + ['COMMIT', ''])
+
+
+def hold_forward_open(server, port, execute=processutils.execute):
+    try:
+        forward, _ = execute('iptables', '-w', '-S', 'FORWARD')
+    except FileNotFoundError:
+        # A node without iptables has no policy of it to get past.
+        return
+    execute('iptables-restore', '-w', '--noflush',
+            process_input=iptables_rules(server, port, forward))
+
+
 def no_ipv6(ifname, conf='/proc/sys/net/ipv6/conf'):
     """Keep the node's end of a link from taking an IPv6 address at all.
 
@@ -114,6 +160,12 @@ def _addresses(ipdb):
 @privileged.cni.entrypoint
 def connect(host_ifname, mac, ifname, netns, link_cidr, server, port, mtu,
             metric):
+    _connect_held(host_ifname, mac, ifname, netns, link_cidr, server, port,
+                  mtu, metric)
+
+
+def _connect_held(host_ifname, mac, ifname, netns, link_cidr, server, port,
+                  mtu, metric):
     with open(LOCK, 'w') as lock:
         # Two capsules starting together would take the same pair.
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -123,6 +175,7 @@ def connect(host_ifname, mac, ifname, netns, link_cidr, server, port, mtu,
         # onto a link that is not held to the file server.
         processutils.execute('nft', '-f', '-',
                              process_input=ruleset(link_cidr, server, port))
+        hold_forward_open(server, port)
 
 
 def _connect(host_ifname, mac, ifname, netns, link_cidr, server, mtu,

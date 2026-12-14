@@ -1114,6 +1114,84 @@ class LinkTest(_TlsBase):
         # What a node that ran the ip table still has goes.
         self.assertIn('delete table ip zun_storage', rules)
 
+    def test_a_forward_policy_of_drop_does_not_hold_the_link(self):
+        forward = ('-P FORWARD DROP\n'
+                   '-A FORWARD -j DOCKER-USER\n'
+                   '-A FORWARD -j DOCKER-FORWARD\n')
+        rules = link_binding.iptables_rules('192.0.2.1', 2049, forward)
+        lines = rules.splitlines()
+        self.assertEqual('*filter', lines[0])
+        self.assertEqual('COMMIT', lines[-1])
+        self.assertIn(':ZUN-STORAGE - [0:0]', lines)
+        # Both ways, and to the server's NFS port only.
+        self.assertIn('-A ZUN-STORAGE -i zst+ -d 192.0.2.1/32 -p tcp -m tcp '
+                      '--dport 2049 -j ACCEPT', lines)
+        self.assertIn('-A ZUN-STORAGE -o zst+ -m conntrack --ctstate '
+                      'RELATED,ESTABLISHED -j ACCEPT', lines)
+        self.assertEqual(2, len([line for line in lines
+                                 if line.startswith('-A ZUN-STORAGE')]))
+        # Ahead of what dockerd puts at the head.
+        self.assertIn('-I FORWARD 1 -j ZUN-STORAGE', lines)
+        self.assertNotIn('-D FORWARD -j ZUN-STORAGE', lines)
+
+    def test_the_jump_goes_back_to_the_head(self):
+        # dockerd puts its own jumps first each time it starts.
+        forward = ('-P FORWARD DROP\n'
+                   '-A FORWARD -j DOCKER-USER\n'
+                   '-A FORWARD -j ZUN-STORAGE\n'
+                   '-A FORWARD -j ZUN-STORAGE\n')
+        lines = link_binding.iptables_rules(
+            '192.0.2.1', 2049, forward).splitlines()
+        moves = [line for line in lines if 'FORWARD' in line]
+        self.assertEqual(['-D FORWARD -j ZUN-STORAGE',
+                          '-D FORWARD -j ZUN-STORAGE',
+                          '-I FORWARD 1 -j ZUN-STORAGE'], moves)
+
+    def test_a_jump_at_the_head_is_left_alone(self):
+        forward = ('-P FORWARD ACCEPT\n'
+                   '-A FORWARD -j ZUN-STORAGE\n'
+                   '-A FORWARD -j DOCKER-USER\n')
+        lines = link_binding.iptables_rules(
+            '192.0.2.1', 2049, forward).splitlines()
+        self.assertEqual([], [line for line in lines if 'FORWARD' in line])
+        # The chain itself is filled anew all the same: the server may have
+        # changed.
+        self.assertIn(':ZUN-STORAGE - [0:0]', lines)
+
+    def test_the_link_is_held_open_where_capsules_connect(self):
+        calls = []
+
+        def execute(*cmd, **kwargs):
+            calls.append((cmd, kwargs.get('process_input')))
+            if cmd[:3] == ('iptables', '-w', '-S'):
+                return '-P FORWARD DROP\n', ''
+            return '', ''
+
+        link_binding.hold_forward_open('192.0.2.1', 2049, execute)
+        self.assertEqual(('iptables-restore', '-w', '--noflush'),
+                         calls[-1][0])
+        self.assertIn('-I FORWARD 1 -j ZUN-STORAGE', calls[-1][1])
+
+        # A node without iptables has no policy of it to get past.
+        def no_iptables(*cmd, **kwargs):
+            raise FileNotFoundError(cmd[0])
+
+        link_binding.hold_forward_open('192.0.2.1', 2049, no_iptables)
+
+    def test_connect_holds_forward_open(self):
+        lock = os.path.join(tempfile.mkdtemp(), 'lock')
+        self.addCleanup(shutil.rmtree, os.path.dirname(lock))
+        with mock.patch.object(link_binding, '_connect'), \
+                mock.patch.object(link_binding.processutils, 'execute'), \
+                mock.patch.object(link_binding, 'LOCK', lock), \
+                mock.patch.object(link_binding,
+                                  'hold_forward_open') as hold:
+            # What the privileged daemon runs.
+            link_binding._connect_held(
+                'zst0', 'fa:16:3e:00:00:01', 'eth9', '/run/netns/x',
+                '169.254.64.0/20', '192.0.2.1', 2049, 1500, 50)
+        hold.assert_called_once_with('192.0.2.1', 2049)
+
     def test_the_nodes_end_takes_no_ipv6_address(self):
         conf = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, conf)
