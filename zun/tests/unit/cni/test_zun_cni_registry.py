@@ -141,3 +141,26 @@ class RegistryTest(base.TestCase):
         self.clock.on_sleep = self._set_active
         self.plugin.add(self._params('sandbox-2'))
         self.assertEqual('sandbox-2', self.registry[UUID]['containerid'])
+
+    def test_a_second_sandbox_given_up_is_stopped_as_well(self):
+        # Sandbox 1 given up: its DEL first, its mark left.
+        self.plugin.delete(self._params('sandbox-1'))
+        # Sandbox 2 given up the same way: its DEL is not to be taken for
+        # an old one, and its ADD is to stop.
+        self.work.clear()
+        self.plugin.delete(self._params('sandbox-2'))
+        self.assertEqual([b_base.disconnect], self.work)
+        self.assertEqual('sandbox-2', self.registry[UUID]['containerid'])
+        self.assertTrue(self.registry[UUID]['vif_unplugged'])
+        self.assertRaises(exception.ResourceNotReady,
+                          self.plugin.add, self._params('sandbox-2'))
+        self.assertEqual(0, self.clock.now - 1000.0)
+
+    def test_an_old_del_still_leaves_a_sandbox_in_use_alone(self):
+        self.clock.on_sleep = self._set_active
+        self.plugin.add(self._params('sandbox-2'))
+        self.work.clear()
+        self.plugin.delete(self._params('sandbox-1'))
+        self.assertEqual([], self.work)
+        self.assertEqual('sandbox-2', self.registry[UUID]['containerid'])
+        self.assertFalse(self.registry[UUID]['vif_unplugged'])

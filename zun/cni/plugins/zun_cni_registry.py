@@ -111,10 +111,15 @@ class ZunCNIRegistryPlugin(object):
     def delete(self, params):
         container_uuid = self._get_container_uuid(params)
         try:
-            reg_ci = self.registry[container_uuid]['containerid']
+            entry = self.registry[container_uuid]
+            reg_ci = entry['containerid']
             LOG.debug('Read containerid = %s for capsule/container %s',
                       reg_ci, container_uuid)
-            if reg_ci and reg_ci != params.CNI_CONTAINERID:
+            # Only an entry still in use is a newer ADD's to protect: one
+            # unplugged is an earlier sandbox's, maybe the mark its DEL
+            # left, and this DEL is for the sandbox after it.
+            if (reg_ci and reg_ci != params.CNI_CONTAINERID and
+                    not entry['vif_unplugged']):
                 # NOTE(dulek): This is a DEL request for some older (probably
                 #              failed) ADD call. We should ignore it or we'll
                 #              unplug a running capsule/container.
@@ -135,10 +140,15 @@ class ZunCNIRegistryPlugin(object):
         #              we delete the registry entry exactly once
         try:
             with lockutils.lock(container_uuid, external=True):
-                if container_uuid not in self.registry:
+                entry = self.registry.get(container_uuid)
+                if entry is None or (
+                        entry['containerid'] != params.CNI_CONTAINERID and
+                        entry['vif_unplugged']):
                     # The DEL came before its ADD was done -- the runtime
                     # gave that up. Left behind for it to see, so that it
-                    # stops there rather than keep what is gone.
+                    # stops there rather than keep what is gone; in place
+                    # of what an earlier sandbox left, which no ADD is to
+                    # look for any more.
                     self.registry[container_uuid] = {
                         'containerid': params.CNI_CONTAINERID,
                         'vif_unplugged': True,
