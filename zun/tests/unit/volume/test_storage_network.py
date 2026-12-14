@@ -740,6 +740,30 @@ class TlsTest(_TlsBase):
         self.driver._prepare_shares(self.context, self.capsule)
         self.assertEqual([], [e for e in self.log if e[0] == 'allow'])
 
+    def test_the_key_leaves_the_node_when_no_sandbox_is_asked_for(self):
+        # What fails before the runtime is asked fails every attempt of a
+        # rebuild: the key would stay for as long.
+        path = os.path.join(
+            passthrough.registration_dir('/sandbox/capsule-1'),
+            passthrough.MOUNT_INFO)
+        seen = []
+
+        def fails(*args, **kwargs):
+            with open(path) as f:
+                seen.append('PRIVATE KEY' in f.read())
+            raise exception.ZunException('no network')
+
+        self.driver.runtime_stub = mock.Mock()
+        with mock.patch.object(self.driver, '_write_cni_metadata',
+                               side_effect=fails):
+            self.assertRaises(exception.ZunException,
+                              self.driver._create_pod_sandbox,
+                              self.context, self.capsule, [])
+        self.assertEqual([True], seen)
+        with open(path) as f:
+            self.assertNotIn('PRIVATE KEY', f.read())
+        self.driver.runtime_stub.RunPodSandbox.assert_not_called()
+
     def test_the_key_is_for_root_only_and_leaves_the_node(self):
         self.driver._prepare_shares(self.context, self.capsule)
         path = os.path.join(

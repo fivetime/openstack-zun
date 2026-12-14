@@ -885,29 +885,29 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
             runtime = ""
 
         storage_port = self._prepare_shares(context, capsule)
-        dns_servers = self._write_cni_metadata(context, capsule,
-                                               requested_networks,
-                                               storage_port=storage_port)
-        # What the creator asked for wins over the subnet's: the subnet serves
-        # every capsule on it, while this is the resolver for one capsule's
-        # tenant.
-        servers = _dns_servers(capsule) or dns_servers
-        # Every sandbox this driver makes is stamped with its owner. The
-        # orphan sweep reaps only what carries this label and has no row
-        # behind it; a sandbox without it is taken for the kubelet's and
-        # never touched -- which is what a capsule's sandbox used to be, so
-        # no sweep could ever have reached the ones this driver leaked.
-        labels = dict(labels or {})
-        labels.setdefault(self.OWNER_LABEL, capsule.uuid)
-        sandbox_config = self._get_sandbox_config(
-            capsule, servers, _dns_searches(capsule), labels=labels,
-            dns_options=list(_asked(capsule, 'dns_options') or []))
-        # Before the sandbox exists, the way kubelet orders it: runsc reads
-        # the cgroup it boots into to size its sentry, so a ceiling written
-        # after the boot enforces without informing.
-        self._apply_pod_ceiling(capsule, capsule.runtime
-                                or CONF.container_runtime)
         try:
+            dns_servers = self._write_cni_metadata(context, capsule,
+                                                   requested_networks,
+                                                   storage_port=storage_port)
+            # What the creator asked for wins over the subnet's: the subnet
+            # serves every capsule on it, while this is the resolver for one
+            # capsule's tenant.
+            servers = _dns_servers(capsule) or dns_servers
+            # Every sandbox this driver makes is stamped with its owner. The
+            # orphan sweep reaps only what carries this label and has no row
+            # behind it; a sandbox without it is taken for the kubelet's and
+            # never touched -- which is what a capsule's sandbox used to be,
+            # so no sweep could ever have reached the ones this driver leaked.
+            labels = dict(labels or {})
+            labels.setdefault(self.OWNER_LABEL, capsule.uuid)
+            sandbox_config = self._get_sandbox_config(
+                capsule, servers, _dns_searches(capsule), labels=labels,
+                dns_options=list(_asked(capsule, 'dns_options') or []))
+            # Before the sandbox exists, the way kubelet orders it: runsc
+            # reads the cgroup it boots into to size its sentry, so a ceiling
+            # written after the boot enforces without informing.
+            self._apply_pod_ceiling(capsule, capsule.runtime
+                                    or CONF.container_runtime)
             sandbox_resp = self.runtime_stub.RunPodSandbox(
                 api_pb2.RunPodSandboxRequest(
                     config=sandbox_config,
@@ -915,7 +915,8 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
                 )
             )
         finally:
-            # The VM has read it, or there is none to.
+            # The VM has read it, or there is none to: whatever fails from
+            # here on, the key is not left on the node for the next attempt.
             self._forget_share_secrets(capsule)
         LOG.debug("podsandbox is created: %s", sandbox_resp)
         capsule.container_id = sandbox_resp.pod_sandbox_id
@@ -1942,8 +1943,11 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
             else:
                 self._run_init_container(context, capsule, member,
                                          volumes_of, sidecars)
-        if capsule.status_reason:
+        if capsule.status_reason and capsule.status != consts.REBUILDING:
             # What was said about a failure that has since been retried away.
+            # A rebuild has its containers still to make, and says so itself
+            # once they run: cleared here, the reason of a rebuild that fails
+            # there every time would go and come back with every attempt.
             capsule.status_reason = None
             capsule.save(context)
 
@@ -2932,6 +2936,12 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
                          {'uuid': capsule.uuid, 'old': capsule.status,
                           'new': status})
                 capsule.status = status
+                if status == consts.RUNNING and capsule.status_reason:
+                    # A rebuild that failed after its sandbox was up is
+                    # finished here, a container at a time, and not by the
+                    # rebuild: what it said last is over all the same. Left,
+                    # it would be read as the reason of the next stop.
+                    capsule.status_reason = None
                 changed = True
             if changed:
                 capsule.save(context)

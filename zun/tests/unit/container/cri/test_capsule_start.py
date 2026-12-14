@@ -125,6 +125,16 @@ class InitRetryTest(CapsuleStartBase):
                       'in 10 seconds', said)
         self.assertIsNone(self.capsule.status_reason)
 
+    def test_a_rebuild_does_not_forget_before_its_containers_run(self):
+        # The rebuild says so itself once they do.
+        self.capsule.status = consts.REBUILDING
+        self.capsule.status_reason = 'The container could not be rebuilt'
+        self.capsule.init_containers = []
+        self.driver._run_init_members(self.context, self.capsule, mock.Mock())
+        self.assertEqual('The container could not be rebuilt',
+                         self.capsule.status_reason)
+        self.capsule.save.assert_not_called()
+
     def test_a_retry_is_a_new_attempt_of_a_removed_container(self):
         self._exits('exit:1', 'exit:0')
         self._create()
@@ -294,6 +304,27 @@ class SidecarLifeTest(CapsuleStartBase):
         self._sweep()
         restart.assert_called_once_with(self.context, self.capsule,
                                         self.first)
+
+    def test_a_capsule_running_again_has_no_reason_left(self):
+        # A rebuild that failed at a container, its sandbox being up, is
+        # finished by the sweep and not by the rebuild.
+        self.capsule.status = consts.STOPPED
+        self.capsule.status_reason = 'The container could not be rebuilt'
+        self._sweep()
+        self.assertEqual(consts.RUNNING, self.capsule.status)
+        self.assertIsNone(self.capsule.status_reason)
+        self.capsule.save.assert_called()
+
+    def test_a_capsule_that_stays_stopped_keeps_its_reason(self):
+        self._patch('_restart_on_exit', return_value=False)
+        self.capsule.status = consts.STOPPED
+        self.capsule.status_reason = 'The container could not be rebuilt'
+        self.main.status = consts.STOPPED
+        self.main.status_detail = 'exit:1'
+        self._sweep()
+        self.assertEqual(consts.STOPPED, self.capsule.status)
+        self.assertEqual('The container could not be rebuilt',
+                         self.capsule.status_reason)
 
     def test_it_does_not_decide_the_capsules_status(self):
         self._patch('_restart_on_exit', return_value=False)
