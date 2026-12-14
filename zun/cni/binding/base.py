@@ -51,7 +51,11 @@ def _get_binding_driver(vif):
 
 def get_ipdb(netns=None):
     if netns:
-        ipdb = pyroute2.IPDB(nl=pyroute2.NetNS(netns))
+        # ⚠️ flags=0, not pyroute2's O_CREAT: a request that came late, for
+        # a sandbox the runtime has already taken down, made its namespace
+        # again, and set up interfaces -- a storage link with its pair of
+        # addresses included -- that nothing would ever take away.
+        ipdb = pyroute2.IPDB(nl=pyroute2.NetNS(netns, flags=0))
     else:
         ipdb = pyroute2.IPDB()
     return ipdb

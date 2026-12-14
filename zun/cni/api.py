@@ -27,6 +27,9 @@ from zun.common.i18n import _
 
 LOG = logging.getLogger(__name__)
 CONF = cfg.CONF
+# How long the plugin waits for the daemon. Past it the runtime has given
+# the request up, and whatever the daemon still does for it is for nobody.
+DAEMON_TIMEOUT = 30
 
 
 def vif_to_cni_result(vif, ifname, container_id):
@@ -165,7 +168,7 @@ class CNIDaemonizedRunner(CNIRunner):
                       {'method': method, 'path': url, 'body': cni_envs})
             resp = requests.post(url, json=cni_envs,
                                  headers={'Connection': 'close'},
-                                 timeout=30)
+                                 timeout=DAEMON_TIMEOUT)
         except requests.ConnectionError:
             LOG.exception('Looks like %s:%s cannot be reached. '
                           'Is zun-cni-daemon running?', (host, port))

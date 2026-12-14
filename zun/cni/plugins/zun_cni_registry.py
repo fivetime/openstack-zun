@@ -10,13 +10,14 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-import retrying
+import time
 
 from os_vif import objects as obj_vif
 from oslo_concurrency import lockutils
 from oslo_config import cfg
 from oslo_log import log as logging
 
+from zun.cni import api as cni_api
 from zun.cni.binding import base as b_base
 from zun.cni import utils as cni_utils
 from zun.common import consts
@@ -49,6 +50,7 @@ class ZunCNIRegistryPlugin(object):
         return getattr(params.args, 'ZUN_CONTAINER_TYPE', TYPE_CAPSULE)
 
     def add(self, params):
+        started = time.monotonic()
         vifs = self._do_work(params, b_base.connect)
 
         container_uuid = self._get_container_uuid(params)
@@ -58,6 +60,13 @@ class ZunCNIRegistryPlugin(object):
         #              prevent race conditions and replace whole object in the
         #              dict for multiprocessing.Manager to notice that.
         with lockutils.lock(container_uuid, external=True):
+            if self._taken_down(self.registry.get(container_uuid),
+                                params.CNI_CONTAINERID):
+                LOG.warning('Sandbox %(sandbox)s of %(uuid)s was taken down '
+                            'while it was being connected; not kept',
+                            {'sandbox': params.CNI_CONTAINERID,
+                             'uuid': container_uuid})
+                raise exception.ResourceNotReady(resource=container_uuid)
             self.registry[container_uuid] = {
                 'containerid': params.CNI_CONTAINERID,
                 'vif_unplugged': False,
@@ -68,27 +77,36 @@ class ZunCNIRegistryPlugin(object):
             LOG.debug('Saved containerid = %s for capsule/container %s',
                       params.CNI_CONTAINERID, container_uuid)
 
-        # Wait for VIFs to become active.
-        timeout = CONF.cni_daemon.vif_active_timeout
-
-        def any_vif_inactive(vifs):
-            """Return True if there is at least one VIF that's not ACTIVE."""
-            return any(not vif['active'] for vif in vifs.values())
-
-        # Wait for timeout sec, 1 sec between tries, retry when even one
-        # vif is not active.
-        @retrying.retry(stop_max_delay=timeout * 1000, wait_fixed=RETRY_DELAY,
-                        retry_on_result=any_vif_inactive)
-        def wait_for_active(container_uuid):
-            return self.registry[container_uuid]['vifs']
-
-        result = wait_for_active(container_uuid)
-        for vif in result.values():
-            if not vif['active']:
+        # ⚠️ No longer than the plugin waits for this answer: past that the
+        # runtime has given the sandbox up, and an ADD still waiting here
+        # held on to it for nobody -- for a minute each, while the next ones
+        # queued behind it.
+        deadline = started + min(CONF.cni_daemon.vif_active_timeout,
+                                 cni_api.DAEMON_TIMEOUT - 2)
+        while True:
+            entry = self.registry.get(container_uuid)
+            if (entry is None or
+                    entry['containerid'] != params.CNI_CONTAINERID or
+                    entry['vif_unplugged']):
+                # Taken down, or another sandbox in its place: waiting on
+                # is waiting for something that is not to come.
+                LOG.warning('Sandbox %(sandbox)s of %(uuid)s went away while '
+                            'its interfaces were awaited',
+                            {'sandbox': params.CNI_CONTAINERID,
+                             'uuid': container_uuid})
+                raise exception.ResourceNotReady(resource=container_uuid)
+            if all(vif['active'] for vif in entry['vifs'].values()):
+                return vifs[consts.DEFAULT_IFNAME]
+            if time.monotonic() >= deadline:
                 LOG.error("Timed out waiting for vifs to become active")
                 raise exception.ResourceNotReady(resource=container_uuid)
+            time.sleep(RETRY_DELAY / 1000.0)
 
-        return vifs[consts.DEFAULT_IFNAME]
+    @staticmethod
+    def _taken_down(entry, containerid):
+        """Whether a DEL for this very sandbox came first."""
+        return bool(entry and entry['containerid'] == containerid and
+                    entry['vif_unplugged'])
 
     def delete(self, params):
         container_uuid = self._get_container_uuid(params)
@@ -117,6 +135,19 @@ class ZunCNIRegistryPlugin(object):
         #              we delete the registry entry exactly once
         try:
             with lockutils.lock(container_uuid, external=True):
+                if container_uuid not in self.registry:
+                    # The DEL came before its ADD was done -- the runtime
+                    # gave that up. Left behind for it to see, so that it
+                    # stops there rather than keep what is gone.
+                    self.registry[container_uuid] = {
+                        'containerid': params.CNI_CONTAINERID,
+                        'vif_unplugged': True,
+                        'del_received': False,
+                        'vifs': {},
+                    }
+                    LOG.debug('DEL of %s before its ADD was done',
+                              container_uuid)
+                    return
                 if self.registry[container_uuid]['del_received']:
                     LOG.debug("Remove capsule/container %(container)s from "
                               "registry", {'container': container_uuid})

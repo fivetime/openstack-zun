@@ -23,6 +23,7 @@ capsule's namespace, and the addresses in use are those on the node's
 interfaces.
 """
 
+import contextlib
 import fcntl
 import ipaddress
 import os
@@ -229,11 +230,31 @@ def connect(host_ifname, mac, ifname, netns, link_cidr, server, port, mtu,
                   mtu, metric)
 
 
+@contextlib.contextmanager
+def _locked(wait=True):
+    """The node's lock on its storage links, or None if not had at once.
+
+    ⚠️ Let go of in so many words, not by closing the file: pyroute2
+    forks to enter a namespace, the child has the same open file, and the
+    lock was held for as long as that child lived -- past the end of the
+    connection, into the next capsule's.
+    """
+    with open(LOCK, 'w') as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+        except BlockingIOError:
+            yield None
+            return
+        try:
+            yield lock
+        finally:
+            fcntl.flock(lock, fcntl.LOCK_UN)
+
+
 def _connect_held(host_ifname, mac, ifname, netns, link_cidr, server, port,
                   mtu, metric):
-    with open(LOCK, 'w') as lock:
-        # Two capsules starting together would take the same pair.
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    # Two capsules starting together would take the same pair.
+    with _locked():
         _connect(host_ifname, mac, ifname, netns, link_cidr, server, mtu,
                  metric)
         # Every time: whatever removed the rules, a capsule is not to start
@@ -248,9 +269,17 @@ def hold(link_cidr, server, port):
     For capsules that run on: what a node's rules were changed to since
     they started, or what they started without, is put right here.
     """
-    with open(LOCK, 'w') as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    return _hold_if_free(link_cidr, server, port)
+
+
+def _hold_if_free(link_cidr, server, port):
+    # Not waited for: a capsule connecting has it, and puts the rules right
+    # itself. Next round will do.
+    with _locked(wait=False) as lock:
+        if lock is None:
+            return False
         _hold(link_cidr, server, port)
+        return True
 
 
 def _hold(link_cidr, server, port, execute=None):

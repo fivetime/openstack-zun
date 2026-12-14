@@ -13,12 +13,14 @@
 """Shares that the VM of a capsule mounts over a network of the platform's."""
 
 import datetime
+import fcntl
 import ipaddress
 import itertools
 import json
 import os
 import shutil
 import tempfile
+import time
 from unittest import mock
 
 from cryptography.hazmat.primitives.asymmetric import ec
@@ -1267,6 +1269,59 @@ class LinkTest(_TlsBase):
                 '169.254.64.0/20', '192.0.2.1', 2049, 1500, 50)
         self.assertEqual(('nft', '-f', '-'), execute.call_args[0])
         hold.assert_called_once_with('192.0.2.1', 2049, execute)
+
+    def _lock_file(self):
+        lock = os.path.join(tempfile.mkdtemp(), 'lock')
+        self.addCleanup(shutil.rmtree, os.path.dirname(lock))
+        return lock
+
+    def _free(self, lock):
+        with open(lock, 'w') as f:
+            try:
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return False
+            fcntl.flock(f, fcntl.LOCK_UN)
+            return True
+
+    def test_a_forked_child_does_not_keep_the_lock(self):
+        # pyroute2 forks to enter a namespace; the child has the lock's
+        # open file for as long as it lives.
+        lock = self._lock_file()
+        children = []
+
+        def connect(*args):
+            pid = os.fork()
+            if pid == 0:
+                time.sleep(3)
+                os._exit(0)
+            children.append(pid)
+
+        with mock.patch.object(link_binding, '_connect', connect), \
+                mock.patch.object(link_binding, '_hold'), \
+                mock.patch.object(link_binding, 'LOCK', lock):
+            link_binding._connect_held(
+                'zst0', 'fa:16:3e:00:00:01', 'eth9', '/run/netns/x',
+                '169.254.64.0/20', '192.0.2.1', 2049, 1500, 50)
+            free = self._free(lock)
+        os.kill(children[0], 9)
+        os.waitpid(children[0], 0)
+        self.assertTrue(free)
+
+    def test_the_rounds_do_not_wait_for_a_capsule_connecting(self):
+        lock = self._lock_file()
+        with mock.patch.object(link_binding, '_hold') as hold, \
+                mock.patch.object(link_binding, 'LOCK', lock):
+            with open(lock, 'w') as held:
+                fcntl.flock(held, fcntl.LOCK_EX)
+                self.assertFalse(link_binding._hold_if_free(
+                    '169.254.64.0/20', '192.0.2.1', 2049))
+                self.assertFalse(hold.called)
+                fcntl.flock(held, fcntl.LOCK_UN)
+            self.assertTrue(link_binding._hold_if_free(
+                '169.254.64.0/20', '192.0.2.1', 2049))
+            hold.assert_called_once_with('169.254.64.0/20', '192.0.2.1', 2049)
+            self.assertTrue(self._free(lock))
 
     def test_the_nodes_end_takes_no_ipv6_address(self):
         conf = tempfile.mkdtemp()
