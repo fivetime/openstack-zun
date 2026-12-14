@@ -13,6 +13,7 @@
 """Shares that the VM of a capsule mounts over a network of the platform's."""
 
 import datetime
+import ipaddress
 import itertools
 import json
 import os
@@ -29,6 +30,7 @@ from cryptography.x509.oid import NameOID
 from neutronclient.common import exceptions as n_exceptions
 from oslo_utils import timeutils
 
+from zun.cni.binding import storage_link as link_binding
 from zun.common import consts
 from zun.common import exception
 from zun.compute import reasons
@@ -608,11 +610,10 @@ class CapsuleTest(_CapsuleBase):
         self.assertEqual(1, len(self.neutron.ports))
 
 
-class TlsTest(_CapsuleBase):
-    """The file server goes by the VM's certificate, not its address."""
+class _TlsBase(_CapsuleBase):
 
     def setUp(self):
-        super(TlsTest, self).setUp()
+        super(_TlsBase, self).setUp()
         key = ec.generate_private_key(ec.SECP256R1())
         name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, 'ca')])
         now = timeutils.utcnow(with_timezone=True)
@@ -634,6 +635,11 @@ class TlsTest(_CapsuleBase):
         self.config(storage_tls_ca_cert=ca_cert, storage_tls_ca_key=ca_key,
                     storage_tls_cert_days=7, group='volume')
         self.volmaps['main'] = [self._volmap()]
+
+
+
+class TlsTest(_TlsBase):
+    """The file server goes by the VM's certificate, not its address."""
 
     def _issued(self):
         metadata = self._sandbox_registration()['metadata']
@@ -712,6 +718,76 @@ class TlsTest(_CapsuleBase):
         self.driver._prepare_shares(self.context, self.capsule)
         self.assertEqual({}, self._sandbox_registration()['metadata'])
         self.assertEqual(1, len([e for e in self.log if e[0] == 'allow']))
+
+
+class LinkTest(_TlsBase):
+    """The VM's storage interface is a link of the node's, not a port."""
+
+    def setUp(self):
+        super(LinkTest, self).setUp()
+        self.config(storage_network=None, storage_link_cidr='169.254.64.0/20',
+                    storage_server_address='192.0.2.1', group='volume')
+
+    def test_nothing_is_asked_of_neutron(self):
+        vif = self.driver._prepare_shares(self.context, self.capsule)
+        self.assertEqual({}, self.neutron.ports)
+        self.assertEqual({}, self.neutron.subnets)
+        self.assertEqual('VIFGeneric', type(vif).__name__)
+        self.assertTrue(vif.active)
+        self.assertTrue(vif.vif_name.startswith('zst'))
+        self.assertLessEqual(len(vif.vif_name), 15)
+        self.assertEqual(0, len(vif.network.subnets.objects))
+        # And the VM still gets its certificate and what to mount.
+        self.assertIn(storage_tls.KEY,
+                      self._sandbox_registration()['metadata'])
+
+    def test_refused_without_certificates(self):
+        # Every capsule comes from the node's address.
+        self.config(storage_tls_ca_key=None, group='volume')
+        self.assertRaises(exception.VolumeNotPrepared,
+                          self.driver._prepare_shares, self.context,
+                          self.capsule)
+
+    def test_refused_without_the_server_address(self):
+        self.config(storage_server_address=None, group='volume')
+        self.assertRaises(exception.VolumeNotPrepared,
+                          self.driver._prepare_shares, self.context,
+                          self.capsule)
+
+    def test_release(self):
+        self.driver._prepare_shares(self.context, self.capsule)
+        self.driver._release_shares(self.capsule)
+        self.assertRaises(FileNotFoundError, self._sandbox_registration)
+        self.assertEqual([], [e for e in self.log if e[0] != 'show'])
+
+    def test_a_pair_nobody_has(self):
+        ip = ipaddress.ip_address
+        self.assertEqual(('169.254.64.0', '169.254.64.1'),
+                         link_binding.free_pair('169.254.64.0/20', set()))
+        # Either address of a pair in use takes the pair.
+        self.assertEqual(
+            ('169.254.64.4', '169.254.64.5'),
+            link_binding.free_pair('169.254.64.0/20',
+                                   {ip('169.254.64.0'), ip('169.254.64.3'),
+                                    ip('10.0.0.1')}))
+        self.assertRaises(RuntimeError, link_binding.free_pair,
+                          '169.254.64.0/31', {ip('169.254.64.1')})
+
+    def test_the_node_lets_a_link_reach_the_server_only(self):
+        rules = link_binding.ruleset('169.254.64.0/20', '192.0.2.1', 2049)
+        forward = rules.split('chain forward')[1].split('}')[0]
+        lines = [line.strip() for line in forward.splitlines() if 'zst' in
+                 line]
+        self.assertEqual([
+            'iifname "zst*" ip daddr 192.0.2.1 tcp dport 2049 accept',
+            'iifname "zst*" drop',
+            'oifname "zst*" ct state established,related accept',
+            'oifname "zst*" drop'], lines)
+        # Not the node itself either.
+        self.assertIn('iifname "zst*" drop',
+                      rules.split('chain input')[1].split('}')[0])
+        self.assertIn('ip saddr 169.254.64.0/20 oifname != "zst*" masquerade',
+                      rules)
 
 
 class ReasonTest(base.TestCase):

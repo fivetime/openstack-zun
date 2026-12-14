@@ -65,6 +65,7 @@ from zun import monkey_patch
 from zun.network import neutron
 from zun.network import os_vif_util
 from zun import objects
+from zun.volume import storage_link
 from zun.volume import storage_network
 from zun.volume import storage_tls
 
@@ -1370,8 +1371,11 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
         if storage_port:
             # Not in the capsule's addresses: those are the tenant's, and
             # this is neither theirs nor theirs to see.
-            storage_vif, _subnets = self._vif_of_port(neutron_api,
-                                                      storage_port)
+            if isinstance(storage_port, dict):
+                storage_vif, _subnets = self._vif_of_port(neutron_api,
+                                                          storage_port)
+            else:
+                storage_vif = storage_port
             state.additional_vifs = {storage_network.IFNAME: storage_vif}
         state_dict = state.obj_to_primitive()
         capsule.cni_metadata = {consts.CNI_METADATA_VIF: state_dict}
@@ -1806,7 +1810,11 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
             volume_driver = self._get_volume_driver(volmap)
             shares.add(volume_driver.share_id(volmap))
             sources.append(volume_driver.guest_mount(context, volmap))
-        port = storage_network.ensure_port(capsule)
+        if storage_link.enabled():
+            # The node's own link, and the server goes by the certificate.
+            port = storage_link.vif(capsule)
+        else:
+            port = storage_network.ensure_port(capsule)
         metadata = None
         if storage_tls.enabled():
             # The server goes by the certificate: the address is granted
@@ -1839,9 +1847,11 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
 
         ⚠️ Never raises. A port left behind goes with the sweep.
         """
-        if not CONF.volume.storage_network:
+        if not storage_network.configured():
             return
         storage_network.unregister_sandbox(capsule.uuid)
+        if not CONF.volume.storage_network:
+            return
         try:
             storage_network.release(capsule.uuid)
         except Exception as e:

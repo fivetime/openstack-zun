@@ -67,8 +67,14 @@ SUBNET_NAME = 'zun-storage:'
 SANDBOX_TYPE = 'sandbox'
 
 
+def configured():
+    """There is a way for VMs to reach the file server themselves."""
+    return bool(CONF.volume.storage_network or
+                CONF.volume.storage_link_cidr)
+
+
 def enabled(runtime):
-    return bool(CONF.volume.storage_network and
+    return bool(configured() and
                 runtime in CONF.volume.guest_volume_runtimes)
 
 

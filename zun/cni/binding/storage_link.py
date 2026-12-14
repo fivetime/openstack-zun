@@ -1,0 +1,155 @@
+#    Licensed under the Apache License, Version 2.0 (the "License"); you may
+#    not use this file except in compliance with the License. You may obtain
+#    a copy of the License at
+#
+#         http://www.apache.org/licenses/LICENSE-2.0
+#
+#    Unless required by applicable law or agreed to in writing, software
+#    distributed under the License is distributed on an "AS IS" BASIS, WITHOUT
+#    WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the
+#    License for the specific language governing permissions and limitations
+#    under the License.
+
+"""A capsule's way to the file server that is the node's, not Neutron's.
+
+A veth pair: one end in the capsule, where the VM takes it for its storage
+interface, the other on the node. The node lets what comes from it reach the
+file server's NFS port and nothing else, the node included, and sends it on
+from its own address. The server therefore cannot tell capsules apart by
+address, and is to go by their certificates (see zun.volume.storage_tls).
+
+Nothing of this is in Neutron or in a database: the pair goes with the
+capsule's namespace, and the addresses in use are those on the node's
+interfaces.
+"""
+
+import fcntl
+import ipaddress
+import os
+
+from oslo_concurrency import processutils
+from oslo_log import log
+
+from zun.cni.binding import base as b_base
+from zun.common import privileged
+import zun.conf
+
+CONF = zun.conf.CONF
+LOG = log.getLogger(__name__)
+
+LOCK = '/run/zun-storage-link.lock'
+# The node's ends are told by the start of their name (volume.storage_link).
+HOST_IFNAME_GLOB = 'zst*'
+TABLE = 'zun_storage'
+
+
+def ruleset(link_cidr, server, port):
+    """What the node does with packets from the capsules' storage links."""
+    return '''table ip %(table)s
+delete table ip %(table)s
+table ip %(table)s {
+    chain forward {
+        type filter hook forward priority -10; policy accept;
+        iifname "%(glob)s" ip daddr %(server)s tcp dport %(port)d accept
+        iifname "%(glob)s" drop
+        oifname "%(glob)s" ct state established,related accept
+        oifname "%(glob)s" drop
+    }
+    chain input {
+        type filter hook input priority -10; policy accept;
+        iifname "%(glob)s" drop
+    }
+    chain postrouting {
+        type nat hook postrouting priority 100; policy accept;
+        ip saddr %(cidr)s oifname != "%(glob)s" masquerade
+    }
+}
+''' % {'table': TABLE, 'glob': HOST_IFNAME_GLOB, 'cidr': link_cidr,
+       'server': server, 'port': port}
+
+
+def free_pair(link_cidr, used):
+    """The first two addresses of the range that are a /31 nobody has."""
+    network = ipaddress.ip_network(link_cidr)
+    for pair in network.subnets(new_prefix=31):
+        if not any(address in used for address in pair):
+            return str(pair[0]), str(pair[1])
+    raise RuntimeError('no address left in %s for a storage link' % link_cidr)
+
+
+def _addresses(ipdb):
+    used = set()
+    for name in list(ipdb.interfaces.keys()):
+        if not isinstance(name, str):
+            continue
+        for address, _prefixlen in ipdb.interfaces[name].ipaddr:
+            try:
+                used.add(ipaddress.ip_address(address))
+            except ValueError:
+                pass
+    return used
+
+
+@privileged.cni.entrypoint
+def connect(host_ifname, mac, ifname, netns, link_cidr, server, port, mtu,
+            metric):
+    with open(LOCK, 'w') as lock:
+        # Two capsules starting together would take the same pair.
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        _connect(host_ifname, mac, ifname, netns, link_cidr, server, mtu,
+                 metric)
+        # Every time: whatever removed the rules, a capsule is not to start
+        # onto a link that is not held to the file server.
+        processutils.execute('nft', '-f', '-',
+                             process_input=ruleset(link_cidr, server, port))
+
+
+def _connect(host_ifname, mac, ifname, netns, link_cidr, server, mtu,
+             metric):
+    with b_base.get_ipdb() as h_ipdb:
+        if host_ifname in h_ipdb.interfaces:
+            with h_ipdb.interfaces[host_ifname] as h_iface:
+                h_iface.remove()
+    with b_base.get_ipdb() as h_ipdb:
+        host, capsule = free_pair(link_cidr, _addresses(h_ipdb))
+
+    with b_base.get_ipdb(netns) as c_ipdb:
+        with c_ipdb.create(ifname=ifname, peer=host_ifname,
+                           kind='veth') as c_iface:
+            c_iface.mtu = mtu
+            c_iface.address = mac
+            c_iface.add_ip('%s/31' % capsule)
+            c_iface.up()
+        with c_ipdb.interfaces[host_ifname] as h_iface:
+            h_iface.net_ns_pid = os.getpid()
+
+    with b_base.get_ipdb() as h_ipdb:
+        with h_ipdb.interfaces[host_ifname] as h_iface:
+            h_iface.mtu = mtu
+            h_iface.add_ip('%s/31' % host)
+            h_iface.up()
+
+    with b_base.get_ipdb(netns) as c_ipdb:
+        # Only the file server: the capsule's own routes are the tenant's.
+        c_ipdb.routes.add(dst='%s/32' % server, gateway=host,
+                          oif=c_ipdb.interfaces[ifname]['index'],
+                          priority=metric).commit()
+    LOG.info('Storage link %(host_if)s: %(capsule)s to %(server)s through '
+             '%(host)s', {'host_if': host_ifname, 'capsule': capsule,
+                          'server': server, 'host': host})
+
+
+class StorageLinkDriver(b_base.BaseBindingDriver):
+    # Its addresses are the node's to give, not the VIF's to carry.
+    configures_l3 = True
+
+    def connect(self, vif, ifname, netns, container_id):
+        connect(vif.vif_name, str(vif.address), ifname, netns,
+                CONF.volume.storage_link_cidr,
+                CONF.volume.storage_server_address,
+                CONF.volume.storage_server_port or 2049,
+                vif.network.mtu or 1500, b_base.STORAGE_ROUTE_METRIC)
+
+    def disconnect(self, vif, ifname, netns, container_id):
+        # The pair goes with the capsule's namespace.
+        pass

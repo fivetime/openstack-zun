@@ -353,7 +353,7 @@ class NFS(VolumeDriver):
         an export the node has mounted: that VM was started without the
         interface, and keeps the mount it has.
         """
-        if (not CONF.volume.storage_network or
+        if (not storage_network.configured() or
                 self.is_node_mounted(context, volmap)):
             return None
         opts = self._options(volmap)

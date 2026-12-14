@@ -144,6 +144,21 @@ networks may overlap it: the VM keeps the storage interface to itself.
                     'is not the one its exports name. A project\'s subnet on '
                     '``storage_network`` routes to it through '
                     '``storage_router`` too, wherever it is.'),
+    cfg.StrOpt('storage_link_cidr',
+               help="""
+A range of addresses, unused on every node and unrouted, for the links between
+a node and the VMs on it that mount NFS exports themselves: two addresses a
+VM, so a /20 serves 2048 VMs a node. With it set, such a VM gets a link of
+the node's own instead of a port on ``storage_network``: nothing is asked of
+Neutron. The node lets a VM reach ``storage_server_address`` at
+``storage_server_port`` over it and nothing else, and sends its packets on
+from the node's own address. The file server then sees every VM of a node as
+that node, so this is refused without ``storage_tls_ca_cert``.
+"""),
+    cfg.IntOpt('storage_link_mtu',
+               default=1500, min=1280,
+               help='The MTU of the links of ``storage_link_cidr``: no more '
+                    'than that of the node\'s way to the file server.'),
     cfg.IntOpt('storage_server_port',
                min=1, max=65535,
                help='The port the file server is mounted at, when it is not '

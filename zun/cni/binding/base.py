@@ -148,6 +148,8 @@ def connect(vif, instance_info, ifname, netns=None,
     driver = _get_binding_driver(vif)
     os_vif.plug(vif, instance_info)
     driver.connect(vif, ifname, netns, container_id)
+    if getattr(driver, 'configures_l3', False):
+        return
     if _need_configure_l3(vif):
         vif_dict = utils.osvif_vif_to_dict(vif)
         _configure_l3(vif_dict, ifname, netns, is_default_gateway)
