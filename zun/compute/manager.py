@@ -227,7 +227,12 @@ class Manager(periodic_task.PeriodicTasks):
                                             starting)
                 if not self.capsule_driver.resume_capsule(context, capsule,
                                                           on_done):
-                    on_done(capsule, _("Capsule failed to create correctly"))
+                    # No sandbox was on record: nothing of it has run, and
+                    # making it anew is safe. Said in the words of a sandbox
+                    # that did not start, which is what happened and what a
+                    # caller tries again for.
+                    on_done(capsule, exception.ZunException(
+                        reasons.SANDBOX_NOT_STARTED))
             except Exception:
                 LOG.exception("Could not resume capsule %s", capsule.uuid)
 

@@ -14,6 +14,7 @@ from unittest import mock
 
 from zun.common import consts
 from zun.compute import manager
+from zun.compute import reasons
 import zun.conf
 from zun import objects
 from zun.tests.unit.db import base
@@ -74,3 +75,15 @@ class ResumeCapsuleDeleteTest(base.DbTestCase):
         self.manager._resume_capsules(self.context)
 
         self.delete.assert_called_once()
+
+    def test_one_caught_before_its_sandbox_can_be_tried_again(self):
+        # kubezun makes a pod anew for this sentence, and for no other of a
+        # capsule that was never created.
+        self.capsule.status = consts.CREATING
+        self.capsule.task_state = consts.CONTAINER_CREATING
+        self.manager.capsule_driver.resume_capsule.return_value = False
+        with mock.patch.object(self.manager, '_fail_container') as fail:
+            self.manager._resume_capsules(self.context)
+        fail.assert_called_once_with(
+            self.context, self.capsule, reasons.SANDBOX_NOT_STARTED,
+            unset_host=True)
