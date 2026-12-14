@@ -195,6 +195,8 @@ class FakeManila(object):
         """What the authority does: sign the key for whom the rule names."""
         self.log.append(('certificate', rule_id, kwargs['headers'][
             'X-OpenStack-Manila-API-Version']))
+        if self.certificate_status:
+            return self._answer({}, status=self.certificate_status)
         rule = [r for rules in self.shares.values() for r in rules
                 if r['id'] == rule_id]
         if not rule:
@@ -228,6 +230,7 @@ class FakeManila(object):
     sign_for = None
     names = None
     days = 90
+    certificate_status = None
 
     def _act(self, share, body):
         rules = self.shares[share]
@@ -811,29 +814,55 @@ class ManilaSignsTest(_CapsuleBase):
         self.assertEqual(1, len(self.manila.shares[SHARE]))
         self.assertEqual(1, len([e for e in self.log if e[0] == 'allow']))
 
+    # ⚠️ Whoever starts VMs for tenants tells these two apart word for
+    # word: the first is tried again, the second is not.
+    NOT_OBTAINED = 'The certificate for a shared volume could not be obtained'
+    REFUSED = 'The certificate for a shared volume was refused'
+
+    def _fails(self, sentence):
+        e = self.assertRaises(exception.VolumeNotPrepared,
+                              self.driver._prepare_shares,
+                              self.context, self.capsule)
+        self.assertEqual(sentence, str(e))
+        self.assertEqual(sentence, reasons.for_tenant(e, 'fallback'))
+
     def test_a_rule_in_error_is_left_and_the_vm_not_started(self):
         self.manila.fail_next = True
-        self.assertRaises(manila.RuleInError, self.driver._prepare_shares,
-                          self.context, self.capsule)
+        self._fails(self.NOT_OBTAINED)
         self.assertEqual([], [e for e in self.log if e[0] == 'deny'])
         self.assertEqual([], [e for e in self.log if e[0] == 'certificate'])
+
+    def test_asked_again_when_manila_does_not_answer(self):
+        self._patch(manila, '_session',
+                    side_effect=IOError('http://192.0.2.1:8786 refused'))
+        self._fails(self.NOT_OBTAINED)
+
+    def test_asked_again_when_manila_is_unwell_or_the_rule_not_ready(self):
+        for status in (409, 500, 503):
+            self.manila.certificate_status = status
+            self._fails(self.NOT_OBTAINED)
+
+    def test_not_asked_again_when_manila_says_no(self):
+        for status in (400, 403, 404, 501):
+            self.manila.certificate_status = status
+            self._fails(self.REFUSED)
 
     def test_a_certificate_for_another_key_is_not_passed_on(self):
         self.manila.sign_for = ec.generate_private_key(
             ec.SECP256R1()).public_key()
-        self.assertRaises(ValueError, self.driver._prepare_shares,
-                          self.context, self.capsule)
+        self._fails(self.REFUSED)
 
     def test_a_certificate_naming_another_project_is_not_passed_on(self):
         self.manila.names = 'urn:openstack:project:someone-else'
-        self.assertRaises(ValueError, self.driver._prepare_shares,
-                          self.context, self.capsule)
+        self._fails(self.REFUSED)
+
+    def test_one_too_short_is_not_passed_on(self):
+        self.manila.days = 30
+        self._fails(self.REFUSED)
 
     def test_whom_to_believe_has_to_be_said_by_someone(self):
         self.manila.server_ca = None
-        self.assertRaises(exception.VolumeNotPrepared,
-                          self.driver._prepare_shares,
-                          self.context, self.capsule)
+        self._fails(self.REFUSED)
 
     def _renewal_due(self):
         self.driver._prepare_shares(self.context, self.capsule)

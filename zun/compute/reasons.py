@@ -37,6 +37,12 @@ SANDBOX_NOT_STARTED = _('The runtime failed to start sandbox for this '
                         'container')
 # ⚠️ And this one, which is worth trying again as well.
 EXPORT_NOT_MOUNTED = _('The NFS export could not be mounted')
+# ⚠️ These two are told apart word for word as well. The first is worth
+# trying again: the authority did not answer, or not yet. The second is
+# not: it answered, and no.
+CERTIFICATE_NOT_OBTAINED = _('The certificate for a shared volume could not '
+                             'be obtained')
+CERTIFICATE_REFUSED = _('The certificate for a shared volume was refused')
 NO_RUNTIME = _('This node has no runtime for this container')
 IMAGE_NOT_PULLED = _('The image could not be pulled')
 IMAGE_NOT_FOUND = _('The image could not be pulled: it was not found')

@@ -49,15 +49,28 @@ from cryptography.hazmat.primitives import serialization
 from cryptography import x509
 from cryptography.x509.oid import ExtendedKeyUsageOID
 from cryptography.x509.oid import NameOID
+from oslo_log import log as logging
 from oslo_utils import timeutils
 
 from zun.common import context as zun_context
 from zun.common import exception
-from zun.common.i18n import _
+from zun.compute import reasons
 import zun.conf
 from zun.volume import manila
 
+
 CONF = zun.conf.CONF
+LOG = logging.getLogger(__name__)
+
+
+class Refused(Exception):
+    """The authority answered, and asking again would change nothing."""
+
+
+# What Manila answers when asking again may help: the rule is not active
+# yet (409), or Manila itself is unwell. 501 is not among them: it has no
+# authority configured.
+_ASK_AGAIN = (409, 500, 502, 503, 504)
 
 # What the server is told to look for in a certificate, per project.
 IDENTITY = 'urn:openstack:project:%s'
@@ -169,7 +182,8 @@ def _signed(context, project_id, request, rules):
     if _local():
         cert = _sign(request, project_id)
     else:
-        answer = failure = None
+        answer = None
+        failures = []
         # Any of the project's rules will do: one may be gone with its
         # share while the VM still runs.
         for rule in rules:
@@ -178,10 +192,17 @@ def _signed(context, project_id, request, rules):
                                                   _pem(request))
                 break
             except Exception as e:
-                failure = e
+                failures.append(e)
         if answer is None:
-            raise failure or ValueError(
-                'there is no access rule to ask a certificate by')
+            if not failures:
+                raise Refused('there is no access rule to ask a '
+                              'certificate by')
+            # One that may yet answer otherwise is reason to ask again.
+            for failure in failures:
+                if not (isinstance(failure, manila.CertificateRefused) and
+                        failure.kwargs.get('status') not in _ASK_AGAIN):
+                    raise failure
+            raise Refused(str(failures[-1]))
         cert = x509.load_pem_x509_certificate(
             answer['certificate'].encode())
         server_ca = answer.get('ca_certificates')
@@ -189,7 +210,7 @@ def _signed(context, project_id, request, rules):
                serialization.PublicFormat.SubjectPublicKeyInfo)
     if (cert.public_key().public_bytes(*encoded) !=
             request.public_key().public_bytes(*encoded)):
-        raise ValueError('the certificate is for another key')
+        raise Refused('the certificate is for another key')
     try:
         names = cert.extensions.get_extension_for_class(
             x509.SubjectAlternativeName).value.get_values_for_type(
@@ -197,10 +218,10 @@ def _signed(context, project_id, request, rules):
     except x509.ExtensionNotFound:
         names = []
     if names != [identity(project_id)]:
-        raise ValueError('the certificate names %s, not the project' % names)
+        raise Refused('the certificate names %s, not the project' % names)
     if due(_expires(cert)):
-        raise ValueError('the certificate runs out %s, before the next '
-                         'would be due' % _expires(cert))
+        raise Refused('the certificate runs out %s, before the next '
+                      'would be due' % _expires(cert))
     return cert, server_ca
 
 
@@ -211,7 +232,26 @@ def issue(context, project_id, capsule_uuid, share_ids=()):
     project's identity with it, unless signing is done here.
 
     Returns the metadata for its sandbox registration.
+
+    Raises VolumeNotPrepared, with one of two sentences for the tenant
+    and whoever starts VMs for them: see zun.compute.reasons. Why is in
+    the log, with addresses the tenant is not to read.
     """
+    try:
+        return _issue(context, project_id, capsule_uuid, share_ids)
+    except exception.VolumeNotPrepared:
+        raise
+    except Refused as e:
+        LOG.error('No storage certificate for capsule %(uuid)s: %(err)s',
+                  {'uuid': capsule_uuid, 'err': e})
+        raise exception.VolumeNotPrepared(reasons.CERTIFICATE_REFUSED)
+    except Exception as e:
+        LOG.error('No storage certificate for capsule %(uuid)s yet: '
+                  '%(err)s', {'uuid': capsule_uuid, 'err': e})
+        raise exception.VolumeNotPrepared(reasons.CERTIFICATE_NOT_OBTAINED)
+
+
+def _issue(context, project_id, capsule_uuid, share_ids):
     rules = []
     if not _local():
         rules = [manila.grant_certificate_identity(
@@ -228,9 +268,8 @@ def issue(context, project_id, capsule_uuid, share_ids=()):
         path = (CONF.volume.storage_tls_server_ca or
                 CONF.volume.storage_tls_ca_cert)
         if not path:
-            raise exception.VolumeNotPrepared(_(
-                'Neither Manila nor storage_tls_server_ca says whom a VM '
-                'is to believe to be the file server'))
+            raise Refused('neither Manila nor storage_tls_server_ca says '
+                          'whom a VM is to believe to be the file server')
         server_ca = _read(path).decode()
     metadata = {
         CA: server_ca,
