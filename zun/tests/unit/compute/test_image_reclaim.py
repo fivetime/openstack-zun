@@ -43,6 +43,7 @@ class ReclaimUnusedImagesTest(base.TestCase):
         self.manager._last_report = {}
         self.manager._unused_images = {}
         self.manager.driver = mock.Mock()
+        self.manager.capsule_driver = self.manager.driver
 
     def _sweep(self, images, in_use):
         self.manager.driver.list_local_images.return_value = images
@@ -130,3 +131,66 @@ class ReclaimUnusedImagesTest(base.TestCase):
         self._sweep([], in_use=[])
 
         self.assertEqual({}, self.manager._unused_images)
+
+
+class ReclaimImagesOfBothDriversTest(base.TestCase):
+    """Where containers are docker's and capsules the CRI's, each runtime
+    keeps images of its own, and nothing else removes the second one's.
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.config(reclaim_unused_images=True,
+                    reclaim_unused_images_interval=0,
+                    reclaim_unused_images_sweeps=2,
+                    group='compute')
+        self.manager = manager.Manager.__new__(manager.Manager)
+        self.manager._last_report = {}
+        self.manager._unused_images = {}
+        self.manager._unused_capsule_images = {}
+        self.manager.driver = mock.Mock()
+        self.manager.capsule_driver = mock.Mock()
+        for drv, name in ((self.manager.driver, 'same'),
+                          (self.manager.capsule_driver, 'same')):
+            drv.list_local_images.return_value = [
+                {'id': name, 'tags': [], 'size': 1}]
+            drv.images_in_use.return_value = set()
+
+    def test_the_images_of_capsules_are_reclaimed_too(self):
+        self.manager.reclaim_unused_images({})
+        self.manager.reclaim_unused_images({})
+
+        self.manager.driver.remove_local_image.assert_called_once_with(
+            'same')
+        self.manager.capsule_driver.remove_local_image.\
+            assert_called_once_with('same')
+
+    def test_each_runtime_counts_for_itself(self):
+        """The same image in both: in use in one says nothing of the
+        other, and is not what keeps it from going there.
+        """
+        self.manager.driver.images_in_use.return_value = {'same'}
+
+        self.manager.reclaim_unused_images({})
+        self.manager.reclaim_unused_images({})
+
+        self.manager.driver.remove_local_image.assert_not_called()
+        self.manager.capsule_driver.remove_local_image.\
+            assert_called_once_with('same')
+
+    def test_one_that_cannot_list_does_not_stop_the_other(self):
+        self.manager.driver.list_local_images.side_effect = RuntimeError('x')
+
+        self.manager.reclaim_unused_images({})
+        self.manager.reclaim_unused_images({})
+
+        self.manager.driver.remove_local_image.assert_not_called()
+        self.manager.capsule_driver.remove_local_image.\
+            assert_called_once_with('same')
+
+    def test_one_driver_for_both_is_asked_once(self):
+        self.manager.capsule_driver = self.manager.driver
+
+        self.manager.reclaim_unused_images({})
+
+        self.manager.driver.list_local_images.assert_called_once_with()

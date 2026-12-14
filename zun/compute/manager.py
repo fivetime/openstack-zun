@@ -150,6 +150,7 @@ class Manager(periodic_task.PeriodicTasks):
     #: How many sweeps running each image has been seen unused. In memory
     #: on purpose: a restart delays a removal rather than hastening one.
     _unused_images = {}
+    _unused_capsule_images = {}
 
     def _due(self, name, interval):
         """True at most once per interval, measured from the last yes."""
@@ -3090,29 +3091,46 @@ class Manager(periodic_task.PeriodicTasks):
         if not self._due('images',
                          CONF.compute.reclaim_unused_images_interval):
             return
+        # ⚠️ Each runtime keeps images of its own, and each is asked for
+        # its own. Asked of the driver of containers alone, the images
+        # pulled for capsules were never removed where that is docker and
+        # capsules are the CRI's: nothing else uses that runtime, so
+        # nothing else would have, and the node filled all the same.
+        self._unused_images = self._reclaim_images_of(
+            self.driver, self._unused_images)
+        if self.capsule_driver is not self.driver:
+            self._unused_capsule_images = self._reclaim_images_of(
+                self.capsule_driver, self._unused_capsule_images)
+
+    @staticmethod
+    def _reclaim_images_of(driver, counted):
+        """One sweep over one runtime's images. Returns how often each
+        that is still there has been seen unused, for the next sweep.
+        """
         try:
-            images = self.driver.list_local_images()
-            in_use = self.driver.images_in_use()
+            images = driver.list_local_images()
+            in_use = driver.images_in_use()
         except Exception as exc:
-            # A node that cannot see what it holds removes nothing.
-            LOG.warning('could not list images for reclaim: %s', exc)
-            return
+            # A node that cannot see what it holds removes nothing, and
+            # counts nothing: of this runtime, the other is not its matter.
+            LOG.warning('could not list images of %s for reclaim: %s',
+                        type(driver).__name__, exc)
+            return counted
 
         unused = {img['id'] for img in images
                   if img['id'] not in in_use and not img.get('pinned')}
         # Anything used again, or gone, starts its count over.
-        self._unused_images = {k: v for k, v in self._unused_images.items()
-                               if k in unused}
+        counted = {k: v for k, v in counted.items() if k in unused}
         needed = CONF.compute.reclaim_unused_images_sweeps
         by_id = {img['id']: img for img in images}
         for image_id in unused:
-            seen = self._unused_images.get(image_id, 0) + 1
-            self._unused_images[image_id] = seen
+            seen = counted.get(image_id, 0) + 1
+            counted[image_id] = seen
             if seen < needed:
                 continue
             img = by_id[image_id]
             try:
-                self.driver.remove_local_image(image_id)
+                driver.remove_local_image(image_id)
             except Exception as exc:
                 # Left for the next sweep rather than retried here: an
                 # image in use by something this node cannot see fails
@@ -3120,10 +3138,11 @@ class Manager(periodic_task.PeriodicTasks):
                 LOG.warning('could not remove unused image %s (%s): %s',
                             image_id[:19], img.get('tags'), exc)
                 continue
-            self._unused_images.pop(image_id, None)
+            counted.pop(image_id, None)
             LOG.info('reclaimed unused image %s (%s), %d bytes',
                      image_id[:19], ', '.join(img.get('tags') or []) or
                      'untagged', img.get('size') or 0)
+        return counted
 
     def network_detach(self, context, container, network):
         @utils.synchronized(container.uuid)
