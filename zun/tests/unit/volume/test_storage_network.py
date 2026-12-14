@@ -1158,31 +1158,106 @@ class LinkTest(_TlsBase):
         # changed.
         self.assertIn(':ZUN-STORAGE - [0:0]', lines)
 
-    def test_the_link_is_held_open_where_capsules_connect(self):
+    def _iptables(self, forwards, fail=()):
+        """A node whose iptables back ends have these FORWARDs."""
         calls = []
 
         def execute(*cmd, **kwargs):
             calls.append((cmd, kwargs.get('process_input')))
-            if cmd[:3] == ('iptables', '-w', '-S'):
-                return '-P FORWARD DROP\n', ''
-            return '', ''
+            name = cmd[0]
+            if name.endswith('-restore'):
+                if name[:-len('-restore')] not in forwards:
+                    raise FileNotFoundError(name)
+                if fail and fail[0] == name:
+                    fail.pop(0)
+                    raise link_binding.processutils.ProcessExecutionError(
+                        exit_code=1, cmd=name)
+                return '', ''
+            if name not in forwards:
+                raise FileNotFoundError(name)
+            return forwards[name], ''
+        return calls, execute
 
-        link_binding.hold_forward_open('192.0.2.1', 2049, execute)
-        self.assertEqual(('iptables-restore', '-w', '--noflush'),
-                         calls[-1][0])
+    def _legacy(self, tables):
+        path = os.path.join(tempfile.mkdtemp(), 'ip_tables_names')
+        self.addCleanup(shutil.rmtree, os.path.dirname(path))
+        with open(path, 'w') as f:
+            f.write(tables)
+        return path
+
+    def _restored(self, calls):
+        return [cmd[0] for cmd, _ in calls if cmd[0].endswith('-restore')]
+
+    def test_both_back_ends_are_let_through(self):
+        calls, execute = self._iptables({
+            'iptables-nft': '-P FORWARD ACCEPT\n',
+            'iptables-legacy': '-P FORWARD DROP\n'})
+        link_binding.hold_forward_open('192.0.2.1', 2049, execute,
+                                       self._legacy('filter\nnat\n'))
+        self.assertEqual(['iptables-nft-restore', 'iptables-legacy-restore'],
+                         self._restored(calls))
+
+    def test_a_legacy_back_end_not_loaded_is_not_loaded(self):
+        calls, execute = self._iptables({
+            'iptables-nft': '-P FORWARD DROP\n',
+            'iptables-legacy': '-P FORWARD ACCEPT\n'})
+        link_binding.hold_forward_open('192.0.2.1', 2049, execute,
+                                       self._legacy('nat\n'))
+        self.assertNotIn('iptables-legacy', [cmd[0] for cmd, _ in calls])
+        self.assertEqual(['iptables-nft-restore'], self._restored(calls))
+
+    def test_an_iptables_that_does_not_say_its_back_end(self):
+        calls, execute = self._iptables({'iptables': '-P FORWARD DROP\n'})
+        link_binding.hold_forward_open('192.0.2.1', 2049, execute,
+                                       self._legacy(''))
+        self.assertEqual(['iptables-restore'], self._restored(calls))
         self.assertIn('-I FORWARD 1 -j ZUN-STORAGE', calls[-1][1])
 
-        # A node without iptables has no policy of it to get past.
-        def no_iptables(*cmd, **kwargs):
-            raise FileNotFoundError(cmd[0])
+    def test_no_iptables_is_told_not_passed_over(self):
+        calls, execute = self._iptables({})
+        link_binding._told.discard('none')
+        with mock.patch.object(link_binding.LOG, 'warning') as warning:
+            link_binding.hold_forward_open('192.0.2.1', 2049, execute,
+                                           self._legacy(''))
+            link_binding.hold_forward_open('192.0.2.1', 2049, execute,
+                                           self._legacy(''))
+        # Once, not every minute.
+        self.assertEqual(1, warning.call_count)
+        self.assertEqual([], self._restored(calls))
 
-        link_binding.hold_forward_open('192.0.2.1', 2049, no_iptables)
+    def test_a_forward_changed_meanwhile_is_read_again(self):
+        calls, execute = self._iptables(
+            {'iptables-nft': '-P FORWARD DROP\n'},
+            fail=['iptables-nft-restore'])
+        link_binding.hold_forward_open('192.0.2.1', 2049, execute,
+                                       self._legacy(''))
+        self.assertEqual(['iptables-nft-restore', 'iptables-nft-restore'],
+                         self._restored(calls))
+        self.assertEqual(2, len([1 for cmd, _ in calls
+                                 if cmd == ('iptables-nft', '-w', '-S',
+                                            'FORWARD')]))
+
+    def test_a_failure_stops_the_capsule_only_where_forward_drops(self):
+        failing = ['iptables-nft-restore'] * 2
+        calls, execute = self._iptables(
+            {'iptables-nft': '-P FORWARD ACCEPT\n'}, fail=list(failing))
+        with mock.patch.object(link_binding.LOG, 'warning') as warning:
+            link_binding.hold_forward_open('192.0.2.1', 2049, execute,
+                                           self._legacy(''))
+        self.assertEqual(1, warning.call_count)
+
+        calls, execute = self._iptables(
+            {'iptables-nft': '-P FORWARD DROP\n'}, fail=list(failing))
+        self.assertRaises(link_binding.processutils.ProcessExecutionError,
+                          link_binding.hold_forward_open, '192.0.2.1', 2049,
+                          execute, self._legacy(''))
 
     def test_connect_holds_forward_open(self):
         lock = os.path.join(tempfile.mkdtemp(), 'lock')
         self.addCleanup(shutil.rmtree, os.path.dirname(lock))
         with mock.patch.object(link_binding, '_connect'), \
-                mock.patch.object(link_binding.processutils, 'execute'), \
+                mock.patch.object(link_binding.processutils,
+                                  'execute') as execute, \
                 mock.patch.object(link_binding, 'LOCK', lock), \
                 mock.patch.object(link_binding,
                                   'hold_forward_open') as hold:
@@ -1190,7 +1265,8 @@ class LinkTest(_TlsBase):
             link_binding._connect_held(
                 'zst0', 'fa:16:3e:00:00:01', 'eth9', '/run/netns/x',
                 '169.254.64.0/20', '192.0.2.1', 2049, 1500, 50)
-        hold.assert_called_once_with('192.0.2.1', 2049)
+        self.assertEqual(('nft', '-f', '-'), execute.call_args[0])
+        hold.assert_called_once_with('192.0.2.1', 2049, execute)
 
     def test_the_nodes_end_takes_no_ipv6_address(self):
         conf = tempfile.mkdtemp()

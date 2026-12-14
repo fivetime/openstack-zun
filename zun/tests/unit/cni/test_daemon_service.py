@@ -86,3 +86,35 @@ class TestPollVifStatus(base.TestCase):
         self.assertTrue(
             registry['with-shares']['vifs']['kata-stor0']['active'])
         self.assertTrue(registry['plain']['vifs']['eth0']['active'])
+
+
+class TestHoldStorageLinks(base.TestCase):
+
+    def setUp(self):
+        super(TestHoldStorageLinks, self).setUp()
+        self.watcher = service.CNIDaemonWatcherService.__new__(
+            service.CNIDaemonWatcherService)
+
+    @mock.patch.object(service.storage_link, 'hold')
+    def test_the_links_are_held_on_their_own(self, hold):
+        self.config(storage_link_cidr='169.254.64.0/20',
+                    storage_server_address='192.0.2.1', group='volume')
+        self.watcher.hold_storage_links()
+        hold.assert_called_once_with('169.254.64.0/20', '192.0.2.1', 2049)
+        # From the start, not a minute after it.
+        self.assertTrue(
+            self.watcher.hold_storage_links._periodic_run_immediately)
+
+    @mock.patch.object(service.storage_link, 'hold')
+    def test_a_node_without_links_is_left_as_it_is(self, hold):
+        self.watcher.hold_storage_links()
+        self.assertFalse(hold.called)
+
+    @mock.patch.object(service.storage_link, 'hold',
+                       side_effect=RuntimeError('nft'))
+    def test_a_failure_is_told_and_tried_again(self, hold):
+        self.config(storage_link_cidr='169.254.64.0/20',
+                    storage_server_address='192.0.2.1', group='volume')
+        with mock.patch.object(service.LOG, 'exception') as told:
+            self.watcher.hold_storage_links()
+        self.assertTrue(told.called)

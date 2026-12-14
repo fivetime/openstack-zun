@@ -80,29 +80,32 @@ table inet %(table)s {
 # the one to turn forwarding on, and so may anything else. The file server
 # was then out of reach of every capsule, the mounts already made included.
 # What the table lets through is let through there as well, from a chain
-# of this node's own at the head of FORWARD.
+# of this node's own at the head of FORWARD -- of each of iptables' two
+# back ends, which keep a FORWARD each, and either drops what its own does.
 IPTABLES_CHAIN = 'ZUN-STORAGE'
+# The legacy back end is asked only where its filter table is there:
+# listing it would load it.
+LEGACY_TABLES = '/proc/net/ip_tables_names'
+_told = set()
 
 
 def iptables_rules(server, port, forward):
     """Input for iptables-restore --noflush, given `iptables -S FORWARD`.
 
     One transaction: the chain is filled anew, and the jump to it goes to
-    the head of FORWARD, any other jumps to it out. A FORWARD that already
-    starts with it is left as it is (None).
+    the head of FORWARD, any other jumps to it out. A jump already alone at
+    the head stays where it is.
     """
     rules = [line.strip() for line in forward.splitlines()
              if line.startswith('-A FORWARD ')]
     jump = '-A FORWARD -j %s' % IPTABLES_CHAIN
+    links = HOST_IFNAME_GLOB.replace('*', '+')
     chain = [':%s - [0:0]' % IPTABLES_CHAIN,
              '-A %s -i %s -d %s/32 -p tcp -m tcp --dport %d -j ACCEPT' % (
-                 IPTABLES_CHAIN, HOST_IFNAME_GLOB.replace('*', '+'), server,
-                 port),
+                 IPTABLES_CHAIN, links, server, port),
              '-A %s -o %s -m conntrack --ctstate RELATED,ESTABLISHED '
-             '-j ACCEPT' % (IPTABLES_CHAIN,
-                            HOST_IFNAME_GLOB.replace('*', '+'))]
-    at_head = bool(rules) and rules[0] == jump
-    if at_head and rules.count(jump) == 1:
+             '-j ACCEPT' % (IPTABLES_CHAIN, links)]
+    if rules[:1] == [jump] and rules.count(jump) == 1:
         moves = []
     else:
         moves = (['-D FORWARD -j %s' % IPTABLES_CHAIN] * rules.count(jump) +
@@ -110,14 +113,76 @@ def iptables_rules(server, port, forward):
     return '\n'.join(['*filter'] + chain + moves + ['COMMIT', ''])
 
 
-def hold_forward_open(server, port, execute=processutils.execute):
+def _drops(forward):
+    return '-P FORWARD DROP' in forward.splitlines()
+
+
+def _forward_of(name, execute):
+    forward, _ = execute(name, '-w', '-S', 'FORWARD')
+    return forward
+
+
+def _backends(execute, legacy_tables):
+    """Each iptables of the node, with its FORWARD as `-S` gives it."""
+    names = ['iptables-nft']
     try:
-        forward, _ = execute('iptables', '-w', '-S', 'FORWARD')
+        with open(legacy_tables) as f:
+            if 'filter' in f.read().split():
+                names.append('iptables-legacy')
     except FileNotFoundError:
-        # A node without iptables has no policy of it to get past.
+        pass
+    found = []
+    for name in names:
+        try:
+            found.append((name, _forward_of(name, execute)))
+        except FileNotFoundError:
+            pass
+    if not found:
+        # One that does not say which back end it is.
+        try:
+            found.append(('iptables', _forward_of('iptables', execute)))
+        except FileNotFoundError:
+            pass
+    return found
+
+
+def hold_forward_open(server, port, execute=processutils.execute,
+                      legacy_tables=LEGACY_TABLES):
+    """Let the links through every iptables FORWARD of the node.
+
+    Raises where a FORWARD that drops could not be got past. Where it
+    accepts anyway, that is only told: a capsule is not to fail to start
+    for want of a rule that changes nothing.
+    """
+    backends = _backends(execute, legacy_tables)
+    if not backends:
+        if 'none' not in _told:
+            _told.add('none')
+            LOG.warning('No iptables here to let the storage links through: '
+                        'were forwarded packets dropped, capsules could not '
+                        'reach the file server')
         return
-    execute('iptables-restore', '-w', '--noflush',
-            process_input=iptables_rules(server, port, forward))
+    for name, forward in backends:
+        try:
+            _restore(name, server, port, forward, execute)
+        except (processutils.ProcessExecutionError, OSError) as exc:
+            if _drops(forward):
+                raise
+            LOG.warning('Storage links not let through FORWARD of %(name)s, '
+                        'which accepts all the same: %(exc)s',
+                        {'name': name, 'exc': exc})
+
+
+def _restore(name, server, port, forward, execute):
+    try:
+        execute(name + '-restore', '-w', '--noflush',
+                process_input=iptables_rules(server, port, forward))
+    except processutils.ProcessExecutionError:
+        # FORWARD may have changed between reading and writing it, and a
+        # jump to delete was gone: once more, as it is now.
+        execute(name + '-restore', '-w', '--noflush',
+                process_input=iptables_rules(server, port,
+                                             _forward_of(name, execute)))
 
 
 def no_ipv6(ifname, conf='/proc/sys/net/ipv6/conf'):
@@ -173,9 +238,25 @@ def _connect_held(host_ifname, mac, ifname, netns, link_cidr, server, port,
                  metric)
         # Every time: whatever removed the rules, a capsule is not to start
         # onto a link that is not held to the file server.
-        processutils.execute('nft', '-f', '-',
-                             process_input=ruleset(link_cidr, server, port))
-        hold_forward_open(server, port)
+        _hold(link_cidr, server, port)
+
+
+@privileged.cni.entrypoint
+def hold(link_cidr, server, port):
+    """Hold the links already there to the file server.
+
+    For capsules that run on: what a node's rules were changed to since
+    they started, or what they started without, is put right here.
+    """
+    with open(LOCK, 'w') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        _hold(link_cidr, server, port)
+
+
+def _hold(link_cidr, server, port, execute=None):
+    execute = execute or processutils.execute
+    execute('nft', '-f', '-', process_input=ruleset(link_cidr, server, port))
+    hold_forward_open(server, port, execute)
 
 
 def _connect(host_ifname, mac, ifname, netns, link_cidr, server, mtu,

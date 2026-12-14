@@ -26,6 +26,7 @@ from oslo_log import log as logging
 from oslo_serialization import jsonutils
 
 from zun.cni import api as cni_api
+from zun.cni.binding import storage_link
 from zun.cni.plugins import zun_cni_registry
 from zun.cni import utils as cni_utils
 from zun.common import consts
@@ -220,7 +221,27 @@ class CNIDaemonWatcherService(cotyledon.Service):
     def run(self):
         self.periodic.add(self.sync_containers)
         self.periodic.add(self.poll_vif_status)
+        self.periodic.add(self.hold_storage_links)
         self.periodic.start()
+
+    @periodics.periodic(spacing=60, run_immediately=True)
+    def hold_storage_links(self):
+        """Keep the node's rules for the storage links as they are to be.
+
+        They were set as a capsule connected, and so only then: capsules
+        that ran on before this version, or past a change of the node's
+        rules (dockerd turning FORWARD to DROP as it starts, say), lost
+        their file server until another capsule happened to start here.
+        """
+        if not (CONF.volume.storage_link_cidr and
+                CONF.volume.storage_server_address):
+            return
+        try:
+            storage_link.hold(CONF.volume.storage_link_cidr,
+                              CONF.volume.storage_server_address,
+                              CONF.volume.storage_server_port or 2049)
+        except Exception:
+            LOG.exception('Storage links are not held to the file server')
 
     @periodics.periodic(spacing=60, run_immediately=True)
     def sync_containers(self):
