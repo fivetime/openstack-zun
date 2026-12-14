@@ -838,9 +838,18 @@ class ManilaSignsTest(_CapsuleBase):
         self._fails(self.NOT_OBTAINED)
 
     def test_asked_again_when_manila_is_unwell_or_the_rule_not_ready(self):
-        for status in (409, 500, 503):
+        # And when it says what nobody thought of: 418.
+        for status in (401, 408, 409, 418, 429, 500, 503):
             self.manila.certificate_status = status
             self._fails(self.NOT_OBTAINED)
+
+    def test_asked_again_when_the_token_ran_out(self):
+        self.manila.certificate_status = 401
+        self._fails(self.NOT_OBTAINED)
+
+    def test_asked_again_when_there_were_too_many_requests(self):
+        self.manila.certificate_status = 429
+        self._fails(self.NOT_OBTAINED)
 
     def test_not_asked_again_when_manila_says_no(self):
         for status in (400, 403, 404, 501):

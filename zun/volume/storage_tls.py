@@ -67,10 +67,14 @@ class Refused(Exception):
     """The authority answered, and asking again would change nothing."""
 
 
-# What Manila answers when asking again may help: the rule is not active
-# yet (409), or Manila itself is unwell. 501 is not among them: it has no
-# authority configured.
-_ASK_AGAIN = (409, 500, 502, 503, 504)
+# What Manila answers when asking again would get the same: the request
+# or the rule is not what it signs for (400), the caller may not (403), the
+# rule is not there for them (404), Manila has no authority (501). Anything
+# else may pass: a token that ran out (401), too many requests (429), a
+# rule not active yet (409), Manila unwell. ⚠️ Listed this way round on
+# purpose: an answer nobody thought of costs a few more tries, not a VM
+# that is given up for good.
+_NO_FOR_GOOD = (400, 403, 404, 501)
 
 # What the server is told to look for in a certificate, per project.
 IDENTITY = 'urn:openstack:project:%s'
@@ -200,7 +204,7 @@ def _signed(context, project_id, request, rules):
             # One that may yet answer otherwise is reason to ask again.
             for failure in failures:
                 if not (isinstance(failure, manila.CertificateRefused) and
-                        failure.kwargs.get('status') not in _ASK_AGAIN):
+                        failure.kwargs.get('status') in _NO_FOR_GOOD):
                     raise failure
             raise Refused(str(failures[-1]))
         cert = x509.load_pem_x509_certificate(
