@@ -43,6 +43,9 @@ EXPORT_NOT_MOUNTED = _('The NFS export could not be mounted')
 CERTIFICATE_NOT_OBTAINED = _('The certificate for a shared volume could not '
                              'be obtained')
 CERTIFICATE_REFUSED = _('The certificate for a shared volume was refused')
+# Not worth trying again either: the share is where it is.
+SHARE_TAKES_NO_CERTIFICATE = _('A shared volume is on a file server that '
+                               'containers cannot mount from')
 NO_RUNTIME = _('This node has no runtime for this container')
 IMAGE_NOT_PULLED = _('The image could not be pulled')
 IMAGE_NOT_FOUND = _('The image could not be pulled: it was not found')

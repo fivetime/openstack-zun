@@ -873,6 +873,18 @@ class ManilaSignsTest(_CapsuleBase):
         self.manila.server_ca = None
         self._fails(self.REFUSED)
 
+    def test_a_share_on_another_server_is_refused_and_asked_no_rule(self):
+        self.config(storage_tls_export_hosts=['192.0.2.77'], group='volume')
+        self._fails('A shared volume is on a file server that containers '
+                    'cannot mount from')
+        self.assertEqual([], [e for e in self.log if e[0] == 'allow'])
+
+    def test_a_share_on_the_server_named_is_taken(self):
+        self.config(storage_tls_export_hosts=[EXPORT.split(':')[0]],
+                    group='volume')
+        self.driver._prepare_shares(self.context, self.capsule)
+        self.assertEqual(1, len(self.manila.shares[SHARE]))
+
     def _renewal_due(self):
         self.driver._prepare_shares(self.context, self.capsule)
         self.driver._forget_share_secrets(self.capsule)

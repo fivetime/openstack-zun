@@ -28,6 +28,7 @@ from zun.common import exception
 from zun.common.i18n import _
 from zun.common import mount
 from zun.common import utils
+from zun.compute import reasons
 from zun.volume import manila
 import zun.conf
 from zun.volume import at_start
@@ -359,6 +360,15 @@ class NFS(VolumeDriver):
         opts = self._options(volmap)
         export = opts.get('export') or ''
         host, address = storage_network.server_address(export)
+        known = CONF.volume.storage_tls_export_hosts
+        if storage_tls.enabled() and known and host not in known:
+            # Before a rule is asked for that this share's server would
+            # only fail.
+            LOG.error('Share %(share)s is exported by %(host)s, not by the '
+                      'file server that goes by certificates',
+                      {'share': opts.get('shareID'), 'host': host})
+            raise exception.VolumeNotPrepared(
+                reasons.SHARE_TAKES_NO_CERTIFICATE)
         options = []
         if CONF.volume.storage_server_port:
             options.append('port=%d' % CONF.volume.storage_server_port)

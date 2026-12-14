@@ -177,6 +177,16 @@ here. The certificate is asked of Manila by that rule
 credentials, which therefore need the role Manila's policy asks for it. No
 key of any authority is on the node.
 """),
+    cfg.ListOpt('storage_tls_export_hosts',
+                default=[],
+                help="""
+The hosts Manila gives the exports of the file server with that goes by
+certificates, as they stand in the export locations. A share whose export
+names another host is on a server that does not, and a VM that is to mount it
+is refused before any access rule is asked for: the rule would end in error
+on the tenant's share. Empty, the default: every share is taken to be on that
+server.
+"""),
     cfg.StrOpt('storage_tls_ca_cert',
                help="""
 For trying things out without an authority: the certificate of one that signs
