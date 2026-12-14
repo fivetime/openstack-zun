@@ -221,7 +221,7 @@ class CriExecStream(ExecStream):
         self._writer = None
         # What the client sent and the runtime has not taken yet.
         self._waiting = collections.deque()
-        # A pipe the writer says "taken" through.
+        # A pair of sockets the writer says "taken" through.
         self._room = None
 
     def connect(self):
@@ -268,9 +268,13 @@ class CriExecStream(ExecStream):
                 return
 
     def _say_there_is_room(self):
-        if self._room:
+        # Sockets and not a pipe, and taken hold of before use: a number
+        # closed meanwhile could be another session's by the time it is
+        # written to, a closed socket only refuses.
+        room = self._room
+        if room:
             try:
-                os.write(self._room[1], b'.')
+                room[1].send(b'.')
             except OSError:
                 # Full, which says the same; or closed, and nobody waits.
                 pass
@@ -293,9 +297,9 @@ class CriExecStream(ExecStream):
     def relay(self):
         # Written from a thread of its own: a command that does not read
         # its stdin must not stop its output from being read.
-        self._room = os.pipe()
+        self._room = socket.socketpair()
         for end in self._room:
-            os.set_blocking(end, False)
+            end.setblocking(False)
         self._writer = threading.Thread(target=self._write_stdin,
                                         daemon=True)
         self._writer.start()
@@ -329,7 +333,7 @@ class CriExecStream(ExecStream):
                 return
             if self._room[0] in ins:
                 try:
-                    os.read(self._room[0], 4096)
+                    self._room[0].recv(4096)
                 except OSError:
                     pass
             self._hand_on()
@@ -390,7 +394,7 @@ class CriExecStream(ExecStream):
         room, self._room = self._room, None
         for end in room or ():
             try:
-                os.close(end)
+                end.close()
             except OSError:
                 pass
 
