@@ -34,6 +34,17 @@ class FreeMemoryWeigher(object):
     """
 
     def weigh(self, context, host_state, container):
+        # Placement's numbers first: they count a claim the moment it is
+        # made, while the compute node record behind mem_free waits for the
+        # compute service's next periodic update. On the record alone, six
+        # capsules created back to back all saw the same free memory and
+        # all went to one host (measured on the testbed).
+        live = getattr(host_state, 'live_memory', None)
+        if isinstance(live, tuple):
+            capacity, used = (float(v or 0) for v in live)
+            if capacity <= 0:
+                return 0.0
+            return max(0.0, min(1.0, (capacity - used) / capacity))
         total = float(getattr(host_state, 'mem_total', 0) or 0)
         if total <= 0:
             # Nothing reported yet. No opinion beats a wrong one: a

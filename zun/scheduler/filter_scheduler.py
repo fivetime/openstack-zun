@@ -34,6 +34,25 @@ CONF = zun.conf.CONF
 LOG = logging.getLogger(__name__)
 
 
+def note_live_memory(hosts, provider_summaries):
+    """Give each host Placement's memory capacity and use, for the weighers.
+
+    Placement counts a claim the moment it is made. The compute node
+    record a host state is built from waits for the compute service's next
+    periodic update, and the host states are rebuilt from those records on
+    every request -- so what consume_from_request adds is gone by the next
+    one, and back-to-back creates all saw the same free memory.
+
+    A host Placement says nothing about is left as it is, and the weighers
+    fall back to its record.
+    """
+    for host in hosts:
+        summary = (provider_summaries or {}).get(host.uuid) or {}
+        memory = (summary.get('resources') or {}).get('MEMORY_MB')
+        if memory and 'capacity' in memory and 'used' in memory:
+            host.live_memory = (memory['capacity'], memory['used'])
+
+
 class FilterScheduler(driver.Scheduler):
     """Scheduler that can be used for filtering zun compute."""
 
@@ -84,6 +103,7 @@ class FilterScheduler(driver.Scheduler):
         # arbitrary order and the first claim won -- the comment below about a
         # "sorted list" described Nova, not this code, and the measured result
         # was every replica of a StatefulSet stacked on one machine.
+        note_live_memory(hosts, provider_summaries)
         hosts = weights.order_hosts(context, hosts, container)
 
         # Attempt to claim the resources against one or more resource

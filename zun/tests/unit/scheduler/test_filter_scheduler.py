@@ -201,3 +201,37 @@ class FilterSchedulerTestCase(base.TestCase):
                           containers, extra_spec, mock_alloc_reqs_by_rp_uuid,
                           mock_provider_summaries,
                           mock.sentinel.alloc_request_version)
+
+
+class LiveMemoryFromPlacementTest(base.TestCase):
+    """Each host carries Placement's memory capacity and use to the weighers.
+
+    Placement counts a claim the moment it is made; the compute node record
+    waits for the next periodic update, so back-to-back creates saw the same
+    free memory and all went to one host.
+    """
+
+    def _host(self, uuid):
+        return mock.Mock(uuid=uuid, live_memory=None)
+
+    def test_capacity_and_use_are_taken_from_the_summary(self):
+        host = self._host('rp-1')
+        summaries = {'rp-1': {'resources': {
+            'MEMORY_MB': {'capacity': 32000, 'used': 4096},
+            'VCPU': {'capacity': 16, 'used': 2}}}}
+
+        filter_scheduler.note_live_memory([host], summaries)
+
+        self.assertEqual((32000, 4096), host.live_memory)
+
+    def test_a_host_placement_says_nothing_about_is_left_alone(self):
+        unknown = self._host('rp-2')
+        no_memory = self._host('rp-3')
+        summaries = {'rp-3': {'resources': {'VCPU': {'capacity': 16,
+                                                     'used': 0}}}}
+
+        filter_scheduler.note_live_memory([unknown, no_memory], summaries)
+        filter_scheduler.note_live_memory([unknown], None)
+
+        self.assertIsNone(unknown.live_memory)
+        self.assertIsNone(no_memory.live_memory)

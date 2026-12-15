@@ -38,6 +38,9 @@ class HostState(object):
         self.mem_total = 0
         self.mem_free = 0
         self.mem_used = 0
+        # (capacity, used) in MB as Placement reports them, set by the
+        # scheduler for the weighers; None when Placement said nothing.
+        self.live_memory = None
         self.cpus = 0
         self.cpu_used = 0
         self.disk_total = 0

@@ -107,3 +107,43 @@ class TestItIsOnByDefault(base.TestCase):
     def test_the_weigher_is_in_the_list(self):
         self.assertTrue(any(isinstance(w, spread.FreeMemoryWeigher)
                             for w in weights.all_weighers()))
+
+
+class TestWhatWasJustPlacedCounts(base.TestCase):
+    """A capsule placed a moment ago counts against its host.
+
+    The compute node record behind mem_free is refreshed by the compute
+    service's periodic task, so a batch of capsules created back to back
+    all saw the same numbers and all went to the same host. Measured on
+    the testbed: six capsules in one go, every one onto node-04, its
+    record reading mem_used=1536 each time. Placement already holds the
+    claim for each one the moment it is placed.
+    """
+
+    def setUp(self):
+        super(TestWhatWasJustPlacedCounts, self).setUp()
+        self.weigher = spread.FreeMemoryWeigher()
+
+    def test_placement_usage_wins_over_the_stale_record(self):
+        # The record says a is emptier; Placement knows it just took a
+        # claim that makes it the fuller one.
+        a = _host('a', total=32000, free=30500)
+        a.live_memory = (32000, 20000)
+        b = _host('b', total=32000, free=30000)
+        b.live_memory = (32000, 2000)
+
+        ordered = weights.order_hosts(mock.Mock(), [a, b], _container())
+
+        self.assertEqual(['b', 'a'], [h.hostname for h in ordered])
+
+    def test_without_placement_numbers_the_record_is_used(self):
+        host = _host('h', total=1000, free=250)
+        host.live_memory = None
+        self.assertEqual(0.25, self.weigher.weigh(mock.Mock(), host,
+                                                  _container()))
+
+    def test_a_provider_with_no_capacity_gets_no_advantage(self):
+        host = _host('h', total=1000, free=1000)
+        host.live_memory = (0, 0)
+        self.assertEqual(0.0, self.weigher.weigh(mock.Mock(), host,
+                                                 _container()))
