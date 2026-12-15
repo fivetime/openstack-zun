@@ -1768,14 +1768,21 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
         probes = (container.healthcheck or {}).get('k8s_probes') or {}
         if not probes:
             return None
-        if not os.path.isdir(CONF.probe_helper_path):
+        try:
+            # Empty is missing too: the chart's hostPath is created empty on
+            # a node the helper was never put on, and mounting that would
+            # fail every probe without a word here.
+            present = bool(os.listdir(CONF.probe_helper_path))
+        except OSError:
+            present = False
+        if not present:
             # Said loudly and once per container rather than failing the
             # create: a node missing the helper still runs everything whose
             # probes are plain exec, and a create refused here would read to
             # the tenant as their image being wrong.
-            LOG.warning("probe_helper_path %s does not exist on this host; "
-                        "containers with httpGet or tcpSocket probes will "
-                        "fail them until it does",
+            LOG.warning("probe_helper_path %s is missing or empty on this "
+                        "host; containers with httpGet or tcpSocket probes "
+                        "will fail them until the helper is there",
                         CONF.probe_helper_path)
             return None
         return api_pb2.Mount(container_path=CONF.probe_helper_mount,
