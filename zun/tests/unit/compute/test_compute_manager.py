@@ -1464,6 +1464,28 @@ class TestManager(base.TestCase):
                           self.context, container, 'fake_cmd', False, True)
         mock_create.assert_not_called()
 
+    @mock.patch('zun.compute.manager.LOG')
+    @mock.patch.object(fake_driver, 'execute_run')
+    @mock.patch.object(fake_driver, 'execute_create')
+    def test_an_exec_the_caller_got_wrong_is_not_logged_as_ours(
+            self, mock_execute_create, mock_execute_run, mock_log):
+        """A conflict or a bad request is answered, not logged with a stack.
+
+        Seen on the testbed: an exec into a capsule whose VM had just died
+        came back a 409 as it should, and left a traceback at ERROR in
+        zun-compute's log for every call.
+        """
+        container = Container(self.context, **utils.get_test_container())
+        for error in (exception.Conflict('not running'),
+                      exception.Invalid('took too long')):
+            mock_execute_run.side_effect = error
+            self.assertRaises(type(error),
+                              self.compute_manager.container_exec,
+                              self.context, container, 'fake_cmd', True,
+                              False)
+        mock_log.exception.assert_not_called()
+        mock_log.error.assert_not_called()
+
     @mock.patch.object(fake_driver, 'execute_create')
     def test_container_execute_failed(self, mock_execute_create):
         container = Container(self.context, **utils.get_test_container())

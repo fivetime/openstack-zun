@@ -1711,6 +1711,12 @@ class Manager(periodic_task.PeriodicTasks):
                         # know that from its own configuration -- it would
                         # name its own host, which serves nothing.
                         'proxy_base': CONF.websocket_proxy.base_url}
+        except (exception.Conflict, exception.Invalid) as e:
+            # The caller's to fix -- a container that is not running, a
+            # command that ran too long -- and answered as such; not ours
+            # to log with a stack.
+            LOG.info('Exec in container %s refused: %s', container.uuid, e)
+            raise
         except exception.DockerError as e:
             LOG.error("Error occurred while calling Docker exec API: %s",
                       str(e))
