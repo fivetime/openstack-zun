@@ -38,16 +38,29 @@ class FakeDocker(object):
         self.stop_signal = stop_signal
         self.ends_at = None
         self.kills = []
+        self.paused = False
+        self.calls = []
 
     def running(self):
         return self.ends_at is None or self.clock.now < self.ends_at
 
     def inspect_container(self, container_id):
-        return {'State': {'Running': self.running()},
+        return {'State': {'Running': self.running(),
+                          'Paused': self.paused and self.running()},
                 'Config': {'StopSignal': self.stop_signal}}
 
+    def unpause(self, container_id):
+        self.calls.append('unpause')
+        self.paused = False
+
     def kill(self, container_id, signal=None):
+        self.calls.append(signal)
+        if not self.running():
+            raise RuntimeError('Container %s is not running' % container_id)
         self.kills.append(signal)
+        if signal is not None and self.paused:
+            # dockerd thaws only for the stop signal; the rest wait frozen.
+            return
         if signal in ('SIGCONT',) or signal in self.ignores:
             return
         if signal is None:
@@ -57,6 +70,8 @@ class FakeDocker(object):
         self.end_soon()
 
     def end_soon(self):
+        if self.paused:
+            return
         if self.ends_at is None:
             self.ends_at = self.clock.now + self.ends_after
 
@@ -185,6 +200,70 @@ class EndTest(base.TestCase):
         self._end(docker)
 
         self.tasks.Kill.assert_not_called()
+
+
+class EdgesTest(EndTest):
+    """Found in review against moby daemon/kill.go."""
+
+    def test_a_paused_container_is_thawed_before_anything_else(self):
+        # An image with its own StopSignal: dockerd thaws for that one
+        # only, so neither SIGCONT nor any other signal would, and a frozen
+        # process outlives SIGKILL until the release timeout ran out.
+        docker = self._docker(stop_signal='SIGQUIT', ends_after=100)
+        docker.paused = True
+
+        self._end(docker, signal='SIGKILL')
+
+        self.assertEqual('unpause', docker.calls[0])
+        self.assertFalse(docker.running())
+        self.assertNotIn(None, docker.kills)
+        self.assertLess(self.clock.now, 110)
+
+    def test_ending_just_as_the_grace_runs_out_is_no_error(self):
+        docker = self._docker()
+
+        def gone_already(*args, **kwargs):
+            docker.ends_at = self.clock.now
+            raise RuntimeError('NotFound: no such task')
+        self.tasks.Kill.side_effect = gone_already
+
+        self._end(docker, grace=5)
+
+        # Not followed by dockerd's kill, which would answer 409.
+        self.assertEqual(['SIGTERM'], docker.kills)
+
+    def test_dockerd_s_kill_refused_for_an_ended_container_is_no_error(self):
+        self.config(passthrough_release_timeout=20, group='docker')
+        docker = self._docker(ends_after=10 ** 6)
+
+        def ends_on_dockerd_kill(container_id, signal=None):
+            if signal is None:
+                docker.ends_at = self.clock.now
+                raise RuntimeError('Container c-1 is not running')
+            docker.kills.append(signal)
+        docker.kill = ends_on_dockerd_kill
+
+        self._end(docker, grace=5)
+
+        self.assertFalse(docker.running())
+
+    def test_after_dockerd_s_kill_it_returns_only_once_ended(self):
+        # reboot starts the container right after: it must have ended.
+        self.config(passthrough_release_timeout=20, group='docker')
+        docker = self._docker(ends_after=10 ** 6)
+        original = docker.kill
+
+        def slow_dockerd_kill(container_id, signal=None):
+            if signal is None:
+                docker.kills.append(None)
+                docker.ends_at = self.clock.now + 12
+                return
+            original(container_id, signal)
+        docker.kill = slow_dockerd_kill
+
+        self._end(docker, grace=5)
+
+        self.assertFalse(docker.running())
 
 
 class IsKillTest(base.TestCase):
