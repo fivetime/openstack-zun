@@ -136,6 +136,36 @@ docker_opts = [
                      'Unset it to send shares alone and let containers use '
                      'spare CPU beyond their share, as releases before this '
                      'option did.'),
+    cfg.StrOpt('containerd_address',
+               help='Where the containerd that dockerd runs its containers '
+                    'on listens. Used for one call only: ending a container '
+                    'that holds a passed-through block volume, which '
+                    'dockerd cannot do without risking the data on it (see '
+                    'passthrough_release_timeout). Unset, [DEFAULT] '
+                    'cri_containerd_address is used: the same containerd '
+                    'when dockerd is started with --containerd pointing '
+                    'there.'),
+    cfg.StrOpt('containerd_namespace',
+               default='moby',
+               help='The containerd namespace dockerd keeps its containers '
+                    'in (dockerd --containerd-namespace).'),
+    cfg.IntOpt('passthrough_release_timeout',
+               default=660,
+               min=0,
+               help='Seconds to wait, after a container holding a '
+                    'passed-through block volume was told to end, for it '
+                    'to be gone. A VM runtime reports such a container '
+                    'ended only once the guest has written its volume back '
+                    'and let go of it, which on a slow or throttled volume '
+                    'takes minutes; anything that ends the VM before then '
+                    '-- dockerd kills the VM ten seconds after a SIGKILL '
+                    'that did not end the container -- loses what the '
+                    'guest had not written. So these containers are never '
+                    'killed through dockerd: they are signalled through '
+                    'it, and killed through containerd, and waited for. '
+                    'Keep this above the runtime\'s own bound on that wait '
+                    '(600 seconds in the Kata shim that waits for it). '
+                    'Past it, the container is killed through dockerd.'),
     cfg.StrOpt('default_registry',
                help='The default registry from which docker images are '
                     'pulled. Its value can be the registry domain name '

@@ -45,6 +45,7 @@ from zun.common import utils
 from zun.common.utils import check_container_id
 from zun.compute import container_actions
 import zun.conf
+from zun.container.docker import held_stop
 from zun.container.docker import host
 from zun.container.docker import utils as docker_utils
 from zun.container import driver
@@ -526,6 +527,13 @@ class DockerDriver(driver.BaseDriver, driver.ContainerDriver,
                      container, neutron_net)
             container.addresses = {}
             if container.container_id:
+                # Rarely running by now, and then not for long; ended
+                # the same careful way all the same (nothing if it is
+                # not running).
+                if self._holds_passthrough(context, container):
+                    step('end of container %s' % container.container_id,
+                         held_stop.end, docker, container.container_id,
+                         signal='SIGKILL')
                 step('container %s' % container.container_id,
                      docker.remove_container, container.container_id,
                      force=True)
@@ -1196,6 +1204,20 @@ class DockerDriver(driver.BaseDriver, driver.ContainerDriver,
                 not self._get_volume_driver(volume_mapping).is_node_mounted(
                     None, volume_mapping))
 
+    def _holds_passthrough(self, context, container):
+        """Whether ending `container` must wait for its VM to let go.
+
+        A container with a passed-through volume is ended through
+        held_stop, never by dockerd's kill: see that module for why.
+        """
+        if (not isinstance(container, objects.Container) or
+                self._runtime_of(container) not in
+                CONF.volume.block_passthrough_runtimes):
+            return False
+        return any(self.uses_block_passthrough(container, volmap)
+                   for volmap in objects.VolumeMapping.list_by_container(
+                       context, container.uuid))
+
     def _refuse_archive_on_passed_volume(self, context, container, path,
                                          data=None):
         """Refuse a copy that names a path on a passed-through volume.
@@ -1308,6 +1330,12 @@ class DockerDriver(driver.BaseDriver, driver.ContainerDriver,
                                                     docker_api=docker)
                 self._cleanup_network_for_container(container, network_driver)
                 if container.container_id:
+                    if self._holds_passthrough(context, container):
+                        # rm -f is a kill through dockerd (and rebuild is
+                        # this delete, forced).
+                        held_stop.end(docker, container.container_id,
+                                      signal='SIGKILL')
+                        force = False
                     docker.remove_container(container.container_id,
                                             force=force)
                 self._remove_resolv_conf(container)
@@ -2139,7 +2167,13 @@ class DockerDriver(driver.BaseDriver, driver.ContainerDriver,
     def reboot(self, context, container, timeout):
         self._prepare_passthrough_volumes(context, container)
         with docker_utils.docker_client() as docker:
-            if timeout:
+            if self._holds_passthrough(context, container):
+                # docker restart ends in dockerd's kill; the start after
+                # it is all it adds.
+                held_stop.end(docker, container.container_id,
+                              grace=timeout, signal=None)
+                docker.start(container.container_id)
+            elif timeout:
                 docker.restart(container.container_id,
                                timeout=int(timeout))
             else:
@@ -2155,7 +2189,10 @@ class DockerDriver(driver.BaseDriver, driver.ContainerDriver,
     @wrap_docker_error
     def stop(self, context, container, timeout, signal=None):
         with docker_utils.docker_client() as docker:
-            if signal:
+            if self._holds_passthrough(context, container):
+                held_stop.end(docker, container.container_id,
+                              grace=timeout, signal=signal)
+            elif signal:
                 _stop_with_signal(docker, container.container_id, timeout,
                                   signal)
             elif timeout:
@@ -2195,7 +2232,11 @@ class DockerDriver(driver.BaseDriver, driver.ContainerDriver,
                 LOG.error('network driver failed on starting container: %s',
                           str(e))
                 try:
-                    docker.stop(container.container_id, timeout=5)
+                    if self._holds_passthrough(context, container):
+                        held_stop.end(docker, container.container_id,
+                                      grace=5)
+                    else:
+                        docker.stop(container.container_id, timeout=5)
                     LOG.debug('Stop container successfully')
                     network_driver.on_container_stopped(container)
                     LOG.debug('Network driver clean up successfully')
@@ -2441,7 +2482,11 @@ class DockerDriver(driver.BaseDriver, driver.ContainerDriver,
     @wrap_docker_error
     def kill(self, context, container, signal=None):
         with docker_utils.docker_client() as docker:
-            if signal is None or signal == 'None':
+            if (held_stop.is_kill(signal) and
+                    self._holds_passthrough(context, container)):
+                held_stop.end(docker, container.container_id,
+                              signal='SIGKILL')
+            elif signal is None or signal == 'None':
                 docker.kill(container.container_id)
             else:
                 docker.kill(container.container_id, signal)
