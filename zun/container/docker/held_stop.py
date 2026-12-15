@@ -32,10 +32,16 @@ So these containers are ended in three steps that dockerd cannot cut
 short:
 
 1. The stop signal goes through dockerd, as `docker kill -s <signal>`.
-   For any signal but SIGKILL that only signals: dockerd marks the
-   container as stopped by hand -- its restart policy does not bring it
-   back -- and returns. When the process should be killed outright, the
-   mark is made with SIGCONT, which no process can block or be ended by.
+   For any signal but SIGKILL that only signals, and returns. What keeps
+   the restart policy from bringing the container back is that dockerd
+   cancels its restart manager -- and it does that only for the
+   container's own stop signal, or for any signal when the container has
+   none (moby daemon/kill.go, killWithSignal; ShouldRestart restarts an
+   `always` container whatever else it was marked with). So the cancel is
+   made with the signal that makes it: the container's StopSignal if it
+   has one, SIGCONT otherwise, which no process can block or be ended by.
+   A paused container is unpaused first: a frozen process ends on no
+   signal, and dockerd thaws it for the stop signal only.
 2. If the process is still running when the grace runs out, SIGKILL goes
    to it through containerd, not dockerd: same effect inside the guest,
    and nothing follows it.
@@ -142,17 +148,33 @@ def end(docker, container_id, grace=None, signal=None,
         # and then went through dockerd's kill all the same.
         docker.unpause(container_id)
     outright = signal is not None and is_kill(signal)
-    # The mark alone when the kill is outright: the kill itself must not
-    # go through dockerd.
-    first = 'SIGCONT' if outright else (
-        signal or _stop_signal(docker, container_id))
+    own = _own_stop_signal(docker, container_id)
+    # The cancel alone when the kill is outright: the kill itself must
+    # not go through dockerd.
+    cancel = own or 'SIGCONT'
+    first = cancel if outright else (signal or own or 'SIGTERM')
     if not _signal(docker, container_id, first):
         return
+    cancelled = not own or _signum(first) == _signum(own)
     if not outright:
         grace = DEFAULT_GRACE if grace is None else int(grace)
         if _wait_gone(docker, container_id, grace, clock, sleep):
             return
 
+    if not cancelled:
+        # A signal of the caller's choosing that is not the container's
+        # own: dockerd's `stop --signal` would not have cancelled the
+        # restart either, but the kill that ends its grace would.
+        try:
+            if not _signal(docker, container_id, cancel):
+                return
+        except Exception as e:
+            # The process may have ended on the first signal already, and
+            # a runtime still writing the volume back may not answer for
+            # it; the kill and the wait below are what matter.
+            LOG.warning('Could not send %(sig)s to container %(id)s: '
+                        '%(err)s', {'sig': cancel, 'id': container_id,
+                                    'err': e})
     try:
         _kill_through_containerd(container_id)
     except Exception as e:
@@ -160,14 +182,15 @@ def end(docker, container_id, grace=None, signal=None,
         # task, and there is nothing left to kill.
         if not _running(docker, container_id):
             return
-        # Nothing has been lost yet: dockerd's kill is what it was before.
-        LOG.warning('Could not kill container %(id)s through containerd, '
-                    'so it is killed through dockerd, which ends its VM '
-                    'ten seconds later whether or not the guest has '
-                    'written its volume back: %(err)s',
+        # Not dockerd's kill yet: the process may well have ended already,
+        # with the runtime still writing the volume back and not answering
+        # for the container meanwhile (Kata 492d199 forwards the signal to
+        # a guest agent busy with exactly that, and the call times out).
+        # Killing through dockerd now would end that write-back. The wait
+        # below ends it the same way, only later, if nothing comes of it.
+        LOG.warning('Could not kill container %(id)s through containerd; '
+                    'waiting for it to end all the same: %(err)s',
                     {'id': container_id, 'err': e})
-        _kill_through_dockerd(docker, container_id, clock, sleep)
-        return
 
     release = CONF.docker.passthrough_release_timeout
     if _wait_gone(docker, container_id, release, clock, sleep):
@@ -205,10 +228,28 @@ def _kill_through_dockerd(docker, container_id, clock, sleep):
         _wait_gone(docker, container_id, DOCKERD_KILL_WAIT, clock, sleep)
 
 
-def _stop_signal(docker, container_id):
-    # The image's or the container's own, as `docker stop` would send.
+def _own_stop_signal(docker, container_id):
+    """The container's StopSignal (its image's, or set at create).
+
+    None if it has none, and then `docker stop` sends SIGTERM.
+    """
     try:
         config = docker.inspect_container(container_id).get('Config') or {}
     except Exception:
         config = {}
-    return config.get('StopSignal') or 'SIGTERM'
+    return config.get('StopSignal') or None
+
+
+def _signum(name):
+    """A signal as dockerd parses it.
+
+    A number, or a name with or without SIG, in any case.
+    """
+    import signal as signals
+    text = str(name).strip().upper()
+    if text.isdigit():
+        return int(text)
+    if not text.startswith('SIG'):
+        text = 'SIG' + text
+    value = getattr(signals, text, None)
+    return int(value) if value is not None else text

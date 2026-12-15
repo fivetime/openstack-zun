@@ -40,6 +40,9 @@ class FakeDocker(object):
         self.kills = []
         self.paused = False
         self.calls = []
+        # Whether dockerd cancelled the restart manager: for the stop
+        # signal only, or for any signal when there is none.
+        self.cancelled = False
 
     def running(self):
         return self.ends_at is None or self.clock.now < self.ends_at
@@ -58,6 +61,8 @@ class FakeDocker(object):
         if not self.running():
             raise RuntimeError('Container %s is not running' % container_id)
         self.kills.append(signal)
+        if signal is None or self.stop_signal in (None, signal):
+            self.cancelled = True
         if signal is not None and self.paused:
             # dockerd thaws only for the stop signal; the rest wait frozen.
             return
@@ -88,10 +93,10 @@ class FakeClock(object):
         self.now += seconds
 
 
-class EndTest(base.TestCase):
+class EndTestBase(base.TestCase):
 
     def setUp(self):
-        super(EndTest, self).setUp()
+        super(EndTestBase, self).setUp()
         self.clock = FakeClock()
         self.tasks = mock.Mock()
         p = mock.patch.object(held_stop, '_task_stub',
@@ -107,6 +112,9 @@ class EndTest(base.TestCase):
     def _end(self, docker, **kwargs):
         held_stop.end(docker, 'c-1', clock=self.clock, sleep=self.clock.sleep,
                       **kwargs)
+
+
+class EndTest(EndTestBase):
 
     def test_a_process_that_ends_on_its_signal_is_never_killed(self):
         docker = self._docker(ignores=())
@@ -172,13 +180,27 @@ class EndTest(base.TestCase):
         self.assertEqual(['SIGTERM', None], docker.kills)
         self.assertFalse(docker.running())
 
-    def test_containerd_out_of_reach_falls_back_to_dockerd(self):
+    def test_containerd_out_of_reach_falls_back_to_dockerd_at_last(self):
+        self.config(passthrough_release_timeout=60, group='docker')
         docker = self._docker(ends_after=300)
         self.tasks.Kill.side_effect = RuntimeError('no such socket')
 
         self._end(docker, grace=5)
 
         self.assertEqual(['SIGTERM', None], docker.kills)
+        # Not at once: only once the release timeout ran out.
+        self.assertGreaterEqual(self.clock.now, 65)
+
+    def test_a_failed_kill_of_a_container_releasing_is_waited_out(self):
+        # The process ended on its signal; the runtime, busy writing the
+        # volume back, does not answer the kill, then reports the end.
+        docker = self._docker(ignores=(), ends_after=250)
+        self.tasks.Kill.side_effect = RuntimeError('Receive packet timeout')
+
+        self._end(docker, grace=10)
+
+        self.assertEqual(['SIGTERM'], docker.kills)
+        self.assertFalse(docker.running())
 
     def test_a_container_already_ended_is_left_alone(self):
         docker = self._docker()
@@ -202,7 +224,7 @@ class EndTest(base.TestCase):
         self.tasks.Kill.assert_not_called()
 
 
-class EdgesTest(EndTest):
+class EdgesTest(EndTestBase):
     """Found in review against moby daemon/kill.go."""
 
     def test_a_paused_container_is_thawed_before_anything_else(self):
@@ -264,6 +286,67 @@ class EdgesTest(EndTest):
         self._end(docker, grace=5)
 
         self.assertFalse(docker.running())
+
+
+class RestartIsCancelledTest(EndTestBase):
+    """dockerd keeps an `always` container from coming back only if its
+    restart manager was cancelled, and it cancels it for the container's
+    own stop signal alone (any signal when there is none). Measured: a
+    container with --stop-signal SIGQUIT, marked with SIGCONT, was
+    restarted by dockerd the moment its VM let go of the volume.
+    """
+
+    def test_an_outright_kill_cancels_with_the_container_s_own_signal(self):
+        docker = self._docker(stop_signal='SIGQUIT', ends_after=100)
+
+        self._end(docker, signal='SIGKILL')
+
+        self.assertEqual(['SIGQUIT'], docker.kills)
+        self.assertTrue(docker.cancelled)
+        self.tasks.Kill.assert_called_once()
+
+    def test_without_one_sigcont_cancels(self):
+        docker = self._docker(ends_after=100)
+        self._end(docker, signal='SIGKILL')
+        self.assertEqual(['SIGCONT'], docker.kills)
+        self.assertTrue(docker.cancelled)
+
+    def test_another_signal_is_followed_by_the_own_one_before_the_kill(self):
+        docker = self._docker(stop_signal='SIGQUIT', ignores=('SIGINT',),
+                              ends_after=100)
+
+        self._end(docker, signal='SIGINT', grace=5)
+
+        self.assertEqual(['SIGINT', 'SIGQUIT'], docker.kills)
+        self.assertTrue(docker.cancelled)
+
+    def test_a_cancel_signal_not_answered_is_no_stop(self):
+        # The process ended on the first signal; a runtime still writing
+        # the volume back did not answer the second (Kata 492d199, 1 vCPU:
+        # dockerd 500, "Receive packet timeout").
+        docker = self._docker(stop_signal='SIGQUIT', ignores=(),
+                              ends_after=250)
+        original = docker.kill
+
+        def busy(container_id, signal=None):
+            if signal == 'SIGQUIT':
+                raise RuntimeError('500: kill process: ttrpc err: Receive '
+                                   'packet timeout')
+            original(container_id, signal)
+        docker.kill = busy
+
+        self._end(docker, signal='SIGINT', grace=10)
+
+        self.tasks.Kill.assert_called_once()
+        self.assertFalse(docker.running())
+        self.assertNotIn(None, docker.kills)
+
+    def test_the_own_signal_named_another_way_is_the_same_signal(self):
+        docker = self._docker(stop_signal='3', ignores=('QUIT',),
+                              ends_after=100)
+        self._end(docker, signal='QUIT', grace=5)
+        # dockerd parses both to 3; no second signal.
+        self.assertEqual(['QUIT'], docker.kills)
 
 
 class IsKillTest(base.TestCase):
