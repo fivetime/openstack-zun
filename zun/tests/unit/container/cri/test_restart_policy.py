@@ -388,6 +388,28 @@ class SandboxDeathTest(RestartOnExitTest):
         self._rebuild(fresh)
         self.assertEqual(reasons.CERTIFICATE_REFUSED, fresh.status_reason)
 
+    def test_a_rebuild_that_fails_the_same_way_again_is_not_an_error(self):
+        # A share that is gone stays gone: the owner has the reason, and
+        # an ERROR on every sweep for as long as it lasts tells no one
+        # anything new.
+        fresh = mock.Mock(status=consts.REBUILDING, task_state=None,
+                          status_reason=reasons.CERTIFICATE_NOT_OBTAINED)
+        self.rebuilt.side_effect = exception.VolumeNotPrepared(
+            reasons.CERTIFICATE_NOT_OBTAINED)
+        with mock.patch.object(cri_driver, 'LOG') as log:
+            self._rebuild(fresh)
+        log.error.assert_not_called()
+        self.assertEqual(consts.STOPPED, fresh.status)
+
+    def test_a_rebuild_that_fails_a_new_way_is_an_error(self):
+        fresh = mock.Mock(status=consts.REBUILDING, task_state=None,
+                          status_reason=None)
+        self.rebuilt.side_effect = exception.VolumeNotPrepared(
+            reasons.CERTIFICATE_NOT_OBTAINED)
+        with mock.patch.object(cri_driver, 'LOG') as log:
+            self._rebuild(fresh)
+        log.error.assert_called_once()
+
     def test_a_dead_sandbox_keeps_its_reason_until_it_is_rebuilt(self):
         # Cleared as the rebuild began, the owner would see the reason go
         # and come back with every attempt.

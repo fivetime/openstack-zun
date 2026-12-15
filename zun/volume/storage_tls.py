@@ -250,8 +250,10 @@ def issue(context, project_id, capsule_uuid, share_ids=()):
                   {'uuid': capsule_uuid, 'err': e})
         raise exception.VolumeNotPrepared(reasons.CERTIFICATE_REFUSED)
     except Exception as e:
-        LOG.error('No storage certificate for capsule %(uuid)s yet: '
-                  '%(err)s', {'uuid': capsule_uuid, 'err': e})
+        # A warning: whether this is news is the caller's to say. A sweep
+        # retrying a capsule whose share is gone gets here every time.
+        LOG.warning('No storage certificate for capsule %(uuid)s yet: '
+                    '%(err)s', {'uuid': capsule_uuid, 'err': e})
         raise exception.VolumeNotPrepared(reasons.CERTIFICATE_NOT_OBTAINED)
 
 

@@ -3421,8 +3421,17 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
                 LOG.info("Rebuild of capsule %s stopped for its delete", uuid)
                 return
             except Exception as e:
-                LOG.error("Could not rebuild capsule %(id)s: %(err)s",
-                          {'id': uuid, 'err': e})
+                reason = reasons.for_tenant(e, reasons.NOT_REBUILT)
+                if not on_done and capsule.status_reason == reason:
+                    # The same failure as last sweep: a share that is gone
+                    # stays gone, and its owner already has the reason. An
+                    # ERROR every sweep for as long as it lasts says nothing
+                    # new.
+                    LOG.debug("Could not rebuild capsule %(id)s again: "
+                              "%(err)s", {'id': uuid, 'err': e})
+                else:
+                    LOG.error("Could not rebuild capsule %(id)s: %(err)s",
+                              {'id': uuid, 'err': e})
                 if on_done:
                     self._undo_create(context, capsule)
                     on_done(capsule, e)
@@ -3433,8 +3442,7 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
                     # owner is told what that is, since a share that has
                     # moved, say, is in the way until the owner acts.
                     capsule.status = consts.STOPPED
-                    capsule.status_reason = reasons.for_tenant(
-                        e, reasons.NOT_REBUILT)
+                    capsule.status_reason = reason
                     capsule.save(context)
                 return
             if on_done:
