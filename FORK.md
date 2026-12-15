@@ -1489,6 +1489,7 @@ Zun→Kata direct-volume 通道,见 DESIGN §8.2 P3)。
   - 测试床 node-04(Kata kata-iso shim b5e3e514,QEMU,卷类型 `zz-qos-ceph`:total_bytes_sec 10485760、total_iops_sec 200):胶囊内 O_DIRECT 1M 写 9.2 MB/s、读 10.0 MB/s,4k 写 200 IOPS;同时读写 5.0+5.0 MB/s(读写合计一个上限,符合"按盘读写合计"的规矩);同一胶囊里不限速的卷 119 MB/s。删除后无登记文件和 bind 源残留。
   - kubezun-dev 走 kubezun PVC 路径复测通过(StorageClass 指向 zz-qos-ceph,租户胶囊,node-04):1M 读 10.6 MB/s、写 7.6 MB/s、4k 写 135 IOPS,都在上限内;普通 ceph 卷对照 30.7 MB/s、4144 IOPS。kubezun 不用改代码。
   - Kata 49893cf 下 node-06 复测(QEMU,cache_direct 开):1M 写 9.4 MB/s、读 10.1 MB/s,同时读写 5.7+4.9 MB/s。写回:卷限 0.2 MB/s,写 50 MiB 不 fsync 后立刻删胶囊,删除用时 281 秒(=50 MiB÷0.2 MB/s,写回受限速约束),同一卷在新胶囊里 sha 一致;删除期间 Kata Task/Stats 报错 0、containerd collecting metrics 0、agent 超时 0(698e50e 时 11/22,49893cf 起释放中的容器由 shim 自己答 Stats)。
+  - Cloud Hypervisor(v55.0)和 Dragonball 实测(node-06,Kata 49893cf,直接起 Kata 沙箱,loop 盘,限 10 MiB/s、200 IOPS):CH 写 10.3 MiB/s、读 10.0、4k 187 IOPS;Dragonball 写 10.7、读 10.0、4k 208 IOPS;读写分开的键两者都拒绝(`volume_qos_unsupported`)。两者开机满桶,第一秒多放一秒的量;Dragonball 的 1M 写稳定后约超 5%(已告诉 kubezoo-dev)。部署规范见部署文档 §7.3.9:卷类型只用 `total_bytes_sec`、`total_iops_sec`。
   - ⚠️ 限速在 VMM 上,停止/删除时 guest 写回脏数据也受它约束。写回超过 Kata 等待的 600 秒(脏数据 ÷ 限速 > 600 秒)时,没 fsync 的数据照样会丢:例如限 1 MiB/s 时,脏数据约 600 MiB 就会超出。卷类型的限速定得越低,租户越要自己 fsync(kubezoo-dev 12-15 指出,kubezoo 那边同样如此)。
 
 ## 八、验证
