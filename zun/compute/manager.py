@@ -22,6 +22,7 @@ import time
 
 from oslo_concurrency import lockutils
 from oslo_log import log as logging
+import oslo_messaging as messaging
 from oslo_service import periodic_task
 from oslo_utils import excutils
 from oslo_utils import timeutils
@@ -1633,6 +1634,9 @@ class Manager(periodic_task.PeriodicTasks):
             LOG.exception("Unexpected exception: %s", str(e))
             raise
 
+    # The caller's to fix, and answered as such: the RPC server logs
+    # these at DEBUG instead of at ERROR with a stack, once per call.
+    @messaging.expected_exceptions(exception.Conflict, exception.Invalid)
     @translate_exception
     def container_exec(self, context, container, command, run, interactive,
                        detach=False, timeout=None):
@@ -1725,6 +1729,9 @@ class Manager(periodic_task.PeriodicTasks):
             LOG.exception("Unexpected exception: %s", str(e))
             raise
 
+    # The caller's to fix, and answered as such: the RPC server logs
+    # these at DEBUG instead of at ERROR with a stack, once per call.
+    @messaging.expected_exceptions(exception.Conflict, exception.Invalid)
     @translate_exception
     def container_exec_stream(self, context, container, command, stdin,
                               **session):

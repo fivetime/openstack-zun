@@ -18,6 +18,7 @@ import time
 from unittest import mock
 
 from io import StringIO
+import oslo_messaging as messaging
 from oslo_utils import uuidutils
 
 from zun.common import consts
@@ -1459,9 +1460,12 @@ class TestManager(base.TestCase):
         mock_execute_create.return_value = 'fake_exec_id'
         container = Container(self.context, **utils.get_test_container())
 
-        self.assertRaises(exception.Conflict,
-                          self.compute_manager.container_exec,
-                          self.context, container, 'fake_cmd', False, True)
+        e = self.assertRaises(messaging.ExpectedException,
+                              self.compute_manager.container_exec,
+                              self.context, container, 'fake_cmd', False,
+                              True)
+        # The RPC server answers the exception inside.
+        self.assertIs(exception.Conflict, e.exc_info[0])
         mock_create.assert_not_called()
 
     @mock.patch('zun.compute.manager.LOG')
@@ -1479,10 +1483,13 @@ class TestManager(base.TestCase):
         for error in (exception.Conflict('not running'),
                       exception.Invalid('took too long')):
             mock_execute_run.side_effect = error
-            self.assertRaises(type(error),
-                              self.compute_manager.container_exec,
-                              self.context, container, 'fake_cmd', True,
-                              False)
+            e = self.assertRaises(messaging.ExpectedException,
+                                  self.compute_manager.container_exec,
+                                  self.context, container, 'fake_cmd', True,
+                                  False)
+            # Marked expected, so the RPC server logs it at DEBUG and
+            # answers the exception inside.
+            self.assertIs(error, e.exc_info[1])
         mock_log.exception.assert_not_called()
         mock_log.error.assert_not_called()
 
