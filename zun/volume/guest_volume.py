@@ -106,8 +106,10 @@ def register_tmpfs(volume_uuid, mapping_uuid, mode, size=None, sub_path=None):
 
 
 def register_device(volume_uuid, mapping_uuid, devpath, fstype,
-                    fs_group=None, sub_path=None):
+                    fs_group=None, sub_path=None, qos=None):
     """Mount a connected block volume, or a directory inside it.
+
+    ``qos`` (passthrough.qos_metadata) limits the device.
 
     ⚠️ The device is always given to the VM writable. It is plugged and
     mounted once for all of the capsule, and a container whose mount is
@@ -117,6 +119,9 @@ def register_device(volume_uuid, mapping_uuid, devpath, fstype,
     metadata = {'zun.volume_uuid': volume_uuid, 'zun.device_link': devpath}
     if fs_group:
         metadata['fsGroup'] = str(fs_group)
+    # The same on every mount of the capsule: the runtime plugs the device
+    # once, and refuses a second mount that names other limits.
+    metadata.update(qos or {})
     return _register(volume_uuid, mapping_uuid, {
         'volume-type': passthrough.VOLUME_TYPE,
         'device': passthrough.block_device(devpath),

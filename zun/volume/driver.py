@@ -732,7 +732,9 @@ class Cinder(VolumeDriver):
             passthrough.format_if_blank(device, CONF.volume.fstype)
         passthrough.register(volmap.volume.uuid, volmap.cinder_volume_id,
                              devpath, bool(volmap.read_only),
-                             CONF.volume.fstype)
+                             CONF.volume.fstype,
+                             qos=passthrough.qos_metadata(
+                                 volmap.connection_info))
 
     @validate_volume_provider(supported_providers)
     def prepare_passthrough(self, context, volmap):
@@ -752,7 +754,8 @@ class Cinder(VolumeDriver):
         devpath = self._connect(context, volmap, cinder)
         return passthrough.register(
             volmap.volume.uuid, volmap.cinder_volume_id, devpath,
-            bool(volmap.read_only), CONF.volume.fstype)
+            bool(volmap.read_only), CONF.volume.fstype,
+            qos=passthrough.qos_metadata(volmap.connection_info))
 
     @validate_volume_provider(supported_providers)
     def guest_mount(self, context, volmap):
@@ -780,7 +783,8 @@ class Cinder(VolumeDriver):
         return guest_volume.register_device(
             volmap.volume.uuid, volmap.uuid, devpath, CONF.volume.fstype,
             fs_group=self._fs_group(volmap),
-            sub_path=getattr(volmap, 'sub_path', None))
+            sub_path=getattr(volmap, 'sub_path', None),
+            qos=passthrough.qos_metadata(volmap.connection_info))
 
     @validate_volume_provider(supported_providers)
     def is_node_mounted(self, context, volmap):

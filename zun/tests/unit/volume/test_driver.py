@@ -233,7 +233,7 @@ class CinderVolumeDriverTestCase(base.TestCase):
         mock_format.assert_called_once_with('/dev/rbd3', CONF.volume.fstype)
         mock_register.assert_called_once_with(
             self.fake_uuid, self.volmap.cinder_volume_id, self.fake_devpath,
-            False, CONF.volume.fstype)
+            False, CONF.volume.fstype, qos={})
         mock_cinder_workflow.detach_volume.assert_not_called()
 
     @mock.patch('zun.volume.passthrough.register')
@@ -315,8 +315,52 @@ class CinderVolumeDriverTestCase(base.TestCase):
 
         mock_register.assert_called_once_with(
             self.fake_uuid, self.volmap.cinder_volume_id,
-            '/dev/rbd/pool/volume-x', True, CONF.volume.fstype)
+            '/dev/rbd/pool/volume-x', True, CONF.volume.fstype, qos={})
         mock_cinder_workflow.detach_volume.assert_not_called()
+
+    @mock.patch('zun.volume.passthrough.register', return_value='/src')
+    @mock.patch('zun.volume.cinder_workflow.CinderWorkflow')
+    def test_prepare_passthrough_limits_the_device_as_cinder_says(
+            self, mock_cinder_workflow_cls, mock_register):
+        mock_cinder_workflow = mock_cinder_workflow_cls.return_value
+        mock_cinder_workflow._connect_volume.return_value = {
+            'path': '/dev/rbd/pool/volume-x'}
+        info = jsonutils.loads(self.volmap.connection_info)
+        info['data']['qos_specs'] = {'total_bytes_sec': '1048576'}
+        self.volmap.connection_info = jsonutils.dumps(info)
+        self.volmap.read_only = False
+
+        driver.Cinder().prepare_passthrough(self.context, self.volmap)
+
+        self.assertEqual(
+            {'io.katacontainers.volume.qos.total_bytes_sec': '1048576'},
+            mock_register.call_args.kwargs['qos'])
+
+    @mock.patch('zun.volume.passthrough.register')
+    @mock.patch('zun.volume.passthrough.format_if_blank')
+    @mock.patch('zun.volume.passthrough.block_device',
+                return_value='/dev/rbd3')
+    @mock.patch('zun.volume.cinder_workflow.CinderWorkflow')
+    def test_passthrough_attach_limits_the_device_as_cinder_says(
+            self, mock_cinder_workflow_cls, mock_block_device, mock_format,
+            mock_register):
+        mock_cinder_workflow = mock_cinder_workflow_cls.return_value
+        volmap = self.volmap
+
+        def attach(vm):
+            vm.connection_info = jsonutils.dumps({
+                'data': {'device_path': self.fake_devpath,
+                         'qos_specs': {'write_iops_sec': '200'}}})
+            return self.fake_devpath
+        mock_cinder_workflow.attach_volume.side_effect = attach
+        volmap.connection_info = None
+        volmap.auto_remove = True
+
+        driver.Cinder().attach(self.context, volmap, block_passthrough=True)
+
+        self.assertEqual(
+            {'io.katacontainers.volume.qos.write_iops_sec': '200'},
+            mock_register.call_args.kwargs['qos'])
 
     @mock.patch('zun.common.mount.get_mountpoint')
     def test_a_volume_with_a_mount_point_was_mounted_on_the_node(

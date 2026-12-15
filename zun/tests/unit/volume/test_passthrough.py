@@ -90,6 +90,18 @@ class TestPassthrough(base.TestCase):
             }}, self._registration())
         self.assertTrue(self._is_registered())
 
+    def test_qos_goes_into_the_metadata(self):
+        with mock.patch.object(passthrough, 'block_device',
+                               return_value='/dev/rbd1'), \
+                mock.patch.object(passthrough, '_device_number',
+                                  return_value='251:16'):
+            passthrough.register(
+                VOL, 'cinder-id', '/dev/rbd/pool/volume-x', False, 'ext4',
+                qos={'io.katacontainers.volume.qos.total_bytes_sec': '10'})
+        self.assertEqual(
+            '10', self._registration()['metadata'][
+                'io.katacontainers.volume.qos.total_bytes_sec'])
+
     def test_a_read_only_mount_is_registered_read_only(self):
         self._register(read_only=True)
         self.assertEqual(['ro'], self._registration()['options'])
@@ -210,3 +222,45 @@ class TestPassthrough(base.TestCase):
         with open(path) as f:
             json.load(f)
         self.assertFalse(os.path.exists(path + '.tmp'))
+
+
+class TestQosMetadata(base.TestCase):
+
+    def _info(self, specs):
+        return {'driver_volume_type': 'rbd', 'data': {'qos_specs': specs}}
+
+    def test_front_end_qos_becomes_the_runtime_s_keys(self):
+        self.assertEqual(
+            {'io.katacontainers.volume.qos.total_bytes_sec': '104857600',
+             'io.katacontainers.volume.qos.total_iops_sec': '500',
+             'io.katacontainers.volume.qos.size_iops_sec': '4096'},
+            passthrough.qos_metadata(self._info({
+                'total_bytes_sec': '104857600', 'total_iops_sec': 500,
+                'size_iops_sec': '4096'})))
+
+    def test_the_json_a_mapping_keeps_is_read_too(self):
+        self.assertEqual(
+            {'io.katacontainers.volume.qos.write_bytes_sec': '1000'},
+            passthrough.qos_metadata(json.dumps(
+                self._info({'write_bytes_sec': '1000'}))))
+
+    def test_keys_the_runtime_does_not_know_are_passed_over(self):
+        # It would refuse the volume for them.
+        self.assertEqual(
+            {'io.katacontainers.volume.qos.read_iops_sec_max': '20'},
+            passthrough.qos_metadata(self._info({
+                'read_iops_sec_max': '20',
+                'read_iops_sec_max_length': '60',
+                'total_iops_sec_per_gb': '10'})))
+
+    def test_no_specs_is_no_limit(self):
+        for info in (None, '', {}, {'data': {}}, self._info(None),
+                     self._info({}), self._info('total_bytes_sec=1')):
+            self.assertEqual({}, passthrough.qos_metadata(info))
+
+    def test_a_value_that_is_no_rate_is_refused(self):
+        # Run without it, the volume would not be limited at all.
+        for value in ('0', '-5', '1.5', 'fast', 0, True, 10 ** 15 + 1):
+            self.assertRaises(
+                exception.VolumeNotPrepared, passthrough.qos_metadata,
+                self._info({'total_bytes_sec': value}))

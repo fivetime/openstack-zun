@@ -52,6 +52,21 @@ MOUNT_INFO = 'mountInfo.json'
 # runtime-rs takes only this type for a block device (rawblock_volume.rs);
 # anything else is refused there, which at least fails closed.
 VOLUME_TYPE = 'directvol'
+# Front-end QoS of a volume goes to the runtime in the registration's
+# metadata, one key a limit, with libvirt's names in bytes or operations per
+# second; the Kata Containers fork makes them the limits of that one device
+# (runtime-rs device/driver/volume_qos.rs). It refuses a key it does not
+# know, so only these are written.
+QOS_PREFIX = 'io.katacontainers.volume.qos.'
+QOS_KEYS = (
+    'total_bytes_sec', 'read_bytes_sec', 'write_bytes_sec',
+    'total_iops_sec', 'read_iops_sec', 'write_iops_sec',
+    'total_bytes_sec_max', 'read_bytes_sec_max', 'write_bytes_sec_max',
+    'total_iops_sec_max', 'read_iops_sec_max', 'write_iops_sec_max',
+    'size_iops_sec',
+)
+# QEMU's THROTTLE_VALUE_MAX: the runtime refuses more.
+QOS_VALUE_MAX = 10 ** 15
 
 # linux/fs.h. The flags are a long to the ioctl and an int to the kernel.
 _FS_IOC_GETFLAGS = 0x80086601
@@ -209,11 +224,59 @@ def remove_directory(directory):
     shutil.rmtree(directory, ignore_errors=True)
 
 
-def register(volume_uuid, cinder_volume_id, devpath, read_only, fstype):
+def qos_metadata(connection_info):
+    """The registration metadata that limits a volume as Cinder asks.
+
+    Cinder gives a volume type's front-end QoS (consumer ``front-end`` or
+    ``both``) in the connection data as ``qos_specs``, with any ``*_per_gb``
+    already worked out for the volume's size. As Nova's libvirt driver, the
+    keys libvirt knows are taken and the others passed over -- a runtime
+    given one it does not know would refuse the volume. A value that is not
+    a positive whole number is refused here: run without it, the volume
+    would have no limit at all.
+
+    ``connection_info`` is the attachment's, as a dict or as the JSON a
+    volume mapping keeps; nothing, or no specs, is no limit.
+    """
+    if not connection_info:
+        return {}
+    if isinstance(connection_info, str):
+        connection_info = json.loads(connection_info)
+    specs = (connection_info.get('data') or {}).get('qos_specs')
+    if not specs:
+        return {}
+    if not isinstance(specs, dict):
+        LOG.warning('QoS specs of a volume are not a mapping, so not '
+                    'applied: %s', specs)
+        return {}
+    metadata = {}
+    for key in QOS_KEYS:
+        if key not in specs:
+            continue
+        value = specs[key]
+        if isinstance(value, str) and value.strip().isdigit():
+            value = int(value)
+        if (isinstance(value, bool) or not isinstance(value, int) or
+                not 0 < value <= QOS_VALUE_MAX):
+            raise exception.VolumeNotPrepared(_(
+                'QoS %(key)s of the volume is %(value)r, not a number of '
+                'bytes or operations a second') % {'key': key,
+                                                   'value': value})
+        metadata[QOS_PREFIX + key] = str(value)
+    ignored = sorted(set(specs) - set(QOS_KEYS))
+    if ignored:
+        LOG.info('QoS specs of a volume not applied in a VM: %s',
+                 ', '.join(ignored))
+    return metadata
+
+
+def register(volume_uuid, cinder_volume_id, devpath, read_only, fstype,
+             qos=None):
     """Tell the Kata runtime that this volume's bind source is a device.
 
     Written again on every start, never trusted from before: the device node
-    may be a different one since the volume was last connected.
+    may be a different one since the volume was last connected. ``qos`` is
+    what qos_metadata gave, and becomes the limits of the device.
     """
     device = block_device(devpath)
     source = source_path(volume_uuid)
@@ -229,6 +292,7 @@ def register(volume_uuid, cinder_volume_id, devpath, read_only, fstype):
             'zun.device_number': _device_number(device),
         },
     }
+    info['metadata'].update(qos or {})
     write_registration(source, info)
     LOG.info('Volume %(vol)s goes to its VM as %(dev)s (%(link)s)',
              {'vol': volume_uuid, 'dev': device, 'link': devpath})

@@ -1,0 +1,19 @@
+---
+features:
+  - |
+    A Cinder volume passed through to a VM -- a docker container's under
+    ``[volume] block_passthrough_runtimes``, a capsule's under ``[volume]
+    guest_volume_runtimes`` -- is limited by the front-end QoS of its volume
+    type (consumer ``front-end`` or ``both``), as Nova limits a server's
+    volume. The limits Cinder gives with the connection go into the volume's
+    registration as ``io.katacontainers.volume.qos.<key>``, with libvirt's
+    thirteen key names (``total_bytes_sec``, ``total_iops_sec``,
+    ``*_max``, ``size_iops_sec`` and the read and write ones), and the Kata
+    Containers fork (fivetime-4.4.0) makes them the limits of that one
+    device. Other keys are passed over; a value that is not a positive
+    whole number fails the attach rather than leave the volume unlimited.
+upgrade:
+  - |
+    A runtime without per-volume limits ignores the keys, and the volumes
+    are not limited. The limits are those of the attachment: a volume
+    retyped while attached keeps its old ones until it is attached again.

@@ -258,6 +258,28 @@ class TestCinderInGuest(_Base):
         self.assertEqual('db', self._registration(b)['metadata']['subPath'])
         self.workflow._connect_volume.assert_not_called()
 
+    def test_every_mount_carries_the_volume_s_qos(self):
+        # The runtime plugs the device once for the capsule and refuses a
+        # mount naming other limits: all of them say the same.
+        sources = []
+        for mapping in (MAPPING_A, MAPPING_B):
+            volmap = self._cinder(mapping)
+            info = json.loads(volmap.connection_info)
+            info['data']['qos_specs'] = {'total_bytes_sec': '52428800',
+                                         'total_iops_sec': '300',
+                                         'consumer': 'front-end'}
+            volmap.connection_info = json.dumps(info)
+            sources.append(self.cinder.guest_mount(None, volmap))
+        for source in sources:
+            metadata = self._registration(source)['metadata']
+            self.assertEqual(
+                '52428800',
+                metadata['io.katacontainers.volume.qos.total_bytes_sec'])
+            self.assertEqual(
+                '300', metadata['io.katacontainers.volume.qos.total_iops_sec'])
+            self.assertNotIn('io.katacontainers.volume.qos.consumer',
+                             metadata)
+
     def test_a_device_that_is_gone_is_connected_again(self):
         volmap = self._cinder(link=os.path.join(self.root, 'gone'))
         self.workflow._connect_volume.return_value = {'path': self.link}
