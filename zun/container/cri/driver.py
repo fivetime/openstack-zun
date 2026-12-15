@@ -318,6 +318,27 @@ def _found_out_once(method):
     return locked
 
 
+def _not_running(rpc_error):
+    """Whether the runtime refused an exec because the container has exited.
+
+    containerd answers UNKNOWN with "container is in CONTAINER_EXITED
+    state"; as with held output, the words are all there is to go on.
+    """
+    try:
+        details = rpc_error.details() or ''
+    except Exception:
+        return False
+    return 'CONTAINER_EXITED' in details
+
+
+def _exec_conflict(container_id):
+    # The record can still say Running for a moment after the process or
+    # the VM died. That is the caller's conflict, not our error: answered
+    # as one, it is not logged with its stack and comes back as a 409.
+    return exception.Conflict(_(
+        'Container %s is not running') % container_id)
+
+
 def _output_still_held(rpc_error):
     """Whether an exec failed only because a child kept its output open.
 
@@ -2602,16 +2623,21 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
         same thing for a different reason: a tar has to go in on stdin,
         and the synchronous exec has none.
         """
-        response = self.runtime_stub.Exec(api_pb2.ExecRequest(
-            container_id=container.container_id,
-            cmd=self._as_argv(command),
-            tty=tty,
-            stdin=stdin,
-            stdout=True,
-            # A tty merges stderr into stdout; asking for both is refused
-            # by the runtime.
-            stderr=not tty,
-        ))
+        try:
+            response = self.runtime_stub.Exec(api_pb2.ExecRequest(
+                container_id=container.container_id,
+                cmd=self._as_argv(command),
+                tty=tty,
+                stdin=stdin,
+                stdout=True,
+                # A tty merges stderr into stdout; asking for both is
+                # refused by the runtime.
+                stderr=not tty,
+            ))
+        except grpc.RpcError as e:
+            if _not_running(e):
+                raise _exec_conflict(container.uuid)
+            raise
         if not response.url:
             raise exception.ZunException(_(
                 'the runtime returned no streaming url for an exec'))
@@ -2727,6 +2753,8 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
                     'The command finished, but its output is larger than '
                     'the container runtime will send back; write less, or '
                     'copy large results out as files'))
+            if _not_running(e):
+                raise _exec_conflict(exec_id)
             if _output_still_held(e):
                 # The command is done; what the runtime could not do is
                 # collect its output, because a process the command started
