@@ -17,7 +17,10 @@ the container wrote and the guest has not yet written to the disk lives
 in the guest's page cache; it is written when the guest lets go of the
 container (unmounts the volume), and the runtime reports the container
 ended only after that (Kata fivetime-4.4.0-492d199 and later, which wait
-up to 600 seconds). Anything that ends the VM first loses that data.
+up to 600 seconds; from 698e50e the shim also answers signals for a
+container whose process has ended while that goes on, instead of asking
+a guest agent busy with it). Anything that ends the VM first loses that
+data.
 
 dockerd does. A SIGKILL sent through dockerd -- `docker kill`, and the
 kill that ends `docker stop`, `docker restart` and `docker rm -f` once
@@ -44,10 +47,14 @@ short:
    signal, and dockerd thaws it for the stop signal only.
 2. If the process is still running when the grace runs out, SIGKILL goes
    to it through containerd, not dockerd: same effect inside the guest,
-   and nothing follows it.
+   and nothing follows it. A kill the runtime does not answer is no
+   reason to stop waiting: the process may have ended already.
 3. The container is waited for until dockerd sees it ended, for as long
    as [docker] passthrough_release_timeout; only past that is it killed
    through dockerd, as before.
+
+A step that finds the container already ended -- it ended between two
+calls -- ends the stop there, as a success.
 
 Every step but the wait is one short call, and the wait sleeps between
 looks, so a container taking minutes to let go holds only its own
@@ -184,8 +191,8 @@ def end(docker, container_id, grace=None, signal=None,
             return
         # Not dockerd's kill yet: the process may well have ended already,
         # with the runtime still writing the volume back and not answering
-        # for the container meanwhile (Kata 492d199 forwards the signal to
-        # a guest agent busy with exactly that, and the call times out).
+        # for the container meanwhile (Kata 492d199 forwarded the signal to
+        # a guest agent busy with exactly that, and the call timed out).
         # Killing through dockerd now would end that write-back. The wait
         # below ends it the same way, only later, if nothing comes of it.
         LOG.warning('Could not kill container %(id)s through containerd; '
