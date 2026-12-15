@@ -1487,6 +1487,7 @@ Zun→Kata direct-volume 通道,见 DESIGN §8.2 P3)。
 
 - **直通卷按卷类型 QoS 限速(2026-12-15,用户定,`a5da36c4`):** 直通进 Kata VM 的 Cinder 卷不经过节点的块设备层,节点上什么都限不住它,一个租户的卷能占满节点和集群的 IO。现在 Cinder 在连接信息里给的前端 QoS(`qos_specs`,consumer 为 `front-end` 或 `both`,`*_per_gb` 已由 Cinder 按卷大小算好)写进直通卷的登记文件 metadata,键名 `io.katacontainers.volume.qos.<libvirt 键名>`,Kata fork(fivetime-4.4.0,Nova-Kata-Driver ADR-051)把它变成这一块盘的限速(QEMU `block_set_io_throttle`)。docker 容器的直通卷和胶囊的 Cinder 卷都适用;胶囊同一个卷的每个挂载写同样的值(Kata 只插一次设备,挂载给出不同限速会被拒绝)。和 Nova libvirt 驱动一样只取 libvirt 认的 13 个键(`total/read/write_bytes_sec`、`total/read/write_iops_sec`、对应的 `*_max`、`size_iops_sec`),其他键跳过(Kata 遇到不认识的键会拒绝整个卷);值不是正整数时挂载失败,不让卷不限速跑起来。限速取自挂载那一刻的连接信息:挂着时 retype,要重新挂载后才换。Kata 4.3.1(生产现状)不认这些键,卷照样不限速,要和 Kata 4.4.0 一起上。
   - 测试床 node-04(Kata kata-iso shim b5e3e514,QEMU,卷类型 `zz-qos-ceph`:total_bytes_sec 10485760、total_iops_sec 200):胶囊内 O_DIRECT 1M 写 9.2 MB/s、读 10.0 MB/s,4k 写 200 IOPS;同时读写 5.0+5.0 MB/s(读写合计一个上限,符合"按盘读写合计"的规矩);同一胶囊里不限速的卷 119 MB/s。删除后无登记文件和 bind 源残留。
+  - kubezun-dev 走 kubezun PVC 路径复测通过(StorageClass 指向 zz-qos-ceph,租户胶囊,node-04):1M 读 10.6 MB/s、写 7.6 MB/s、4k 写 135 IOPS,都在上限内;普通 ceph 卷对照 30.7 MB/s、4144 IOPS。kubezun 不用改代码。
   - ⚠️ 限速在 VMM 上,停止/删除时 guest 写回脏数据也受它约束。写回超过 Kata 等待的 600 秒(脏数据 ÷ 限速 > 600 秒)时,没 fsync 的数据照样会丢:例如限 1 MiB/s 时,脏数据约 600 MiB 就会超出。卷类型的限速定得越低,租户越要自己 fsync(kubezoo-dev 12-15 指出,kubezoo 那边同样如此)。
 
 ## 八、验证
