@@ -20,6 +20,8 @@ dropping its rows without telling any compute node. Measured on the testbed:
 none of them known to the database.
 """
 
+import os
+import tempfile
 from unittest import mock
 
 from zun.container.cri import driver as cri_driver
@@ -106,6 +108,62 @@ class CreateCleanupTest(base.TestCase):
         self.delete_sandbox.assert_not_called()
         self.delete_ports.assert_not_called()
         self.assertEqual('sb-1', self.capsule.container_id)
+
+
+class PodCgroupOfASandboxThatNeverCameUpTest(base.TestCase):
+    """The capsule's cgroup goes even when its sandbox never existed.
+
+    The directory is made before RunPodSandbox (the ceiling is written into
+    it first), and the runtime makes it too. Only the sandbox removal used to
+    remove it, and with no sandbox id there is no sandbox removal: measured on
+    the testbed, 24 empty directories under zun.slice on one node, every one
+    a capsule whose sandbox failed to start.
+    """
+
+    def setUp(self):
+        super(PodCgroupOfASandboxThatNeverCameUpTest, self).setUp()
+        self.config(cri_cgroup_driver='cgroupfs')
+        self.root = tempfile.mkdtemp()
+        p = mock.patch.object(cri_driver.CriDriver, 'CGROUP_ROOT', self.root)
+        p.start()
+        self.addCleanup(p.stop)
+        self.driver = cri_driver.CriDriver.__new__(cri_driver.CriDriver)
+        self.driver.runtime_stub = mock.Mock()
+        self.context = mock.Mock()
+        self.capsule = mock.Mock(uuid='c-1', container_id=None,
+                                 addresses=None, containers=[],
+                                 init_containers=[], runtime='kata-qemu')
+        self.pod_dir = os.path.join(
+            self.root,
+            self.driver._sandbox_cgroup_parent(self.capsule).lstrip('/'))
+        os.makedirs(self.pod_dir)
+        for name in ('_delete_neutron_ports', '_release_shares',
+                     '_remove_files_of'):
+            p = mock.patch.object(cri_driver.CriDriver, name)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_a_failed_create_removes_the_cgroup(self):
+        self.driver._undo_create(self.context, self.capsule)
+        self.assertFalse(os.path.exists(self.pod_dir))
+
+    def test_deleting_a_capsule_without_a_sandbox_removes_the_cgroup(self):
+        # Those already left behind by a create that failed before this.
+        self.driver.delete_capsule(self.context, self.capsule, False)
+        self.assertFalse(os.path.exists(self.pod_dir))
+
+    def test_a_cgroup_still_in_use_is_left_and_is_no_error(self):
+        os.makedirs(os.path.join(self.pod_dir, 'still-running'))
+        self.driver._undo_create(self.context, self.capsule)
+        self.driver.delete_capsule(self.context, self.capsule, False)
+        self.assertTrue(os.path.exists(self.pod_dir))
+
+    def test_a_systemd_slice_is_released_the_same_way(self):
+        self.config(cri_cgroup_driver='systemd')
+        with mock.patch.object(cri_driver.CriDriver,
+                               '_release_slice') as release:
+            self.driver._undo_create(self.context, self.capsule)
+        release.assert_called_once_with(self.capsule)
 
 
 class OwnerLabelTest(base.TestCase):
