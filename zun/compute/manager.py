@@ -393,7 +393,7 @@ class Manager(periodic_task.PeriodicTasks):
             LOG.debug("Container %s in transitional state %s at start-up "
                       "retrying delete request",
                       container.uuid, container.task_state)
-            container.task_state = None
+            self._clear_interrupted(context, container)
             self.container_delete(context, container, force=True)
             return True
 
@@ -401,7 +401,7 @@ class Manager(periodic_task.PeriodicTasks):
             LOG.debug("Container %s in transitional state %s at start-up "
                       "retrying reboot request",
                       container.uuid, container.task_state)
-            container.task_state = None
+            self._clear_interrupted(context, container)
             self.container_reboot(context, container,
                                   CONF.docker.default_timeout)
             return True
@@ -410,7 +410,7 @@ class Manager(periodic_task.PeriodicTasks):
             LOG.debug("Container %s in transitional state %s at start-up "
                       "retrying stop request",
                       container.uuid, container.task_state)
-            container.task_state = None
+            self._clear_interrupted(context, container)
             self.container_stop(context, container,
                                 CONF.docker.default_timeout)
             return True
@@ -419,25 +419,38 @@ class Manager(periodic_task.PeriodicTasks):
             LOG.debug("Container %s in transitional state %s at start-up "
                       "retrying start request",
                       container.uuid, container.task_state)
-            container.task_state = None
+            self._clear_interrupted(context, container)
             self.container_start(context, container)
             return True
 
         if container.task_state == consts.CONTAINER_PAUSING:
-            container.task_state = None
+            self._clear_interrupted(context, container)
             self.container_pause(context, container)
             return True
 
         if container.task_state == consts.CONTAINER_UNPAUSING:
-            container.task_state = None
+            self._clear_interrupted(context, container)
             self.container_unpause(context, container)
             return True
 
         if container.task_state == consts.CONTAINER_KILLING:
-            container.task_state = None
+            self._clear_interrupted(context, container)
             self.container_kill(context, container)
             return True
         return False
+
+    @staticmethod
+    def _clear_interrupted(context, container):
+        """Clear the task state of an operation zun-compute did not finish.
+
+        The operation resumed in its place re-reads the record once it
+        holds the container's lock (_caught_up), and would read this one
+        back: finding a task state set, it would neither set its own nor
+        clear it, nor save what it did -- a stop resumed after a restart
+        ended the container and left the record Running and stopping.
+        """
+        container.task_state = None
+        container.save(context)
 
     def _remount_volume(self, context, container):
         driver = self._get_driver(container)

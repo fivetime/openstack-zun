@@ -1261,9 +1261,28 @@ class Connection(object):
                 filter_by(request_id=values['request_id']).\
                 filter_by(action=values['action'])
             if query.update(values) != 1:
-                raise exception.ContainerActionNotFound(
-                    request_id=values['request_id'],
-                    container_uuid=values['container_uuid'])
+                # As in action_event_start: an operation zun-compute resumes
+                # after a restart runs under a request id of its own, not
+                # the one its action was recorded with. Finish the latest
+                # action of that name on the container.
+                if context.project_id:
+                    raise exception.ContainerActionNotFound(
+                        request_id=values['request_id'],
+                        container_uuid=values['container_uuid'])
+                action = session.query(models.ContainerAction).\
+                    filter_by(container_uuid=values['container_uuid']).\
+                    filter_by(action=values['action']).\
+                    order_by(desc("created_at"), desc("id")).\
+                    first()
+                if not action:
+                    raise exception.ContainerActionNotFound(
+                        request_id=values['request_id'],
+                        container_uuid=values['container_uuid'])
+                values = dict(values)
+                values.pop('request_id', None)
+                action.update(values)
+                session.flush()
+                return action
             return query.one()
 
     def actions_get(self, context, container_uuid):

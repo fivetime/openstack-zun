@@ -198,6 +198,7 @@ class TestManager(base.TestCase):
                 mock.patch.object(mgr, 'container_start', calls.start), \
                 mock.patch.object(mgr, '_resume_capsules'), \
                 mock.patch.object(mgr, '_backfill_mac_addresses'), \
+                mock.patch.object(Container, 'save'), \
                 mock.patch.object(manager.CONF.compute,
                                   'resume_container_state', True):
             mgr.init_containers(self.context)
@@ -287,6 +288,39 @@ class TestManager(base.TestCase):
         # reasons that had nothing to do with what is asserted here.
         mock_container_stop.assert_called_once_with(
             self.context, container, zun.conf.CONF.docker.default_timeout)
+
+    def test_a_resumed_operation_starts_from_a_cleared_record(self):
+        # The resumed operation re-reads the record once it holds the
+        # container's lock (_caught_up). Had the interrupted operation's
+        # task state been left there, it would read it back, skip setting
+        # its own and so never clear it -- nor save what it did: measured,
+        # a stop resumed after a restart ended the container and left the
+        # record Running, container_stopping, for good.
+        cases = [(consts.CONTAINER_STOPPING, 'container_stop'),
+                 (consts.CONTAINER_REBOOTING, 'container_reboot'),
+                 (consts.CONTAINER_STARTING, 'container_start'),
+                 (consts.CONTAINER_PAUSING, 'container_pause'),
+                 (consts.CONTAINER_UNPAUSING, 'container_unpause'),
+                 (consts.CONTAINER_KILLING, 'container_kill')]
+        for task_state, method in cases:
+            saved = []
+            container = Container(self.context,
+                                  **utils.get_test_container())
+            container.task_state = task_state
+
+            def save(context=None, container=container):
+                saved.append(container.task_state)
+
+            def resume(*args, **kwargs):
+                self.assertEqual([None], saved, task_state)
+
+            with mock.patch.object(Container, 'save', side_effect=save,
+                                   autospec=False), \
+                    mock.patch.object(manager.Manager, method,
+                                      side_effect=resume) as resumed:
+                self.compute_manager._init_container(self.context,
+                                                     container)
+            resumed.assert_called_once()
 
     @mock.patch.object(manager.Manager, 'container_delete')
     @mock.patch.object(Container, 'save')

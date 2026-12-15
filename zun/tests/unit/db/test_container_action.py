@@ -156,6 +156,34 @@ class DbContainerActionTestCase(_DBContainerActionBase):
         self.assertRaises(exception.ContainerActionNotFound,
                           dbapi.action_event_start, self.context, event_values)
 
+    def test_resumed_action_is_finished_on_the_one_it_resumes(self):
+        # zun-compute restarted mid-operation and resumes it under a
+        # request id of its own; the action recorded is the original
+        # one's. Finishing must find it, as starting its event does.
+        from zun.common import context as zun_context
+        uuid = uuidutils.generate_uuid()
+        dbapi.action_start(self.context,
+                           self._create_action_values(uuid, 'stop'))
+        resumed = zun_context.get_admin_context()
+        values = {'container_uuid': uuid, 'action': 'stop',
+                  'request_id': resumed.request_id,
+                  'finish_time': timeutils.utcnow(), 'message': None}
+
+        action = dbapi.action_finish(resumed, values)
+
+        self.assertEqual(self.context.request_id, action['request_id'])
+        self.assertIsNotNone(action['finish_time'])
+
+    def test_a_tenant_s_finish_of_another_request_is_not_found(self):
+        uuid = uuidutils.generate_uuid()
+        dbapi.action_start(self.context,
+                           self._create_action_values(uuid, 'stop'))
+        values = {'container_uuid': uuid, 'action': 'stop',
+                  'request_id': 'req-00000000-0000-0000-0000-000000000000',
+                  'finish_time': timeutils.utcnow()}
+        self.assertRaises(exception.ContainerActionNotFound,
+                          dbapi.action_finish, self.context, values)
+
     def test_container_action_event_finish_success(self):
         """Finish a container action event."""
         uuid = uuidutils.generate_uuid()
