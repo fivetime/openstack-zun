@@ -17,3 +17,10 @@ upgrade:
     A runtime without per-volume limits ignores the keys, and the volumes
     are not limited. The limits are those of the attachment: a volume
     retyped while attached keeps its old ones until it is attached again.
+  - |
+    The limits hold for the guest's writeback too. A VM being stopped
+    writes back what the workload had not synced at the volume's rate, and
+    the runtime waits for that for a bounded time (600 seconds in the Kata
+    Containers fork): unsynced data larger than the rate times that wait --
+    about 600 MiB at 1 MiB/s -- is still lost. Low limits want workloads
+    that sync.
