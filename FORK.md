@@ -74,6 +74,9 @@ Zun 容器),§4.11 以后大部分 container 侧的改动是为它做的。
   multiattach **不是** RWX:它共享块设备而非文件系统,两个写者会静默损坏 ext4。
   **节点自授权模型**:attach 时用请求上下文(租户自己的 token)给本节点 `/32`
   授权,detach 时最后一个挂载走了才回收;永不授权子网。
+  这是**宿主机挂载**的路径。`[volume] guest_volume_runtimes` 列出的运行时下由胶囊自己的
+  VM 挂载,按项目授权,开 `storage_tls` 后按证书身份授权,见 §七 2026-12-13、12-14 两条
+  (测试床已通过,⚠️ 未上生产)。
 - **fsGroup,两半缺一不可**:挂载后 chown 到组 + setgid,**并且** fsGroup 要进
   CRI 的 `supplemental_groups`。少任何一半症状完全一样——卷挂上了、属主看着对、
   每次写都 Permission denied,从 pod 里看和坏卷无法区分。
@@ -792,7 +795,7 @@ capsule 的 exec/logs **全部 60 秒后 504**。py-spy:tpool 20 个工作线程
 读(status/list/stats/images、containerd task Get、snapshot Mounts)`cri_read_timeout`
 15 秒——读得频繁,短才不会在抓取周期里叠满池子;改动(run/stop/remove sandbox、
 create/start/stop/remove container、update、task kill/pause)`cri_request_timeout`
-120 秒,**与 kubelet `--runtime-request-timeout` 默认值一致**,`StopContainer`/`ExecSync`
+120 秒(停沙箱、停容器 2026-12-14 起可以另设 `cri_stop_timeout`,见 §七),**与 kubelet `--runtime-request-timeout` 默认值一致**,`StopContainer`/`ExecSync`
 再加上请求自带的 timeout(优雅期/命令时限);`PullImage` `cri_pull_timeout` 1800 秒;
 两张表都没列的方法按 120 秒兜底——**漏列只会变长,不会变成无界**。调用方显式给的保留。
 
@@ -1308,6 +1311,10 @@ containerd 不是生成一个,而是写节点自己的主机名(`internal/cri/se
 
 **2026-08-11 落成控制。**之前这条只写在文档里,而文档不是控制。
 
+> 本章说的是 share **挂在节点上**的路径。2026-12-13 起胶囊可以在自己的 VM 里挂
+> (`[volume] guest_volume_runtimes`),信任单元变成项目,2026-12-14 起再按证书身份
+> (`storage_tls`),节点不再持有租户的授权,见 §七 两条(⚠️ 未上生产)。
+
 share 挂在节点上,文件服务器按**客户端地址**授权,所以**信任单元是节点**——不是
 capsule,也不是租户。只跑 capsule 的节点上,持有节点身份就等于是平台自己;而与
 kubelet 或 nova 共存的节点上,它还等于那台机器上任何以 host network 跑着的东西,
@@ -1415,7 +1422,7 @@ Zun→Kata direct-volume 通道,见 DESIGN §8.2 P3)。
 - **Placement 拒绝分配时换下一台节点(2026-12-13,kubezun-dev 并发测试发现):** report client 抄自 nova,按状态码判断 409 是“满了→换节点”还是“并发冲突→重试”,但 Zun 的 keystoneauth adapter 默认遇到 4xx 就抛异常,这些分支从来走不到:同时创建的容器撞上同一台,直接 Error,哪怕别的节点有空位。`clients.placement()` 现在传 `raise_exc=False`,与 nova 一致。Docker 容器走同一段代码,同样受益。
 - **CRI 路径每个容器有自己的 PID 空间(2026-12-13,kubezun-dev 发现):** CRI 不设就是全 Pod 共享,1 号进程是沙箱的 pause,租户在任一容器里 `kill 1` 整台 VM 退出(实测约 135 秒才重建),容器之间还能互相看见、互发信号。kubelet 对 v1 Pod 显式设 CONTAINER,现在 `_get_sandbox_config` 和 `_linux_security_context` 也都设。业务进程变成自己的 1 号,内核会忽略它没装处理函数的信号;Kata 的 agent 对这种进程把 SIGTERM 换成 SIGKILL,停止不会等到超时(测试床实测 0 秒),其他 runtime(runsc/crun)未测。容器里 `kill -9 1` 无效,单个容器停掉只重建它自己,VM 不变(测试床实测)。已在跑的容器到重建时才变。没有 `shareProcessNamespace` 字段,要共享得另加。
 - **胶囊 `update_file` 必定 404(2026-12-13,kubezun-dev 发现):** 按胶囊 uuid 查映射,而映射记在成员容器名下;查到之后还有第二个缺陷,校验装饰器丢掉 `contents` 参数。两个都修了。同一路径上不同成员挂的是不同文件时回 400。
-- **kata 容器的 Cinder 卷块设备直通(2026-12-05,用户定):** 新增 `[volume] block_passthrough_runtimes`(默认空=全部沿用宿主机 mount+bind,与上游一致;生产配 kata 运行时)、`kata_direct_volumes_dir`、`block_passthrough_source_dir`(默认 `/run/zun/block-volumes`,必须在 tmpfs 且 dockerd 看到同一路径)、`block_passthrough_release_timeout`。列出的运行时下,普通容器(胶囊成员除外)的 Cinder 卷宿主机只连接不 mount:在 Kata direct-volumes 目录按 bind 源路径的 base64url 写 `mountInfo.json`(`volume-type=directvol`,runtime-rs 只认这个),容器用 docker `Mounts` 的 bind 指向该源目录,Kata 把设备热插进 VM 由 guest 内核挂载。原因:宿主机内核不再解析租户可写的文件系统(先挂给虚拟机写恶意 ext4 再挂进容器),也不再绕 virtiofs。fail closed:源目录在 tmpfs,重启后不存在时 dockerd 拒绝启动(`Mounts` 不像 `Binds` 会自动建空目录,12-05 实测),start/reboot 前都重新连接并重写登记;卷首次挂给该容器、且 `blkid -p`/`wipefs -n` 都无签名时宿主机 mkfs(不 mount),Zun 自建卷和按 ID 挂的卷一样(12-05 起，与上游"挂不上就 mkfs"对齐，但有任何签名的卷不动，比上游少了格式化掉别种文件系统的风险);卸载先等 /proc 里无进程打开设备(需 hostPID)再删登记、最后断开。已在宿主机 mount 的老卷(挂载目录存在)保持原路径,不会被改判。限制:不支持在线扩容 guest 文件系统;卷 IO 限速在 kata 下是否生效未验证。12-05 zun-worker5 手工 PoC 通过(guest `/dev/sda` ext4、宿主机未 mount、stop/start/restart 数据在)。
+- **kata 容器的 Cinder 卷块设备直通(2026-12-05,用户定):** 新增 `[volume] block_passthrough_runtimes`(默认空=全部沿用宿主机 mount+bind,与上游一致;生产配 kata 运行时)、`kata_direct_volumes_dir`、`block_passthrough_source_dir`(默认 `/run/zun/block-volumes`,必须在 tmpfs 且 dockerd 看到同一路径)、`block_passthrough_release_timeout`。列出的运行时下,普通容器(胶囊成员除外)的 Cinder 卷宿主机只连接不 mount:在 Kata direct-volumes 目录按 bind 源路径的 base64url 写 `mountInfo.json`(`volume-type=directvol`,runtime-rs 只认这个),容器用 docker `Mounts` 的 bind 指向该源目录,Kata 把设备热插进 VM 由 guest 内核挂载。原因:宿主机内核不再解析租户可写的文件系统(先挂给虚拟机写恶意 ext4 再挂进容器),也不再绕 virtiofs。fail closed:源目录在 tmpfs,重启后不存在时 dockerd 拒绝启动(`Mounts` 不像 `Binds` 会自动建空目录,12-05 实测),start/reboot 前都重新连接并重写登记;卷首次挂给该容器、且 `blkid -p`/`wipefs -n` 都无签名时宿主机 mkfs(不 mount),Zun 自建卷和按 ID 挂的卷一样(12-05 起，与上游"挂不上就 mkfs"对齐，但有任何签名的卷不动，比上游少了格式化掉别种文件系统的风险);卸载先等 /proc 里无进程打开设备(需 hostPID)再删登记、最后断开。已在宿主机 mount 的老卷(挂载目录存在)保持原路径,不会被改判。限制:不支持在线扩容 guest 文件系统;按 Cinder 卷类型 QoS 的单卷限速没有实现(2026-12-15 查到 Kata fork fivetime-4.4.0 已能按登记文件里的 `io.katacontainers.volume.qos.*` 限单块盘,Zun 还没写,待用户定)。⚠️ 停止和删除时 guest 还没写回卷的数据会随 VM 被杀而丢,修法见 §七 2026-12-14 `cri_stop_timeout`、2026-12-15 "docker 路径上直通卷的容器不让 dockerd 杀"。12-05 zun-worker5 手工 PoC 通过(guest `/dev/sda` ext4、宿主机未 mount、stop/start/restart 数据在)。
 - **直通卷路径上的 docker cp(2026-12-10,Portainer 测试发现):** dockerd 的 archive 在宿主机上做,直通卷在宿主机上只是代表它的空目录(bind 源,tmpfs)。原先:`put_archive` 到卷路径把文件写进宿主机内存(无配额,租户可写任意大小),返回成功但容器里看不到;`get_archive` 卷内文件报不存在;删容器时 `unregister` 用 `rmdir` 删 bind 源,目录非空报 `OSError 39`,detach 中断,卷永久 in-use。现在三层:①docker 驱动 `get_archive`/`put_archive` 先查路径,落在直通卷挂载点上或其下的拒绝(400,报错写明是卷),put 到上层目录时逐个看 tar 成员;②`register` 把 bind 源设成 immutable(ioctl `FS_IOC_SETFLAGS`,tmpfs 需内核 ≥6.0;经容器内符号链接绕到卷路径的拷贝靠这层拒绝;设不上只告警);③`unregister` 先去掉 immutable 再连内容一起删 bind 源(不跟符号链接)。已在跑的容器要到下次 start 才会被设成 immutable。真正把文件拷进直通卷(在 VM 里跑 tar)未实现。
 - **挂载项可选 Cinder 卷类型(2026-12-10,API 1.64,senlin-dev 为 csp 容器伸缩组选盘类型提的):** `POST /v1/containers` 的 mounts 每项可带 `volume_type`(类型名或 ID),只对 type=volume 且给 size(新建卷)的项有效,建卷时传给 Cinder;不带就是 Cinder 默认类型,和以前一样。类型不存在时 Cinder 同步拒绝,API 回 400,本次请求已建的卷由 `delete_unused_volumes` 清掉。带 `source`(已有卷)或 type=bind 的项带它一律 400(不是忽略:已有卷的类型不会变,悄悄忽略等于给了一块没要的盘)。低于 1.64 的请求带它 400。胶囊没加。
 - **容器更新可以改标签(API 1.63,2026-12-08):** `PATCH /v1/containers/{id}` 新增 `labels`,整体替换容器的标签(给空对象就是清空),值必须是字符串。起因:senlin 把节点"移出集群但保留实例"(senlin 22.0.39 的 `del_nodes` + `abandon`)时,要把自己写在容器上的 `cluster_id` / `cluster_node_id` / `cluster_node_index` 和 profile 带上去的分组标签(如 `metering.server_group`)摘掉,否则移出去的容器还会被按标签列出、被计量按组统计;而 Zun 原来建完容器就不能改标签。改的只是 Zun 记录里的标签——API 返回、`labels=` 过滤、计量上报(`metering.*`)、反亲和权重读的都是它;运行时(docker / containerd)在创建时拿到的那份不变,也改不了。只改标签时不检查容器状态(Error 的容器也能改,它只动记录);和 cpu / memory 一起给时,标签在 API 里先存,其余照旧交给节点。低于 1.63 的请求带 `labels` 直接 400,不静默生效。单测 4 个(`test_patch_labels*`)。

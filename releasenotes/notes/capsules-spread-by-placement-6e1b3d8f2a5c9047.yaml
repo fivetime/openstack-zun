@@ -1,0 +1,8 @@
+---
+fixes:
+  - |
+    Capsules created back to back all went to the same node: the free memory
+    weigher read the compute node records, which are refreshed only by the
+    periodic update. It now prefers the memory capacity and use Placement
+    reports with its allocation candidates, which count every claim the
+    moment it is made.

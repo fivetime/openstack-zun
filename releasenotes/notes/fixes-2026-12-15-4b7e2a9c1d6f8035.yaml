@@ -1,0 +1,31 @@
+---
+fixes:
+  - |
+    A delete of a container of the docker driver stopped at the first
+    network the container was not connected to, leaving the container in
+    dockerd after a forced delete had removed its record. Such a network is
+    now passed over and the delete goes on.
+  - |
+    An operation resumed after zun-compute restarted (stop, reboot, start,
+    pause, unpause, kill, delete) did its work but left the record in its
+    old state and task state for good, and failed to finish its action
+    record. The interrupted task state is now saved as cleared before the
+    operation is resumed, and the action is finished on the record it
+    resumes.
+  - |
+    A capsule whose sandbox never came up left its pod cgroup directory on
+    the node; it is now removed when the create is undone and when such a
+    capsule is deleted.
+  - |
+    A CNI ADD given up by the runtime no longer waits on past it, no longer
+    makes the network namespace of a sandbox already gone, and no longer
+    holds the storage link lock in a forked child; a DEL that comes before
+    its ADD stops that ADD only.
+  - |
+    Where containers are docker's and capsules the CRI's, the renewal of
+    the VMs' storage certificates and the reclaiming of unused capsule
+    images asked the docker driver and did nothing. Both now ask the
+    driver of capsules.
+  - |
+    A streamed exec whose command ended without reading its input could
+    hang the session; the relay no longer blocks on a full queue.

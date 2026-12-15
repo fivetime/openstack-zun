@@ -1,0 +1,21 @@
+---
+features:
+  - |
+    A container of the docker driver that holds a volume passed through to
+    its VM (``[volume] block_passthrough_runtimes``) is no longer killed
+    through dockerd, which kills the VM ten seconds after a SIGKILL that did
+    not end the container and so loses what the guest had not written to
+    the volume. Stop, restart, kill, delete and the clean-up of a failed
+    start or create now signal it through dockerd, kill its process through
+    containerd once the grace has run out, and wait for it to end, for up to
+    the new option ``[docker] passthrough_release_timeout`` (660 seconds);
+    only past that is dockerd's kill used. A paused container is unpaused
+    first, and the restart policy is cancelled with the container's own
+    stop signal, so that an ``always`` container is not brought back.
+upgrade:
+  - |
+    zun-compute calls the containerd that dockerd runs on: at ``[docker]
+    containerd_address`` (unset, ``[DEFAULT] cri_containerd_address``) in
+    namespace ``[docker] containerd_namespace`` (``moby``). Its socket must
+    be reachable from zun-compute. Ending such a container can now take
+    minutes; clients waiting on it should allow for that.

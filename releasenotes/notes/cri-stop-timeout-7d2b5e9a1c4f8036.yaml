@@ -1,0 +1,11 @@
+---
+features:
+  - |
+    New option ``[DEFAULT] cri_stop_timeout`` bounds StopPodSandbox and
+    StopContainer alone; unset, it is ``cri_request_timeout`` as before. A
+    stop that does not end in time has the sandbox's VM killed, and a Kata
+    sandbox stopping writes back what its guest has not yet written to the
+    volumes passed to it as block devices: on a throttled volume that takes
+    minutes, and a VM killed before then loses it. Set it above the
+    runtime's own bound on that wait (660 for the Kata Containers fork,
+    which waits up to 600 seconds).

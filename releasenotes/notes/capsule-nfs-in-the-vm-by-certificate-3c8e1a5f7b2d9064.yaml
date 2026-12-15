@@ -1,0 +1,30 @@
+---
+features:
+  - |
+    Under a runtime named in ``[volume] guest_volume_runtimes``, a capsule's
+    NFS volumes are mounted by its own VM rather than by the node. The VM
+    reaches the file server over a storage interface of its own: a port on
+    ``[volume] storage_network`` (with ``storage_security_groups``,
+    ``storage_subnet_pool``, ``storage_subnet_prefixlen`` and
+    ``storage_router``), or, with ``[volume] storage_link_cidr`` set, a link
+    of the node's own that lets the VM reach ``storage_server_address`` at
+    ``storage_server_port`` and nothing else, with its packets sent on from
+    the node's address.
+  - |
+    With ``[volume] storage_tls`` set, a VM mounts with a client certificate
+    naming its project (``urn:openstack:project:<id>``) and ``xprtsec=mtls``,
+    and each share gets one access rule of type ``cert`` for that identity.
+    Manila signs the certificates (``issue_certificate``); a running VM gets
+    a new one once fewer than ``storage_tls_renew_days`` are left, looked
+    at every ``storage_tls_renew_interval`` seconds. A share on a server not
+    in ``storage_tls_export_hosts`` is refused before any rule is asked for.
+    ``storage_tls_ca_cert`` and ``storage_tls_ca_key`` sign on the node
+    instead, for trying things out only. ``[manila_client]
+    endpoint_override`` gives Manila's URL in place of the catalog's.
+upgrade:
+  - |
+    The storage links need ``ip`` and ``iptables`` (either back end) in the
+    image of zun-compute and of the CNI daemon. Where the filter table's
+    FORWARD policy is DROP, as dockerd sets it, the node puts a jump to a
+    chain of its own at the head of FORWARD that lets the storage traffic
+    through, and keeps it there.
