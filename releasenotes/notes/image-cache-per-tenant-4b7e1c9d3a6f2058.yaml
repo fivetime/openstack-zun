@@ -1,0 +1,14 @@
+---
+features:
+  - |
+    The images of capsules can be pulled through a Harbor proxy cache project
+    of the tenant that owns them, with any upstream registry behind it. Set
+    ``[image_cache]controller_url`` to the URL of an oci-omnirelay
+    controller to turn this on. The ``imagePullPolicy`` of a container then
+    has the effect its name says, judged by what Harbor has and not by what
+    is on the node, which other tenants share. Without the option, images are
+    pulled from where their names say, and always, as before.
+upgrade:
+  - |
+    Adds the table ``image_digest``. Run ``zun-db-manage upgrade`` before
+    ``[image_cache]controller_url`` is set.

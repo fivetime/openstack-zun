@@ -16,6 +16,7 @@ from unittest.mock import patch
 from oslo_utils import uuidutils
 from webtest.app import AppError
 
+from zun.common import exception
 from zun import objects
 from zun.tests.unit.api import base as api_base
 from zun.tests.unit.db import utils
@@ -252,6 +253,19 @@ class TestRegistryController(api_base.FunctionalTest):
         response = self.get('/v1/registries/%s/' % registry_uuid,
                             expect_errors=True)
         self.assertEqual(404, response.status_int)
+
+    @mock.patch('zun.image.cache.get')
+    def test_delete_takes_the_credential_back_first(self, mock_get):
+        registry = obj_utils.create_test_registry(self.context)
+        forget = mock_get.return_value.forget
+        forget.side_effect = exception.ZunException('not available')
+        url = '/v1/registries/%s/' % registry.uuid
+        response = self.delete(url, expect_errors=True)
+        self.assertEqual(500, response.status_int)
+        self.assertEqual(200, self.get(url).status_int)
+        forget.side_effect = None
+        self.assertEqual(204, self.delete(url).status_int)
+        self.assertEqual(registry.uuid, forget.call_args[0][0].uuid)
 
 
 class TestRegistryEnforcement(api_base.FunctionalTest):

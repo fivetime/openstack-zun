@@ -23,6 +23,7 @@ from zun.conf import container_driver
 from zun.conf import database
 from zun.conf import docker
 from zun.conf import glance_client
+from zun.conf import image_cache
 from zun.conf import image_driver
 from zun.conf import keystone
 from zun.conf import manila_client
@@ -52,6 +53,7 @@ container_driver.register_opts(CONF)
 database.register_opts(CONF)
 docker.register_opts(CONF)
 glance_client.register_opts(CONF)
+image_cache.register_opts(CONF)
 image_driver.register_opts(CONF)
 keystone.register_opts(CONF)
 path.register_opts(CONF)

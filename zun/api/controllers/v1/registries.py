@@ -28,6 +28,7 @@ from zun.common.policies import registry as policies
 from zun.common import policy
 from zun.common import utils
 import zun.conf
+from zun.image import cache as image_cache
 from zun import objects
 
 
@@ -215,5 +216,11 @@ class RegistryController(base.Controller):
         registry = utils.get_registry(registry_ident)
         policy_action = policies.REGISTRY % 'delete'
         check_policy_on_registry(registry.as_dict(), policy_action)
+        images = image_cache.get()
+        if images is not None:
+            # ⚠️ Before the registry: once that is gone, nobody could try
+            # again. One that turns out to be in use is registered again by
+            # the next pull that needs it.
+            images.forget(registry)
         registry.destroy(context)
         pecan.response.status = 204

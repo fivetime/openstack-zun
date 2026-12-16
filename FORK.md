@@ -1515,6 +1515,12 @@ Zun→Kata direct-volume 通道,见 DESIGN §8.2 P3)。
   - 每次拉取都重新读库,重启也是,改密码后下次生效。被引用的 registry 删不掉(外键,409)。
   - ⚠️ 只发给 `domain` 对应的仓库,镜像在别的仓库就匿名拉。`server_address` 必须写成 URL:containerd 拿它的 host 比对,裸域名比不上会把凭据丢掉;Docker Hub 要写 `registry-1.docker.io`。
   - 认证失败归为 "The image could not be pulled: access was denied"。
+- **胶囊的镜像可以经租户自己的 Harbor 缓存项目拉取(2026-12-16,`[image_cache]controller_url`,默认关):** 设计见 oci-omnirelay 仓库的 `docs/design.md`。代码在 `zun/image/naming.py`(改名规则,跑对方的共用测试向量)、`harbor.py`(问 Harbor)、`cache.py`(控制器客户端和拉取策略)。
+  - 容器记录里仍是租户写的原名,只有节点拉取和 CreateContainer 用 Harbor 地址,所以 API 读回不用还原。
+  - 先经 Harbor 按标签取 manifest,选出本节点架构的摘要,再让节点按摘要拉,拉成后记进新表 `image_digest`(项目+架构+镜像名)。⚠️ 不记 index 的摘要:Harbor 会重写 index,上游断开后按上游的 index 摘要拉不到。
+  - `imagePullPolicy` 从此生效:Always 按标签;IfNotPresent 按记录的摘要,摘要没了再按标签;Never 只用记录的摘要,并用 artifact API 确认 Harbor 自己有(不能用 `/v2/` 的 HEAD,Harbor 没有时会去上游取)。⚠️ 节点上有没有这个镜像从不作为依据,节点的镜像存储是各租户共用的。
+  - 容器点名的 registry 按**完整镜像仓库**登记给代理,不按主机:同一主机的不同 deploy token 才不会互相顶替。删 registry 时先撤销代理里的凭据,撤不掉就不删。
+  - 只管胶囊;独立容器和 Docker 驱动照旧直接拉。没配控制器时一切照旧,拉取策略仍不起作用(总是拉)。
 - **胶囊容器自己退出后立即发现(2026-12-16):** 原来靠 60 秒一次的巡检,而且第一轮只把退出写进库、第二轮才重启,测试床实测第一次重启要等约 2 分钟(kubelet 是马上),期间也没有 `back_off_until`。现在探针那个周期任务(默认 2 秒)每轮问一次 CRI 本节点所有已退出的容器(和 kubelet 的 relist 一样,一次调用),发现后记下退出、按退避重启。巡检仍在,作为兜底。
   - 巡检写状态时带 `if_unmoved`:它读记录之后别人已经处理过的,不再用旧状态覆盖。
   - 主容器都结束后,等待中的 sidecar 不再重启。

@@ -1228,3 +1228,23 @@ def destroy_registry(context, registry_uuid):
     :param registry_uuid: The uuid of a registry.
     """
     return _get_dbdriver_instance().destroy_registry(context, registry_uuid)
+
+
+@profiler.trace("db")
+def get_image_digest(context, project_id, architecture, image):
+    """The digest a project last pulled an image as, or None.
+
+    :param context: Request context
+    :param project_id: The project the image was pulled for.
+    :param architecture: The architecture of the node.
+    :param image: The image's full name, with its tag or digest.
+    """
+    return _get_dbdriver_instance().get_image_digest(
+        context, project_id, architecture, image)
+
+
+@profiler.trace("db")
+def set_image_digest(context, project_id, architecture, image, digest):
+    """Record what get_image_digest is to return from now on."""
+    return _get_dbdriver_instance().set_image_digest(
+        context, project_id, architecture, image, digest)

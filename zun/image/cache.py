@@ -1,0 +1,290 @@
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#    http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or
+# implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Pulling a tenant's images through its own project in Harbor.
+
+Every tenant has a proxy cache project, which oci-omnirelay puts all upstream
+registries behind, and a robot account that can read that project and the one
+the tenant pushes to. Harbor decides what a tenant may have. ⚠️ That an image
+is on the node never does: the node's image store is shared by all tenants.
+
+So the pull policies are told apart by what Harbor has and by what the
+tenant's name for the image stood for when it was last pulled:
+
+Always        asks for the name, and records what it stands for now
+IfNotPresent  asks for what was recorded, and for the name without a record
+Never         only what was recorded, and only if Harbor has it by itself
+"""
+
+import collections
+import contextlib
+import hashlib
+import platform
+import threading
+import time
+from urllib import parse
+
+from keystoneauth1 import exceptions as ka_exception
+from oslo_log import log as logging
+
+from zun.common import context as zun_context
+from zun.common import exception
+from zun.common.i18n import _
+from zun.common import keystone
+import zun.conf
+from zun.db import api as dbapi
+from zun.image import harbor
+from zun.image import naming
+
+CONF = zun.conf.CONF
+LOG = logging.getLogger(__name__)
+
+# What a node's machine is called in an image's platform, and the variant
+# that is meant by it.
+_PLATFORMS = {'x86_64': ('amd64', None), 'aarch64': ('arm64', 'v8')}
+
+Project = collections.namedtuple(
+    'Project', 'host cache_project push_project username password')
+Found = collections.namedtuple('Found', 'ref host username password')
+
+
+class Controller(object):
+    """The oci-omnirelay controller (its docs/controller-api.md)."""
+
+    def __init__(self, url):
+        self._url = url.rstrip('/')
+        self._session = None
+        self._projects = {}
+
+    def _request(self, method, path, deadline, **kwargs):
+        """Call it until it has an answer. Returns the response."""
+        while True:
+            if self._session is None:
+                self._session = keystone.KeystoneClientV3(
+                    zun_context.get_admin_context()).session
+            retry_after = None
+            try:
+                response = self._session.request(
+                    self._url + path, method, raise_exc=False,
+                    authenticated=True, redirect=False,
+                    verify=CONF.image_cache.cafile or True,
+                    timeout=30, **kwargs)
+                status = response.status_code
+                retry_after = response.headers.get('Retry-After')
+            except ka_exception.ClientException as e:
+                LOG.warning('Could not ask the image cache controller for '
+                            '%(path)s: %(err)s', {'path': path, 'err': e})
+                status = None
+            if status not in (None, 202, 503):
+                return response
+            wait = 2
+            if retry_after and retry_after.isdigit():
+                wait = min(max(int(retry_after), 1), 10)
+            if time.monotonic() + wait > deadline:
+                raise exception.ZunException(
+                    _('the image service is not available for now'))
+            time.sleep(wait)
+
+    @staticmethod
+    def _failed(response):
+        # ⚠️ The status only: a body can repeat what was sent.
+        return exception.ZunException(
+            _('the image service answered with status %d')
+            % response.status_code)
+
+    def project(self, project_id, fresh=False):
+        """The Harbor projects of a Keystone project, made if need be."""
+        project, until = self._projects.get(project_id, (None, 0))
+        if project and not fresh and time.monotonic() < until:
+            return project
+        started = time.monotonic()
+        response = self._request('GET', '/v1/projects/' + project_id,
+                                 started + CONF.image_cache.ready_timeout)
+        if response.status_code != 200:
+            raise self._failed(response)
+        body = response.json()
+        robot = body['robot']
+        project = Project(body['harbor'], body['cache_project'],
+                          body.get('push_project'), robot['username'],
+                          robot['password'])
+        self._projects[project_id] = (
+            project, started + robot.get('cache_seconds', 0))
+        return project
+
+    def put_account(self, project_id, account_id, prefix, username, password):
+        """Register a credential for what is under a prefix.
+
+        Returns once the relay has it, or after a while.
+        """
+        path = '/v1/projects/%s' % project_id
+        deadline = time.monotonic() + CONF.image_cache.ready_timeout
+        response = self._request(
+            'PUT', '%s/accounts/zun/%s' % (path, account_id), deadline,
+            json={'prefix': prefix, 'username': username,
+                  'password': password})
+        if response.status_code != 200:
+            raise self._failed(response)
+        query = '?' + parse.urlencode(
+            {'generation': response.json()['generation']})
+        deadline = time.monotonic() + CONF.image_cache.sync_timeout
+        while True:
+            response = self._request('GET', path + '/sync' + query, deadline)
+            if response.status_code != 200:
+                raise self._failed(response)
+            if response.json().get('synced'):
+                return
+            if time.monotonic() + 1 > deadline:
+                LOG.info('The relay does not have the credential for '
+                         '%(prefix)s of project %(project)s yet',
+                         {'prefix': prefix, 'project': project_id})
+                return
+            time.sleep(1)
+
+    def delete_accounts(self, project_id, id_prefix):
+        """Take back the credentials whose ids start with id_prefix."""
+        response = self._request(
+            'DELETE', '/v1/projects/%s/accounts/zun?%s' % (
+                project_id, parse.urlencode({'id_prefix': id_prefix})),
+            time.monotonic() + CONF.image_cache.sync_timeout)
+        # 404: the project is gone, and what it had with it.
+        if response.status_code not in (200, 404):
+            raise self._failed(response)
+
+
+class ImageCache(object):
+
+    def __init__(self, controller):
+        self._controller = controller
+        machine = platform.machine()
+        self._architecture, self._variant = _PLATFORMS.get(
+            machine, (machine, None))
+
+    @staticmethod
+    def _client(project):
+        return harbor.HarborClient(
+            'https://' + project.host, project.username, project.password,
+            verify=CONF.image_cache.cafile or True)
+
+    @staticmethod
+    def _repository(image, project, name):
+        """The path in Harbor of an image. Raises ImageNotFound."""
+        if image.host != project.host:
+            return '%s/%s' % (project.cache_project, image.relay_path)
+        # Harbor refuses what is another tenant's by itself. Said here too,
+        # for a project somebody made public by mistake.
+        owner = image.repository.partition('/')[0]
+        if owner not in (project.cache_project, project.push_project):
+            raise exception.ImageNotFound(image=name)
+        return image.repository
+
+    def _register(self, project_id, image, registry):
+        """Have the relay use a credential for one repository.
+
+        ⚠️ For the repository and not for its registry: the containers of a
+        project can name different credentials for the same registry, such as
+        the deploy tokens of two repositories.
+        """
+        account_id = '%s.%s' % (
+            registry.uuid,
+            hashlib.sha256(str(image).encode()).hexdigest()[:16])
+        try:
+            self._controller.put_account(
+                project_id, account_id, str(image), registry.username,
+                registry.password or '')
+        except exception.ZunException as e:
+            # What is registered already, or cached, can still do.
+            LOG.warning('Could not register credential %(registry)s for '
+                        '%(image)s: %(err)s',
+                        {'registry': registry.uuid, 'image': image,
+                         'err': e})
+
+    def forget(self, registry):
+        """Take a registry's credential back from the relay.
+
+        Raises when that did not work: the credential could still be used.
+        """
+        self._controller.delete_accounts(registry.project_id,
+                                         registry.uuid + '.')
+
+    @contextlib.contextmanager
+    def locate(self, container, registry=None):
+        """Find the image of a container, for a node to pull.
+
+        Yields a Found. The image is recorded as pulled when the block ends
+        without an exception. registry is the one whose credential the
+        container named, if any. Raises ImageNotFound.
+        """
+        name = container.image
+        try:
+            image, tag, digest = naming.parse_image(name)
+        except exception.Invalid:
+            raise exception.ImageNotFound(image=name)
+        project_id = container.project_id
+        project = self._controller.project(project_id)
+        repository = self._repository(image, project, name)
+        if registry is not None and image.host != project.host:
+            self._register(project_id, image, registry)
+        reference = digest or tag or 'latest'
+        key = '%s%s%s' % (image, '@' if digest else ':', reference)
+        try:
+            found = self._find(project, container, repository, reference, key)
+        except harbor.LoginRefused:
+            # The robot's password was changed since it was last asked for.
+            project = self._controller.project(project_id, fresh=True)
+            found = self._find(project, container, repository, reference, key)
+        yield Found('%s/%s@%s' % (project.host, repository, found),
+                    project.host, project.username, project.password)
+        dbapi.set_image_digest(zun_context.get_admin_context(), project_id,
+                               self._architecture, key, found)
+
+    def _find(self, project, container, repository, reference, key):
+        """The digest of the manifest to run."""
+        client = self._client(project)
+        policy = (container.image_pull_policy or 'always').lower()
+        if policy != 'always':
+            recorded = dbapi.get_image_digest(
+                zun_context.get_admin_context(), container.project_id,
+                self._architecture, key)
+            if policy == 'never':
+                owner, _slash, path = repository.partition('/')
+                if not recorded or not client.is_cached(
+                        owner, path, recorded):
+                    raise exception.ImageNotFound(image=container.image)
+                return recorded
+            if recorded:
+                try:
+                    return client.platform_digest(
+                        repository, recorded, self._architecture,
+                        self._variant)
+                except exception.ImageNotFound:
+                    LOG.info('%(image)s is gone as %(digest)s, and is '
+                             'pulled by its name again',
+                             {'image': key, 'digest': recorded})
+        return client.platform_digest(
+            repository, reference, self._architecture, self._variant)
+
+
+_cache = None
+_lock = threading.Lock()
+
+
+def get():
+    """The process's ImageCache, or None when there is no controller."""
+    global _cache
+    url = CONF.image_cache.controller_url
+    if not url:
+        return None
+    with _lock:
+        if _cache is None:
+            _cache = ImageCache(Controller(url))
+        return _cache

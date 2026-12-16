@@ -61,6 +61,7 @@ from zun.criapi import snapshots_pb2
 from zun.criapi import snapshots_pb2_grpc
 from zun.criapi import tasks_pb2
 from zun.criapi import tasks_pb2_grpc
+from zun.image import cache as image_cache
 from zun.image import driver as img_driver
 from zun import monkey_patch
 from zun.network import neutron
@@ -1578,9 +1579,9 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
         # owner asked for, and is shown as such.
         is_member = container is not capsule
         if is_member:
-            self._pull_member_image(context, container)
+            image = self._pull_member_image(context, container)
         else:
-            self._pull_image(context, container)
+            image = self._pull_image(context, container)
         # A pull cannot be interrupted, and can be what a delete came in
         # during. Starting the container now would run what nobody wants any
         # more, on a capsule about to be billed for having started.
@@ -1589,7 +1590,8 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
         sandbox_config = self._get_sandbox_config(capsule)
         container_config = self._get_container_config(context, capsule, container,
                                                       requested_volumes,
-                                                      attempt=attempt)
+                                                      attempt=attempt,
+                                                      image=image)
         response = self.runtime_stub.CreateContainer(
             api_pb2.CreateContainerRequest(
                 pod_sandbox_id=capsule.container_id,
@@ -1621,7 +1623,8 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
         LOG.debug("container is started: %s", response)
 
     def _get_container_config(self, context, capsule, container,
-                              requested_volumes, attempt=None):
+                              requested_volumes, attempt=None,
+                              image=None):
         args = []
         if container.command:
             args = [str(c) for c in container.command]
@@ -1671,7 +1674,7 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
         return api_pb2.ContainerConfig(
             metadata=api_pb2.ContainerMetadata(name=container.name,
                                                attempt=attempt),
-            image=api_pb2.ImageSpec(image=container.image),
+            image=api_pb2.ImageSpec(image=image or container.image),
             command=entrypoint,
             tty=container.tty,
             stdin=container.interactive,
@@ -1878,10 +1881,26 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
             raise exception.InvalidValue(
                 _('since must be an epoch second or an ISO 8601 time'))
 
-    def _pull_image(self, context, container):
+    def _pull_image(self, context, container, cached=False):
+        """Pull a container's image. Returns what the node knows it by.
+
+        cached: through the tenant's project in Harbor, when there is one.
+        """
         try:
-            self._pull_image_ref(container.image, self._pull_auth(container))
-        except grpc.RpcError as e:
+            images = image_cache.get() if cached else None
+            if images is None:
+                ref, auth = container.image, self._pull_auth(container)
+                self._pull_image_ref(ref, auth)
+                return ref
+            with images.locate(
+                    container, self._pull_registry(container)) as found:
+                self._pull_image_ref(found.ref, api_pb2.AuthConfig(
+                    username=found.username, password=found.password,
+                    server_address='https://' + found.host))
+            return found.ref
+        except exception.ImageNotFound:
+            raise
+        except (grpc.RpcError, exception.ZunException) as e:
             # ⚠️ Says it was a pull. A call that ran out of time, or whose
             # runtime went away, does not: read by itself it became "could
             # not be created", which kubezun does not try again.
@@ -1890,13 +1909,16 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
                 % {'ref': container.image, 'err': e}) from e
 
     def _pull_member_image(self, context, member):
-        """Pull a capsule member's image, and record how that went."""
+        """Pull a capsule member's image, and record how that went.
+
+        Returns what the node knows the image by.
+        """
         _note_lifecycle(member, restart=True, pulling_at=time.time())
         # Before the pull: one that takes minutes is what an owner wonders
         # about while it lasts.
         self._save_lifecycle(context, member)
         try:
-            self._pull_image(context, member)
+            ref = self._pull_image(context, member, cached=True)
         except Exception as e:
             record = member.healthcheck['k8s_lifecycle']
             _note_lifecycle(
@@ -1909,10 +1931,11 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
             self._save_lifecycle(context, member)
             raise
         _note_lifecycle(member, pulled_at=time.time())
-        size = self._image_size(member.image)
+        size = self._image_size(ref)
         if size:
             _note_lifecycle(member, image_size=size)
         self._save_lifecycle(context, member)
+        return ref
 
     def _save_lifecycle(self, context, member):
         self._save_record(context, member, 'k8s_lifecycle')
@@ -2006,8 +2029,8 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
             return None
 
     @staticmethod
-    def _pull_auth(container):
-        """The credential to pull a container's image with, or None.
+    def _pull_registry(container):
+        """The registry whose credential a container's image needs, or None.
 
         Read from the database each time: a password changed since the last
         pull counts from the next. Only for the host it belongs to, as
@@ -2028,11 +2051,19 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
                         'credential is for another registry, %(host)s',
                         {'uuid': container.uuid, 'host': host})
             return None
+        return registry
+
+    @classmethod
+    def _pull_auth(cls, container):
+        """The credential to pull a container's image with, or None."""
+        registry = cls._pull_registry(container)
+        if registry is None:
+            return None
         return api_pb2.AuthConfig(
             username=registry.username, password=registry.password or '',
             # ⚠️ As a URL: containerd compares its host, and reads none out
             # of a bare name. It keeps the credential from a mirror.
-            server_address='https://' + host)
+            server_address='https://' + utils.registry_host(registry.domain))
 
     def _pull_image_ref(self, ref, auth=None):
         response = self.image_stub.PullImage(

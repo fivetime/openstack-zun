@@ -14,6 +14,7 @@
 
 """SQLAlchemy storage backend."""
 
+import hashlib
 import threading
 
 from oslo_db import api as oslo_db_api
@@ -1810,3 +1811,42 @@ class Connection(object):
                 raise exception.Conflict('Failed to delete registry '
                                          '%(registry)s since it is in use.',
                                          registry=registry_uuid)
+
+    @staticmethod
+    def _image_digest_query(session, project_id, architecture, image):
+        return session.query(models.ImageDigest).filter_by(
+            project_id=project_id, architecture=architecture,
+            image_key=hashlib.sha256(image.encode()).hexdigest())
+
+    def get_image_digest(self, context, project_id, architecture, image):
+        with _session_for_read() as session:
+            row = self._image_digest_query(
+                session, project_id, architecture, image).first()
+            return row.digest if row else None
+
+    def set_image_digest(self, context, project_id, architecture, image,
+                         digest):
+        values = (project_id, architecture, image, digest)
+        if not self._update_image_digest(*values):
+            try:
+                self._add_image_digest(*values)
+            except db_exc.DBDuplicateEntry:
+                # Another node pulled it for the first time just now.
+                self._update_image_digest(*values)
+
+    @oslo_db_api.retry_on_deadlock
+    def _update_image_digest(self, project_id, architecture, image, digest):
+        with _session_for_write() as session:
+            row = self._image_digest_query(
+                session, project_id, architecture, image).first()
+            if row and row.digest != digest:
+                row.update({'digest': digest})
+            return row is not None
+
+    @oslo_db_api.retry_on_deadlock
+    def _add_image_digest(self, project_id, architecture, image, digest):
+        with _session_for_write() as session:
+            session.add(models.ImageDigest(
+                project_id=project_id, architecture=architecture,
+                image_key=hashlib.sha256(image.encode()).hexdigest(),
+                image=image, digest=digest))

@@ -1,0 +1,54 @@
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#    http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or
+# implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+from oslo_config import cfg
+
+image_cache_group = cfg.OptGroup(
+    name='image_cache',
+    title='Image Cache Options',
+    help='Pulling the images of capsules through a Harbor project of the '
+         'tenant that owns them')
+
+image_cache_opts = [
+    cfg.StrOpt('controller_url',
+               help="""
+URL of the oci-omnirelay controller, without a path, for example
+``https://omnirelay-controller.example.com``. It names the Harbor project a
+tenant's images are cached in and the robot account to pull them with.
+
+When this is not set, nodes pull the images of capsules from the registry
+their names say, and the pull policy of a container has no effect: its image
+is always pulled.
+"""),
+    cfg.StrOpt('cafile',
+               help='CA bundle to verify the controller and Harbor with. The '
+                    'one of the system is used when this is not set.'),
+    cfg.IntOpt('ready_timeout',
+               default=60, min=0,
+               help='How long, in seconds, a pull waits for the Harbor '
+                    'project of a tenant to be made.'),
+    cfg.IntOpt('sync_timeout',
+               default=10, min=0,
+               help='How long, in seconds, a pull waits for a credential '
+                    'that was just registered to reach the relay. The image '
+                    'is pulled afterwards either way.'),
+]
+
+
+def register_opts(conf):
+    conf.register_group(image_cache_group)
+    conf.register_opts(image_cache_opts, group=image_cache_group)
+
+
+def list_opts():
+    return {image_cache_group: image_cache_opts}

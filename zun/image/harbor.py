@@ -34,6 +34,10 @@ _MAX_BODY = 4 * 1024 * 1024
 _TIMEOUT = (10, 90)
 
 
+class LoginRefused(exception.ZunException):
+    message = _('the image registry refused to log in')
+
+
 class HarborClient(object):
     """Harbor, as one tenant's robot account sees it."""
 
@@ -88,9 +92,11 @@ class HarborClient(object):
             'service': 'harbor-registry',
             'scope': 'repository:%s:pull' % repository})
         status, body = self._get('/service/token?' + query, auth=self._auth)
+        if status == 401:
+            raise LoginRefused()
         if status != 200:
             raise exception.ZunException(
-                _('the image registry refused to log in, status %d') % status)
+                _('the image registry answered with status %d') % status)
         return self._json(body).get('token') or ''
 
     def platform_digest(self, repository, reference, architecture,
@@ -150,5 +156,7 @@ class HarborClient(object):
             return True
         if status == 404:
             return False
+        if status == 401:
+            raise LoginRefused()
         raise exception.ZunException(
             _('the image registry answered with status %d') % status)

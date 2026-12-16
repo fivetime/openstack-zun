@@ -682,3 +682,23 @@ class Registry(Base):
     domain = Column(String(255), nullable=False)
     username = Column(String(255))
     password = Column(String(255))
+
+
+class ImageDigest(Base):
+    """What a tenant's image name stood for when it was last pulled. """
+
+    __tablename__ = 'image_digest'
+    __table_args__ = (
+        schema.UniqueConstraint(
+            'project_id', 'architecture', 'image_key',
+            name='uniq_image_digest0project_id0architecture0image_key'),
+        table_args()
+    )
+    id = Column(Integer, primary_key=True)
+    project_id = Column(String(255), nullable=False)
+    architecture = Column(String(32), nullable=False)
+    # The SHA-256 of image. A database that compares text without its case
+    # would take the tags V1 and v1 for one.
+    image_key = Column(String(64), nullable=False)
+    image = Column(String(512), nullable=False)
+    digest = Column(String(255), nullable=False)
