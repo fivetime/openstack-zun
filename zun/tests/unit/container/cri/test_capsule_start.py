@@ -489,7 +489,7 @@ class DeleteDuringThePullTest(base.TestCase):
         drv.runtime_stub = mock.Mock()
         capsule = mock.Mock(uuid='c-1')
 
-        def delete_arrives(context, container, cached=False):
+        def delete_arrives(context, container, cached=False, on_found=None):
             drv.abandon_create('c-1')
 
         with mock.patch.object(drv, '_pull_image',
