@@ -122,7 +122,8 @@ def wrap_controller_exception(func, func_server_error, func_client_error):
             else:
                 http_error_code = 500
 
-            if isinstance(excp, (ComputeNodeUnresponsive, RuntimeTimeout)):
+            if isinstance(excp, (ComputeNodeUnresponsive, RuntimeTimeout,
+                                 ImageServiceUnavailable)):
                 # A 5xx whose message is meant to be read. Obfuscation
                 # protects a caller from internals it should not see, and
                 # this message has none -- it says only that a node went
@@ -665,6 +666,11 @@ class InvalidWebsocketUrl(ZunException):
 
 class InvalidWebsocketToken(ZunException):
     message = _("Websocket token is invalid")
+
+
+class ImageServiceUnavailable(ZunException):
+    message = _("The image service is not available for now")
+    code = 503
 
 
 class ResourcesUnavailable(ZunException):

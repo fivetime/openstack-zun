@@ -14,6 +14,7 @@
 import datetime
 from unittest import mock
 
+from keystoneauth1 import exceptions as ka_exception
 from oslo_utils import timeutils
 
 from zun.common import exception
@@ -285,6 +286,20 @@ class ControllerTest(base.BaseTestCase):
         self.assertRaises(exception.ZunException, self.controller.project,
                           'p')
         self.assertLessEqual(self.now, 1060)
+
+    def test_a_credential_does_not_hold_a_pull_up_for_long(self):
+        # What the relay has already, or Harbor, can still do.
+        self.session.request.side_effect = ka_exception.ConnectFailure('x')
+        self.assertRaises(exception.ImageServiceUnavailable,
+                          self.controller.put_account, 'p', 'id', 'prefix',
+                          'me', 'pw')
+        self.assertLessEqual(self.now, 1010)
+
+    def test_a_failure_is_not_the_clients(self):
+        self._answers((500, {}, {}))
+        error = self.assertRaises(exception.ImageServiceUnavailable,
+                                  self.controller.delete_accounts, 'p', 'u.')
+        self.assertEqual(503, error.code)
 
     def test_put_account_waits_for_the_relay(self):
         self._answers((200, {}, {'generation': 7}),

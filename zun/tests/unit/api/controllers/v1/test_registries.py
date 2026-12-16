@@ -258,10 +258,12 @@ class TestRegistryController(api_base.FunctionalTest):
     def test_delete_takes_the_credential_back_first(self, mock_get):
         registry = obj_utils.create_test_registry(self.context)
         forget = mock_get.return_value.forget
-        forget.side_effect = exception.ZunException('not available')
+        forget.side_effect = exception.ImageServiceUnavailable()
         url = '/v1/registries/%s/' % registry.uuid
         response = self.delete(url, expect_errors=True)
-        self.assertEqual(500, response.status_int)
+        self.assertEqual(503, response.status_int)
+        self.assertIn('not available for now',
+                      response.json['errors'][0]['detail'])
         self.assertEqual(200, self.get(url).status_int)
         forget.side_effect = None
         self.assertEqual(204, self.delete(url).status_int)

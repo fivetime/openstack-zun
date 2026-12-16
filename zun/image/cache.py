@@ -41,7 +41,6 @@ from oslo_utils import timeutils
 
 from zun.common import context as zun_context
 from zun.common import exception
-from zun.common.i18n import _
 from zun.common import keystone
 import zun.conf
 from zun.db import api as dbapi
@@ -98,16 +97,15 @@ class Controller(object):
             if retry_after and retry_after.isdigit():
                 wait = min(max(int(retry_after), 1), 10)
             if time.monotonic() + wait > deadline:
-                raise exception.ZunException(
-                    _('the image service is not available for now'))
+                raise exception.ImageServiceUnavailable()
             time.sleep(wait)
 
     @staticmethod
     def _failed(response):
         # ⚠️ The status only: a body can repeat what was sent.
-        return exception.ZunException(
-            _('the image service answered with status %d')
-            % response.status_code)
+        LOG.warning('The image cache controller answered with status %d',
+                    response.status_code)
+        return exception.ImageServiceUnavailable()
 
     def project(self, project_id, fresh=False):
         """The Harbor projects of a Keystone project, made if need be."""
@@ -134,7 +132,9 @@ class Controller(object):
         Returns once the relay has it, or after a while.
         """
         path = '/v1/projects/%s' % project_id
-        deadline = time.monotonic() + CONF.image_cache.ready_timeout
+        # Not ready_timeout: the project is there by now, and the pull goes
+        # on without this.
+        deadline = time.monotonic() + CONF.image_cache.sync_timeout
         response = self._request(
             'PUT', '%s/accounts/zun/%s' % (path, account_id), deadline,
             json={'prefix': prefix, 'username': username,
