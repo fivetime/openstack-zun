@@ -1232,7 +1232,9 @@ def destroy_registry(context, registry_uuid):
 
 @profiler.trace("db")
 def get_image_digest(context, project_id, architecture, image):
-    """The digest a project last pulled an image as, or None.
+    """What a project last pulled an image as: (digest, when).
+
+    Both are None when it never did.
 
     :param context: Request context
     :param project_id: The project the image was pulled for.
@@ -1245,6 +1247,6 @@ def get_image_digest(context, project_id, architecture, image):
 
 @profiler.trace("db")
 def set_image_digest(context, project_id, architecture, image, digest):
-    """Record what get_image_digest is to return from now on."""
+    """Record that an image was pulled, now, as a digest."""
     return _get_dbdriver_instance().set_image_digest(
         context, project_id, architecture, image, digest)

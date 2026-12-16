@@ -11,7 +11,10 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import datetime
 from unittest import mock
+
+from oslo_utils import timeutils
 
 from zun.common import exception
 import zun.conf
@@ -33,7 +36,7 @@ class ImageDigestTest(db_base.DbTestCase):
 
     def test_one_per_project_architecture_and_name(self):
         def get(*key):
-            return dbapi.get_image_digest(self.context, *key)
+            return dbapi.get_image_digest(self.context, *key)[0]
 
         key = ('p', 'amd64', 'ghcr.io/org/app:v1')
         self.assertIsNone(get(*key))
@@ -44,6 +47,18 @@ class ImageDigestTest(db_base.DbTestCase):
         dbapi.set_image_digest(self.context, *key, D2)
         dbapi.set_image_digest(self.context, *key, D2)
         self.assertEqual(D2, get(*key))
+
+    def test_when_it_was_last_pulled(self):
+        key = ('p', 'amd64', 'ghcr.io/org/app:v1')
+        self.assertEqual((None, None),
+                         dbapi.get_image_digest(self.context, *key))
+        times = [datetime.datetime(2026, 1, 1, 0, n) for n in range(3)]
+        # The same digest again counts too.
+        for now in times:
+            with mock.patch('oslo_utils.timeutils.utcnow', return_value=now):
+                dbapi.set_image_digest(self.context, *key, D1)
+            self.assertEqual((D1, now),
+                             dbapi.get_image_digest(self.context, *key))
 
     def test_two_nodes_at_once(self):
         key = ('p', 'amd64', 'ghcr.io/org/app:v1')
@@ -59,7 +74,7 @@ class ImageDigestTest(db_base.DbTestCase):
                                not_there_yet):
             dbapi.set_image_digest(self.context, *key, D2)
         self.assertEqual(2, len(calls))
-        self.assertEqual(D2, dbapi.get_image_digest(self.context, *key))
+        self.assertEqual(D2, dbapi.get_image_digest(self.context, *key)[0])
 
 
 class LocateTest(db_base.DbTestCase):
@@ -121,7 +136,13 @@ class LocateTest(db_base.DbTestCase):
         self._pull()
         self._asked()
         self.client.is_cached.return_value = False
-        self.assertRaises(exception.ImageNotFound, self._pull, 'never')
+        # Harbor stores what it passed on minutes later.
+        self.assertIn(D1, self._pull('never'))
+        later = timeutils.utcnow() + datetime.timedelta(minutes=16)
+        with mock.patch('oslo_utils.timeutils.utcnow', return_value=later):
+            for _time in range(2):
+                self.assertRaises(exception.ImageNotFound,
+                                  self._pull, 'never')
         self.client.is_cached.return_value = True
         self.assertIn(D1, self._pull('never'))
         self.client.is_cached.assert_called_with(
@@ -130,6 +151,35 @@ class LocateTest(db_base.DbTestCase):
         self.assertEqual([], self._asked())
         self.assertRaises(exception.ImageNotFound, self._pull, 'never',
                           project_id='q')
+
+    def test_never_is_not_a_pull(self):
+        self._pull()
+        self.client.is_cached.return_value = False
+        self.client.keep.reset_mock()
+        now = timeutils.utcnow()
+        for minutes, ok in ((10, True), (20, False)):
+            later = now + datetime.timedelta(minutes=minutes)
+            with mock.patch('oslo_utils.timeutils.utcnow',
+                            return_value=later):
+                if ok:
+                    self._pull('never')
+                else:
+                    self.assertRaises(exception.ImageNotFound,
+                                      self._pull, 'never')
+        self.client.keep.assert_not_called()
+
+    def test_harbor_is_made_to_keep_what_the_node_had(self):
+        self.client.is_cached.return_value = False
+        for policy in ('always', 'ifnotpresent'):
+            self._pull(policy)
+            self.client.keep.assert_called_once_with(REPO, D1)
+            self.client.keep.reset_mock()
+        self.client.is_cached.return_value = True
+        self._pull()
+        self.client.keep.assert_not_called()
+        # The container has its image: it starts whatever comes of this.
+        self.client.is_cached.side_effect = exception.ZunException('x')
+        self.assertIn(D1, self._pull())
 
     def test_a_pull_that_failed_is_not_recorded(self):
         def fail():

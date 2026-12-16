@@ -24,6 +24,7 @@ tenant's name for the image stood for when it was last pulled:
 Always        asks for the name, and records what it stands for now
 IfNotPresent  asks for what was recorded, and for the name without a record
 Never         only what was recorded, and only if Harbor has it by itself
+              or was passing it on to this tenant minutes ago
 """
 
 import collections
@@ -36,6 +37,7 @@ from urllib import parse
 
 from keystoneauth1 import exceptions as ka_exception
 from oslo_log import log as logging
+from oslo_utils import timeutils
 
 from zun.common import context as zun_context
 from zun.common import exception
@@ -52,6 +54,11 @@ LOG = logging.getLogger(__name__)
 # What a node's machine is called in an image's platform, and the variant
 # that is meant by it.
 _PLATFORMS = {'x86_64': ('amd64', None), 'aarch64': ('arm64', 'v8')}
+
+# How long Harbor can take, in seconds, to store what it passed on: up to 200
+# of waiting, and then the layers it was not asked for. An image pulled less
+# than this ago is the tenant's even when Harbor does not have it yet.
+_STORING = 900
 
 Project = collections.namedtuple(
     'Project', 'host cache_project push_project username password')
@@ -244,21 +251,43 @@ class ImageCache(object):
             found = self._find(project, container, repository, reference, key)
         yield Found('%s/%s@%s' % (project.host, repository, found),
                     project.host, project.username, project.password)
+        if self._policy(container) == 'never':
+            return
         dbapi.set_image_digest(zun_context.get_admin_context(), project_id,
                                self._architecture, key, found)
+        self._keep(project, repository, found)
+
+    @staticmethod
+    def _policy(container):
+        return (container.image_pull_policy or 'always').lower()
+
+    def _keep(self, project, repository, digest):
+        """See that the tenant's project gets what its node just pulled."""
+        client = self._client(project)
+        owner, _slash, path = repository.partition('/')
+        try:
+            if not client.is_cached(owner, path, digest):
+                client.keep(repository, digest)
+        except exception.ZunException as e:
+            # The node has the image, so the container can start.
+            LOG.warning('Could not have Harbor store %(repository)s@'
+                        '%(digest)s: %(err)s',
+                        {'repository': repository, 'digest': digest,
+                         'err': e})
 
     def _find(self, project, container, repository, reference, key):
         """The digest of the manifest to run."""
         client = self._client(project)
-        policy = (container.image_pull_policy or 'always').lower()
+        policy = self._policy(container)
         if policy != 'always':
-            recorded = dbapi.get_image_digest(
+            recorded, pulled_at = dbapi.get_image_digest(
                 zun_context.get_admin_context(), container.project_id,
                 self._architecture, key)
             if policy == 'never':
                 owner, _slash, path = repository.partition('/')
-                if not recorded or not client.is_cached(
-                        owner, path, recorded):
+                if not recorded or not (
+                        client.is_cached(owner, path, recorded) or
+                        not timeutils.is_older_than(pulled_at, _STORING)):
                     raise exception.ImageNotFound(image=container.image)
                 return recorded
             if recorded:

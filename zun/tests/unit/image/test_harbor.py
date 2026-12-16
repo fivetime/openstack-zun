@@ -138,6 +138,15 @@ class HarborClientTest(base.BaseTestCase):
         self.client._url = 'http://127.0.0.1:1'
         check()
 
+    def test_keep(self):
+        digest = self._manifest({'config': {}}, AMD)
+        self.client.keep(REPO, AMD)
+        self.assertEqual(('/v2/%s/manifests/%s' % (REPO, AMD), 'Bearer tok'),
+                         self.asked[-1])
+        self.assertNotEqual(AMD, digest)
+        self.assertRaises(exception.ImageNotFound, self.client.keep, REPO,
+                          ARM)
+
     def test_is_cached(self):
         path = ('/api/v2.0/projects/cache-1/repositories/'
                 'ghcr.io%252Forg%252Fapp/artifacts/' + AMD)

@@ -99,6 +99,26 @@ class HarborClient(object):
                 _('the image registry answered with status %d') % status)
         return self._json(body).get('token') or ''
 
+    def _manifest(self, repository, reference, name):
+        status, body = self._get(
+            '/v2/%s/manifests/%s' % (repository, reference),
+            headers={'Authorization': 'Bearer ' + self._token(repository),
+                     'Accept': ', '.join(_INDEXES + _MANIFESTS)})
+        if status != 200:
+            raise self._refused(status, name)
+        return body
+
+    def keep(self, repository, digest):
+        """Have Harbor store an image it may only have passed on.
+
+        A node that has the content already, from another tenant, only asks
+        whether the manifest is there, and a cache project stores nothing for
+        that. Getting the manifest is enough: Harbor then stores it, and
+        fetches by itself the layers nobody asked it for, within minutes.
+        """
+        self._manifest(repository, digest, '%s@%s' % (
+            repository.partition('/')[2], digest))
+
     def platform_digest(self, repository, reference, architecture,
                         variant=None):
         """The digest of the manifest a node of an architecture runs.
@@ -109,12 +129,7 @@ class HarborClient(object):
         be pulled any more once the upstream is gone.
         """
         name = '%s:%s' % (repository.partition('/')[2], reference)
-        status, body = self._get(
-            '/v2/%s/manifests/%s' % (repository, reference),
-            headers={'Authorization': 'Bearer ' + self._token(repository),
-                     'Accept': ', '.join(_INDEXES + _MANIFESTS)})
-        if status != 200:
-            raise self._refused(status, name)
+        body = self._manifest(repository, reference, name)
         manifest = self._json(body)
         if not isinstance(manifest.get('manifests'), list):
             if 'config' not in manifest:

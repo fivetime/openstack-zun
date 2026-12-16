@@ -1822,7 +1822,9 @@ class Connection(object):
         with _session_for_read() as session:
             row = self._image_digest_query(
                 session, project_id, architecture, image).first()
-            return row.digest if row else None
+            if row is None:
+                return None, None
+            return row.digest, row.updated_at or row.created_at
 
     def set_image_digest(self, context, project_id, architecture, image,
                          digest):
@@ -1839,8 +1841,10 @@ class Connection(object):
         with _session_for_write() as session:
             row = self._image_digest_query(
                 session, project_id, architecture, image).first()
-            if row and row.digest != digest:
-                row.update({'digest': digest})
+            if row:
+                # Said, for it to be written when the digest is the same too.
+                row.update({'digest': digest,
+                            'updated_at': timeutils.utcnow()})
             return row is not None
 
     @oslo_db_api.retry_on_deadlock
