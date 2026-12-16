@@ -1498,6 +1498,12 @@ Zun→Kata direct-volume 通道,见 DESIGN §8.2 P3)。
 - **重建反复以同样原因失败只记一次 ERROR(2026-12-15,`d6eaf68b`):** 胶囊的共享盘被删后取不到存储证书,每轮巡检重建、失败、回到 Stopped,storage_tls 和驱动各记一条 ERROR,永远不停(测试床节点重启后实测)。现在原因和记录上已有的相同时驱动只记 DEBUG,原因变了才记 ERROR;storage_tls 的"暂时取不到证书"改成 WARNING。巡检照样每轮重试,问题解决后自己恢复。
 - **探针失败留下 kubelet 事件需要的内容(2026-12-16,`6c26348f`):** kubelet 每次探针失败记一条 Unhealthy 事件(带探针输出),因探针重启再记一条 Killing。kubezun 要照这个发事件,但探针状态里只有连续失败次数(成功一次清零,重启时整个状态被换掉),输出只进 DEBUG 日志。现在 `k8s_probe_state` 里按种类(liveness/readiness/startup)多存:`<kind>_failed_total` 累计失败次数(成功、任何重启都不清零);`<kind>_last_output` 最后一次失败的输出,和 kubelet 一样先 stdout 后 stderr、截到 10 KiB;`<kind>_last_errored` 探针没能运行(此时输出是 Go 风格的 `rpc error: code = … desc = …`);`<kind>_last_failed_at` epoch 秒;因探针重启时 `last_restart_probe` 记 liveness/startup(sidecar 启动探针放弃也记 startup),其他原因的重启去掉它。超时照 kubelet v1.36.3 算失败而不是出错,输出 `command timed out: "<命令>" timed out after <Go 时长>`,时长是探针自己的 timeoutSeconds。和 kubelet 的一处不同:healthcheck 是 64 KiB 的 TEXT 列,JSON 把非 ASCII 写成 6 字节转义,输出转成 JSON 后超过 16 KiB 时从尾部再截,纯 ASCII 不受影响。kubezun-dev 提出(租户看探针要和真 k8s 一样,用户定)。
 - **胶囊容器的 command/args 按 Pod 语义(2026-12-16,`352ca74c`,API 1.74):** 原来 command 和 args 拼在一起当镜像的 CMD,带 ENTRYPOINT 的镜像就把 command 当成参数:agnhost 写 `command: [/agnhost, grpc-health-checking]` 实际执行 `/agnhost /agnhost grpc-health-checking`,立刻退出。busybox 这类没有 ENTRYPOINT 的镜像看不出来。1.74 起 command 存为容器的 entrypoint(CRI command,替换 ENTRYPOINT),args 存为 command(CRI args,替换 CMD),各自独立,只有 command 时不用 CMD。低于 1.74 保持拼接:Zun 自己的容器 API 里 command 就是 CMD,已有调用方可能照这个写。这是本 fork 第一个按请求版本区分行为的改动。kubezun-dev 在测试床发现。
+- **胶囊容器记下拉镜像和创建的经过(2026-12-16):** kubezun 要照 kubelet 发 Pulling/Pulled/Created/Failed 事件,原来 Zun 只有 `started_at`(接口里的 `created_at` 是数据库行的时间)。现在每个胶囊成员的 `healthcheck` 里多一个 `k8s_lifecycle`,时间都是 epoch 秒:`pulling_at`(拉之前就写库,慢的拉取过程中能看到)、`pulled_at`、`image_size`(字节,拉完问 CRI ImageStatus,问不到就没有)、`created_at`(CreateContainer 返回时)。每次重新运行从头记;拉取失败的 `pull_failed_total`、`pull_failed_at`、`pull_error` 跨运行保留,轮询的人才不会漏。
+  - `pull_error` 只用 `reasons.py` 里写给租户的句子,不存原文:原文带节点的 DNS 地址。
+  - ⚠️ 写库时另读一行、只改这一项,不用 `member.save()`:重启在拉镜像之前就把重启次数加一,一起存下来的话,registry 不通时每次拉取失败都算一次重启,会用光 on-failure 的次数。
+  - 不加微版本、不动对象版本,同 `k8s_probe_state`。独立容器(Container API)不记,DaaS 的输出不变。
+  - **一并修了:** 拉取超过 `cri_pull_timeout`(默认 30 分钟)或 containerd 中途断开时,gRPC 的报错里没有 pull 字样,租户看到的是 "The container could not be created",kubezun 不把它当拉镜像失败,不重试,Pod 直接 Failed。现在归为 "The image could not be pulled"。
+  - **已知未做:** CRI 驱动不看 `image_pull_policy`,每次创建和重启都重新拉(等于 Always),registry 不通时已有镜像的容器也重启不了。
 
 ## 八、验证
 

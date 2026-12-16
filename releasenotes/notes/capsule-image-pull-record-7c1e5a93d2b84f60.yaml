@@ -1,0 +1,13 @@
+---
+features:
+  - |
+    A capsule's containers record how their image was pulled and when they
+    were created, under ``k8s_lifecycle`` in ``healthcheck``: ``pulling_at``,
+    ``pulled_at``, ``image_size`` and ``created_at``, and for a pull that
+    failed ``pull_failed_total``, ``pull_failed_at`` and ``pull_error``.
+    Times are seconds since the epoch. Only with the CRI driver.
+fixes:
+  - |
+    With the CRI driver, an image pull that ran out of time, or was cut off by
+    the runtime going away, is reported as an image that could not be pulled
+    rather than as a container that could not be created.

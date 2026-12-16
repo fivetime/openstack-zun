@@ -704,6 +704,26 @@ def _probe_history(state):
             if key.endswith(PROBE_HISTORY_SUFFIXES)}
 
 
+#: What outlives a run in a member's k8s_lifecycle: a reader that polls would
+#: miss a failure that the next attempt cleared.
+PULL_FAILURE_KEYS = ('pull_failed_total', 'pull_failed_at', 'pull_error')
+
+
+def _note_lifecycle(member, restart=False, **facts):
+    """Put facts about a capsule member's current run on its record.
+
+    In the healthcheck column beside the probes' state. Times are epoch
+    seconds. restart begins a new run, keeping only the pull failures.
+    """
+    healthcheck = dict(member.healthcheck or {})
+    record = dict(healthcheck.get('k8s_lifecycle') or {})
+    if restart:
+        record = {k: v for k, v in record.items() if k in PULL_FAILURE_KEYS}
+    record.update(facts)
+    healthcheck['k8s_lifecycle'] = record
+    member.healthcheck = healthcheck
+
+
 def _bounded_output(text):
     """text, cut from the end to fit PROBE_OUTPUT_STORED_MAX as JSON.
 
@@ -1513,8 +1533,13 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
         asked to run. Starting it anyway and stopping it again would boot a
         virtual machine under Kata for no reason.
         """
-        # pull image
-        self._pull_image(context, container)
+        # A container of its own keeps no record: its healthcheck is what its
+        # owner asked for, and is shown as such.
+        is_member = container is not capsule
+        if is_member:
+            self._pull_member_image(context, container)
+        else:
+            self._pull_image(context, container)
         # A pull cannot be interrupted, and can be what a delete came in
         # during. Starting the container now would run what nobody wants any
         # more, on a capsule about to be billed for having started.
@@ -1537,6 +1562,8 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
         if container is not capsule and not container.runtime:
             # A member runs in its capsule's sandbox, so under its runtime.
             container.runtime = capsule.runtime
+        if is_member:
+            _note_lifecycle(container, created_at=time.time())
         container.save(context)
 
         if not start:
@@ -1808,7 +1835,70 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
                 _('since must be an epoch second or an ISO 8601 time'))
 
     def _pull_image(self, context, container):
-        self._pull_image_ref(container.image)
+        try:
+            self._pull_image_ref(container.image)
+        except grpc.RpcError as e:
+            # ⚠️ Says it was a pull. A call that ran out of time, or whose
+            # runtime went away, does not: read by itself it became "could
+            # not be created", which kubezun does not try again.
+            raise exception.ZunException(
+                _('failed to pull image %(ref)s: %(err)s')
+                % {'ref': container.image, 'err': e}) from e
+
+    def _pull_member_image(self, context, member):
+        """Pull a capsule member's image, and record how that went."""
+        _note_lifecycle(member, restart=True, pulling_at=time.time())
+        # Before the pull: one that takes minutes is what an owner wonders
+        # about while it lasts.
+        self._save_lifecycle(context, member)
+        try:
+            self._pull_image(context, member)
+        except Exception as e:
+            record = member.healthcheck['k8s_lifecycle']
+            _note_lifecycle(
+                member,
+                pull_failed_total=(record.get('pull_failed_total') or 0) + 1,
+                pull_failed_at=time.time(),
+                # Never the error itself, which names this node's resolver.
+                pull_error=str(reasons.for_tenant(
+                    e, reasons.IMAGE_NOT_PULLED)))
+            self._save_lifecycle(context, member)
+            raise
+        _note_lifecycle(member, pulled_at=time.time())
+        size = self._image_size(member.image)
+        if size:
+            _note_lifecycle(member, image_size=size)
+        self._save_lifecycle(context, member)
+
+    def _save_lifecycle(self, context, member):
+        """Write a member's lifecycle record, and nothing else of it.
+
+        ⚠️ Not member.save(): a restart raises the tally on the member before
+        it pulls, and drops it again by failing. Saved here, every failed
+        pull would count as a restart, and use up the retries of on-failure.
+        Never raises: a record is not worth a container.
+        """
+        try:
+            row = objects.Container.get_container_any_type(context,
+                                                           member.uuid)
+            row.healthcheck = dict(
+                row.healthcheck or {},
+                k8s_lifecycle=member.healthcheck['k8s_lifecycle'])
+            row.save(context)
+        except Exception as e:
+            LOG.warning('Could not record the image pull of %(uuid)s: '
+                        '%(err)s', {'uuid': member.uuid, 'err': e})
+
+    def _image_size(self, ref):
+        """The size of an image in bytes, as kubelet reports it, or None."""
+        try:
+            response = self.image_stub.ImageStatus(
+                api_pb2.ImageStatusRequest(image=api_pb2.ImageSpec(image=ref)))
+            return int(response.image.size) or None
+        except Exception as e:
+            LOG.debug('Could not read the size of %(ref)s: %(err)s',
+                      {'ref': ref, 'err': e})
+            return None
 
     def _pull_image_ref(self, ref):
         # TODO(hongbin): add support for private registry

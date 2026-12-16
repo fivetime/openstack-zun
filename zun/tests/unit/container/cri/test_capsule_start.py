@@ -496,6 +496,6 @@ class DeleteDuringThePullTest(base.TestCase):
                                side_effect=delete_arrives):
             self.assertRaises(exception.CapsuleCreateAbandoned,
                               drv._create_container, mock.Mock(), capsule,
-                              mock.Mock(), [])
+                              mock.Mock(healthcheck=None), [])
 
         drv.runtime_stub.CreateContainer.assert_not_called()
