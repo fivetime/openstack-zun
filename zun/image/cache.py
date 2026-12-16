@@ -61,7 +61,9 @@ _STORING = 900
 
 Project = collections.namedtuple(
     'Project', 'host cache_project push_project username password')
-Found = collections.namedtuple('Found', 'ref host username password')
+# present: the tenant had it already, so that nothing was asked for its name.
+Found = collections.namedtuple('Found', 'ref host username password present',
+                               defaults=(False,))
 
 
 class Controller(object):
@@ -244,13 +246,16 @@ class ImageCache(object):
         reference = digest or tag or 'latest'
         key = '%s%s%s' % (image, '@' if digest else ':', reference)
         try:
-            found = self._find(project, container, repository, reference, key)
+            found, present = self._find(project, container, repository,
+                                        reference, key)
         except harbor.LoginRefused:
             # The robot's password was changed since it was last asked for.
             project = self._controller.project(project_id, fresh=True)
-            found = self._find(project, container, repository, reference, key)
+            found, present = self._find(project, container, repository,
+                                        reference, key)
         yield Found('%s/%s@%s' % (project.host, repository, found),
-                    project.host, project.username, project.password)
+                    project.host, project.username, project.password,
+                    present)
         if self._policy(container) == 'never':
             return
         dbapi.set_image_digest(zun_context.get_admin_context(), project_id,
@@ -276,7 +281,7 @@ class ImageCache(object):
                          'err': e})
 
     def _find(self, project, container, repository, reference, key):
-        """The digest of the manifest to run."""
+        """The digest of the manifest to run, and whether it was present."""
         client = self._client(project)
         policy = self._policy(container)
         if policy != 'always':
@@ -289,18 +294,18 @@ class ImageCache(object):
                         client.is_cached(owner, path, recorded) or
                         not timeutils.is_older_than(pulled_at, _STORING)):
                     raise exception.ImageNotFound(image=container.image)
-                return recorded
+                return recorded, True
             if recorded:
                 try:
                     return client.platform_digest(
                         repository, recorded, self._architecture,
-                        self._variant)
+                        self._variant), True
                 except exception.ImageNotFound:
                     LOG.info('%(image)s is gone as %(digest)s, and is '
                              'pulled by its name again',
                              {'image': key, 'digest': recorded})
         return client.platform_digest(
-            repository, reference, self._architecture, self._variant)
+            repository, reference, self._architecture, self._variant), False
 
 
 _cache = None

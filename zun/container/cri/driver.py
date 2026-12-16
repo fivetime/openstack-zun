@@ -1881,19 +1881,24 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
             raise exception.InvalidValue(
                 _('since must be an epoch second or an ISO 8601 time'))
 
-    def _pull_image(self, context, container, cached=False):
+    def _pull_image(self, context, container, cached=False, on_found=None):
         """Pull a container's image. Returns what the node knows it by.
 
         cached: through the tenant's project in Harbor, when there is one.
+        on_found: called before the pull, with whether the tenant has the
+        image already.
         """
+        on_found = on_found or (lambda present: None)
         try:
             images = image_cache.get() if cached else None
             if images is None:
                 ref, auth = container.image, self._pull_auth(container)
+                on_found(False)
                 self._pull_image_ref(ref, auth)
                 return ref
             with images.locate(
                     container, self._pull_registry(container)) as found:
+                on_found(found.present)
                 self._pull_image_ref(found.ref, api_pb2.AuthConfig(
                     username=found.username, password=found.password,
                     server_address='https://' + found.host))
@@ -1913,13 +1918,27 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
 
         Returns what the node knows the image by.
         """
-        _note_lifecycle(member, restart=True, pulling_at=time.time())
-        # Before the pull: one that takes minutes is what an owner wonders
-        # about while it lasts.
-        self._save_lifecycle(context, member)
+        started = time.time()
+        present = None
+
+        def on_found(was_present):
+            nonlocal present
+            present = was_present
+            if not present:
+                _note_lifecycle(member, pulling_at=started)
+            # Before the pull: one that takes minutes is what an owner
+            # wonders about while it lasts.
+            self._save_lifecycle(context, member)
+
+        _note_lifecycle(member, restart=True)
         try:
-            ref = self._pull_image(context, member, cached=True)
+            ref = self._pull_image(context, member, cached=True,
+                                   on_found=on_found)
         except Exception as e:
+            if present is None and (
+                    member.image_pull_policy or '').lower() != 'never':
+                # Looked for in vain. With Never nobody looked.
+                _note_lifecycle(member, pulling_at=started)
             record = member.healthcheck['k8s_lifecycle']
             _note_lifecycle(
                 member,
@@ -1930,7 +1949,9 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
                     e, reasons.IMAGE_NOT_PULLED)))
             self._save_lifecycle(context, member)
             raise
-        _note_lifecycle(member, pulled_at=time.time())
+        # As of a kubelet, which does not say it pulled what was present.
+        _note_lifecycle(member, **{
+            'present_at' if present else 'pulled_at': time.time()})
         size = self._image_size(ref)
         if size:
             _note_lifecycle(member, image_size=size)

@@ -17,6 +17,7 @@ large the image is, and when it created the container. Whoever reports a
 capsule as a pod reads the same from here.
 """
 
+import contextlib
 from unittest import mock
 
 import grpc
@@ -25,6 +26,7 @@ from zun.common import exception
 from zun.compute import reasons
 from zun.container.cri import driver as cri_driver
 from zun.criapi import api_pb2
+from zun.image import cache as image_cache
 from zun.tests import base
 
 
@@ -126,6 +128,53 @@ class LifecycleRecordTest(base.TestCase):
         self.assertEqual({'restarts': 2},
                          self.row.healthcheck['k8s_probe_state'])
         self.member.save.assert_not_called()
+
+    def _with_cache(self, present, policy, error=None):
+        self.member.image_pull_policy = policy
+        self.member.registry = None
+        images = mock.Mock()
+
+        @contextlib.contextmanager
+        def locate(container, registry):
+            self.now += 1
+            if error:
+                raise error
+            yield image_cache.Found('h/p/nginx@sha256:1', 'h', 'me', 'pw',
+                                    present)
+        images.locate = locate
+        p = mock.patch.object(image_cache, 'get', return_value=images)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_an_image_the_tenant_has_is_not_pulled(self):
+        # kubelet says "already present on machine", and no Pulling.
+        self._with_cache(True, 'ifnotpresent')
+        self.member.healthcheck = {'k8s_lifecycle': {'pulled_at': 2.0}}
+        self._create()
+        self.assertNotIn('pulling_at', self.row_during_pull)
+        self.assertEqual({'present_at': 1003.5, 'image_size': 4096,
+                          'created_at': 1003.5}, self._record())
+
+    def test_an_image_the_tenant_does_not_have(self):
+        for policy in ('always', 'ifnotpresent', None):
+            self.now = 1000.0
+            self._with_cache(False, policy)
+            self._create()
+            self.assertEqual({'pulling_at': 1000.0}, self.row_during_pull)
+            self.assertEqual({'pulling_at': 1000.0, 'pulled_at': 1003.5,
+                              'image_size': 4096, 'created_at': 1003.5},
+                             self._record())
+
+    def test_not_found_was_looked_for_unless_never(self):
+        for policy, looked in (('always', True), ('ifnotpresent', True),
+                               ('never', False)):
+            self.now = 1000.0
+            self._with_cache(False, policy,
+                             exception.ImageNotFound(image='nginx:1'))
+            self.assertRaises(exception.ImageNotFound, self._create)
+            record = self.row.healthcheck['k8s_lifecycle']
+            self.assertEqual(looked, 'pulling_at' in record, policy)
+            self.assertEqual(1001.0, record['pull_failed_at'])
 
     def test_the_next_run_starts_over_but_keeps_the_failures(self):
         failures = {'pull_failed_total': 2, 'pull_failed_at': 900.0,

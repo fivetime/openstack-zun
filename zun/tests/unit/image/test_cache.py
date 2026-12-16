@@ -113,6 +113,21 @@ class LocateTest(db_base.DbTestCase):
         # What Never then runs is what Always pulled last.
         self.assertIn(D2, self._pull('never'))
 
+    def test_whether_the_tenant_had_it(self):
+        def present(policy):
+            with self.images.locate(
+                    mock.Mock(image='ghcr.io/org/app:v1', project_id='p',
+                              image_pull_policy=policy)) as found:
+                return found.present
+        self.assertEqual(
+            [False, True, True, False],
+            [present(policy) for policy in (
+                'ifnotpresent', 'ifnotpresent', 'never', 'always')])
+        # Recorded, but gone: it is pulled again.
+        self.client.platform_digest.side_effect = [
+            exception.ImageNotFound(image='x'), D2]
+        self.assertFalse(present('ifnotpresent'))
+
     def test_if_not_present(self):
         self._pull('ifnotpresent')
         self.assertEqual(['v1'], self._asked())
