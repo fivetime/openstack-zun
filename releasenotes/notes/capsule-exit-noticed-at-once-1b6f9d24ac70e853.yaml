@@ -1,0 +1,10 @@
+---
+fixes:
+  - |
+    With the CRI driver, a capsule's container that ends by itself is noticed
+    within ``probe_check_interval`` seconds. It took the state sync up to two
+    rounds, of a minute each, to restart it.
+  - |
+    A capsule's container that was restarted after it ended has to pass its
+    startup and readiness probes again, and the other containers of the
+    capsule keep their probes while one is down.

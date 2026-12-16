@@ -27,7 +27,7 @@ from zun.criapi import api_pb2
 from zun.tests import base
 
 
-class BackOffTest(base.TestCase):
+class _OneMember(base.TestCase):
     """One member of a capsule, its runtime and its clock."""
 
     def setUp(self):
@@ -60,7 +60,8 @@ class BackOffTest(base.TestCase):
         self.member = mock.Mock(
             uuid='member-1', container_id='run-1', task_state=None,
             status=consts.RUNNING, status_detail=None, exit_code=None,
-            started_at=None, created_at=None, restart_policy={'Name': 'always'},
+            started_at=None, created_at=None,
+            restart_policy={'Name': 'always'},
             healthcheck={})
         self.capsule = mock.Mock(uuid='capsule-1', status=consts.RUNNING,
                                  task_state=None, containers=[self.member],
@@ -95,6 +96,9 @@ class BackOffTest(base.TestCase):
 
     def _record(self):
         return self.member.healthcheck['k8s_restart']
+
+
+class BackOffTest(_OneMember):
 
     def _probe_fails(self, kind='liveness'):
         self.assertEqual(consts.RUNNING, self.member.status)
@@ -228,3 +232,104 @@ class BackOffTest(base.TestCase):
         self.assertNotIn('ready', state)
         self.assertNotIn('last_restart_probe', state)
         self.assertEqual(1, state['liveness_failed_total'])
+
+
+class NoticedExitTest(_OneMember):
+    """A container that ends by itself is seen on the probes' clock.
+
+    The state sync looks once a minute, and needed two looks: the first only
+    wrote the exit down. A container was back after two minutes where kubelet
+    has it back at once.
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.driver.runtime_stub.ListContainers.side_effect = (
+            lambda request: api_pb2.ListContainersResponse(containers=[
+                api_pb2.Container(id=i) for i in self.ended]))
+
+    def _tick(self, seconds=2):
+        self.now += seconds
+        self.driver.check_probes(self.context, [self.capsule])
+
+    def _crash(self):
+        self._end(self.member.container_id)
+
+    def test_back_at_once_and_then_after_its_wait(self):
+        self._crash()
+        self._tick()
+        self.assertEqual([10002.0], self.starts)
+        self.assertEqual(consts.RUNNING, self.member.status)
+        self._crash()
+        self._tick()
+        # Told from the first look, not once the wait is over.
+        self.assertEqual(consts.STOPPED, self.member.status)
+        self.assertEqual('exit:137', self.member.status_detail)
+        self.assertEqual(10012.0, self._record()['back_off_until'])
+        for _ in range(4):
+            self._tick()
+        self.assertEqual([10002.0, 10012.0], self.starts)
+
+    def test_a_clean_end_under_on_failure_is_only_recorded(self):
+        self.member.restart_policy = {'Name': 'on-failure'}
+        self.exit_code = 0
+        self._crash()
+        self._tick()
+        self.assertEqual([], self.starts)
+        self.assertEqual('exit:0', self.member.status_detail)
+
+    def test_not_what_someone_else_has_in_hand(self):
+        self._crash()
+        for holder in (self.member, self.capsule):
+            holder.task_state = consts.CONTAINER_DELETING
+            self._tick()
+            self.assertEqual(consts.RUNNING, self.member.status)
+            holder.task_state = None
+        self.assertEqual([], self.starts)
+
+    def test_a_new_run_proves_itself_again(self):
+        self.member.healthcheck = {'k8s_probe_state': {
+            'ready': True, 'startup_passed': True, 'liveness_next': 5.0,
+            'restarts': 2, 'liveness_failed_total': 7}}
+        self._crash()
+        self._tick()
+        self.assertEqual(
+            {'restarts': 3, 'liveness_failed_total': 7},
+            self.member.healthcheck['k8s_probe_state'])
+
+    def test_the_other_members_keep_their_probes(self):
+        other = mock.Mock(uuid='member-2', container_id='other',
+                          status=consts.RUNNING, healthcheck={},
+                          status_detail=None)
+        self.capsule.containers.append(other)
+        self._crash()
+        self._tick()
+        self._crash()
+        self._tick()
+        self.assertEqual(consts.STOPPED, self.member.status)
+        # As the sync leaves a capsule with a member down.
+        self.capsule.status = consts.STOPPED
+        with mock.patch.object(self.driver, '_check_probes') as check:
+            self._tick()
+        check.assert_called_once_with(self.context, self.capsule, other)
+
+    def test_a_sidecar_is_not_restarted_once_the_pod_is_done(self):
+        self.member.status = consts.STOPPED
+        self.member.status_detail = 'exit:0'
+        self.member.exit_code = 0
+        self.member.restart_policy = {'Name': 'on-failure'}
+        sidecar = mock.Mock(
+            uuid='member-1', container_id='side', status=consts.RUNNING,
+            status_detail=None, restart_policy={'Name': 'always'},
+            healthcheck={}, task_state=None)
+        self.capsule.init_containers = [sidecar]
+        self._end('side')
+        self._tick()
+        self.assertEqual([], self.starts)
+
+    def test_a_runtime_that_does_not_answer_stops_nothing(self):
+        self.driver.runtime_stub.ListContainers.side_effect = (
+            Exception('gone'))
+        with mock.patch.object(self.driver, '_check_probes') as check:
+            self._tick()
+        check.assert_called_once()

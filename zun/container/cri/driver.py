@@ -3250,6 +3250,7 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
             sidecars = _sidecars_of(capsule) if aggregate else []
 
             changed = False
+            moved = False
             running = 0
             counted = 0
             for index, container in enumerate(list(members) + sidecars):
@@ -3308,7 +3309,11 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
                              "%(new)s",
                              {'id': container.container_id,
                               'old': old_status, 'new': container.status})
-                    container.save(context)
+                    if container.save(context, if_unmoved=True) is False:
+                        # The probes' round acted on it since this one read
+                        # it, and knows better; so for the capsule.
+                        moved = True
+                        break
                     changed = True
                 elif container.started_at != old_started:
                     # Learned without a state change -- a running container
@@ -3316,7 +3321,7 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
                     # be re-read and re-lost every sweep.
                     container.save(context)
 
-            if capsule.status == consts.REBUILDING:
+            if capsule.status == consts.REBUILDING or moved:
                 continue
 
             if not counted or not aggregate:
@@ -3396,16 +3401,19 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
         every probe ran at that interval whatever periodSeconds said, so a
         five-second liveness check took a minute to notice anything.
         """
+        exited = self._exited_containers() if capsules else set()
         for capsule in capsules:
-            if capsule.status in (consts.RUNNING, consts.STOPPED):
-                try:
-                    self._end_back_offs(context, capsule)
-                except Exception as e:
-                    LOG.warning("Could not restart what waits in capsule "
-                                "%(uuid)s: %(err)s",
-                                {'uuid': capsule.uuid, 'err': e})
-            if capsule.status != consts.RUNNING:
+            # Stopped too: a capsule is as soon as one member is down, which
+            # can be for minutes, and the others go on running beside it.
+            if capsule.status not in (consts.RUNNING, consts.STOPPED):
                 continue
+            try:
+                self._notice_exits(context, capsule, exited)
+                self._end_back_offs(context, capsule)
+            except Exception as e:
+                LOG.warning("Could not look after the restarts of capsule "
+                            "%(uuid)s: %(err)s",
+                            {'uuid': capsule.uuid, 'err': e})
             sidecars = _sidecars_of(capsule)
             for container in list(capsule.containers) + sidecars:
                 if container.status != consts.RUNNING:
@@ -3508,6 +3516,38 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
             state['last_restart_probe'] = kind
         return state
 
+    def _exited_containers(self):
+        """The ids of every container on this node that has ended.
+
+        Asked once a round for the whole node, as kubelet does, rather than
+        once for every container.
+        """
+        try:
+            listed = self.runtime_stub.ListContainers(
+                api_pb2.ListContainersRequest(filter=api_pb2.ContainerFilter(
+                    state=api_pb2.ContainerStateValue(
+                        state=api_pb2.CONTAINER_EXITED))))
+            return {item.id for item in listed.containers}
+        except Exception as e:
+            # The state sync still comes by.
+            LOG.warning('Could not ask which containers have ended: %s', e)
+            return set()
+
+    def _notice_exits(self, context, capsule, exited):
+        """Record the members that ended, and restart those that are to be.
+
+        Left to the state sync, an exit was seen up to a minute late and
+        acted on a minute after that.
+        """
+        found = [m for m in self._members_to_restart(capsule)
+                 if m.status == consts.RUNNING and m.container_id in exited]
+        self._restart_members(
+            context, capsule, found,
+            lambda m: self._note_exit(context, m) and
+            # Asked again: the exit can be the one that finished the pod.
+            m in self._members_to_restart(capsule) and
+            self._restart_on_exit(context, capsule, m))
+
     def _end_back_offs(self, context, capsule):
         """Restart the members of a capsule whose wait is over.
 
@@ -3515,12 +3555,24 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
         first waits are 10, 20 and 40 seconds.
         """
         now = time.time()
-        mains = list(capsule.containers or [])
-        due = [m for m in mains + _sidecars_of(capsule)
+        due = [m for m in self._members_to_restart(capsule)
                if m.status == consts.STOPPED and
                (m.status_detail or '').startswith('exit:') and
                0 < (_restart_record(m).get('back_off_until') or 0) <= now]
-        if not due:
+        self._restart_members(
+            context, capsule, due,
+            lambda m: self._restart_on_exit(context, capsule, m))
+
+    def _members_to_restart(self, capsule):
+        mains = list(capsule.containers or [])
+        sidecars = _sidecars_of(capsule)
+        if sidecars and self._mains_finished(mains):
+            # The sync stops these, and they are not to come back.
+            return mains
+        return mains + sidecars
+
+    def _restart_members(self, context, capsule, members, restart):
+        if not members:
             return
         with lockutils.lock(capsule.uuid,
                             lock_file_prefix=consts.NAME_PREFIX):
@@ -3533,15 +3585,38 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
             if (fresh.task_state is not None or
                     fresh.status not in (consts.RUNNING, consts.STOPPED)):
                 return
-            restarted = [self._restart_on_exit(context, capsule, m)
-                         for m in due]
+            restarted = [restart(m) for m in members]
             if (any(restarted) and capsule.status == consts.STOPPED and
-                    all(m.status == consts.RUNNING for m in mains)):
-                # Left to the sync, the capsule would read as stopped, and
-                # go without its probes, for up to a minute.
+                    all(m.status == consts.RUNNING
+                        for m in capsule.containers)):
+                # Left to the sync, the capsule would read as stopped for up
+                # to a minute more.
                 capsule.status = consts.RUNNING
                 capsule.status_reason = None
                 capsule.save(context)
+
+    def _note_exit(self, context, member):
+        """Put on record that a member ended. False when it is not so now."""
+        with lockutils.lock(member.uuid,
+                            lock_file_prefix=consts.NAME_PREFIX):
+            try:
+                fresh = objects.Container.get_container_any_type(
+                    context, member.uuid)
+            except exception.ContainerNotFound:
+                return False
+            if (fresh.task_state is not None or
+                    fresh.status != consts.RUNNING or
+                    fresh.container_id != member.container_id):
+                return False
+            member.status_detail = None
+            self._record_exit(member)
+            if not member.status_detail:
+                return False
+            member.status = consts.STOPPED
+            member.save(context)
+        LOG.info("Container %(uuid)s ended (%(detail)s)",
+                 {'uuid': member.uuid, 'detail': member.status_detail})
+        return True
 
     @staticmethod
     def _probe_due(state, kind, probe, container, now):
@@ -3935,10 +4010,9 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
             self._stop_if_abandoned(capsule)
             volumes = volumes_of(member)
             healthcheck = dict(member.healthcheck or {})
-            state = dict(healthcheck.get('k8s_probe_state') or {})
-            state['restarts'] = _restart_count(member) + 1
-            state.pop('last_restart_probe', None)
-            healthcheck['k8s_probe_state'] = state
+            healthcheck['k8s_probe_state'] = dict(
+                _probe_history(healthcheck.get('k8s_probe_state')),
+                restarts=_restart_count(member) + 1)
             member.healthcheck = healthcheck
             self._create_container(context, capsule, member, volumes)
             member.status = consts.RUNNING
@@ -4002,9 +4076,12 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
                     context, container.uuid)
             except exception.ContainerNotFound:
                 return False
-            for current in (fresh_capsule, fresh):
+            for current, allowed in (
+                    # Stopped when another of its members is down.
+                    (fresh_capsule, (consts.RUNNING, consts.STOPPED)),
+                    (fresh, (consts.RUNNING,))):
                 if (current.task_state is not None or
-                        current.status != consts.RUNNING):
+                        current.status not in allowed):
                     LOG.info('Not restarting container %(id)s for its '
                              'probe: %(uuid)s is %(status)s/%(task)s now',
                              {'id': container.container_id,
@@ -4057,11 +4134,12 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
         # attempt number, and it reads it back off the container.
         restarts = _restart_count(container) + 1
         healthcheck = dict(container.healthcheck or {})
-        state = dict(healthcheck.get('k8s_probe_state') or {})
-        state['restarts'] = restarts
+        # The new run has passed no probe yet: kept, it was ready, and past
+        # its startup probe, for what the run before it had done.
+        state = dict(_probe_history(healthcheck.get('k8s_probe_state')),
+                     restarts=restarts)
         # A probe restart names its probe once this returns; one that had to
         # wait was stopped for its probe earlier, and that is on record.
-        state.pop('last_restart_probe', None)
         last = _restart_record(container).get('last_termination') or {}
         if last.get('container_id') == old_id and last.get('probe'):
             state['last_restart_probe'] = last['probe']

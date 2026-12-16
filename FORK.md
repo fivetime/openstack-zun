@@ -1515,6 +1515,10 @@ Zun→Kata direct-volume 通道,见 DESIGN §8.2 P3)。
   - 每次拉取都重新读库,重启也是,改密码后下次生效。被引用的 registry 删不掉(外键,409)。
   - ⚠️ 只发给 `domain` 对应的仓库,镜像在别的仓库就匿名拉。`server_address` 必须写成 URL:containerd 拿它的 host 比对,裸域名比不上会把凭据丢掉;Docker Hub 要写 `registry-1.docker.io`。
   - 认证失败归为 "The image could not be pulled: access was denied"。
+- **胶囊容器自己退出后立即发现(2026-12-16):** 原来靠 60 秒一次的巡检,而且第一轮只把退出写进库、第二轮才重启,测试床实测第一次重启要等约 2 分钟(kubelet 是马上),期间也没有 `back_off_until`。现在探针那个周期任务(默认 2 秒)每轮问一次 CRI 本节点所有已退出的容器(和 kubelet 的 relist 一样,一次调用),发现后记下退出、按退避重启。巡检仍在,作为兜底。
+  - 巡检写状态时带 `if_unmoved`:它读记录之后别人已经处理过的,不再用旧状态覆盖。
+  - 主容器都结束后,等待中的 sidecar 不再重启。
+  - **一并修了:** ①容器重启后探针状态从头开始(原来沿用上一次运行的 `ready` 和 `startup_passed`,刚重启就算就绪、启动探针被跳过);②胶囊里一个容器停着时,其他容器的探针照常跑(原来胶囊是 `Stopped` 就全部跳过,有了退避会停到 5 分钟)。
 
 ## 八、验证
 
