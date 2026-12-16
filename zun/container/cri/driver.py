@@ -673,6 +673,77 @@ def _restart_count(container):
         return 0
 
 
+#: How much of a failed probe's output is kept: kubelet's own limit
+#: (maxReadLength in pkg/probe/exec), so an event built from it reads the
+#: same as one kubelet would have recorded.
+PROBE_OUTPUT_MAX = 10 * 1024
+
+#: The most a failed probe's output may take once stored. The state sits in
+#: the healthcheck column, a 64 KiB TEXT, as JSON, which writes everything
+#: outside ASCII as a six-byte escape: 10 KiB of Chinese, or of bytes that
+#: are not UTF-8, would be 20 to 60 KiB there, and one kind's output could
+#: overflow the row. Three kinds at this size leave room for the rest.
+PROBE_OUTPUT_STORED_MAX = 16 * 1024
+
+#: What a probe's failures leave in its state for whoever reports them,
+#: per kind. Neither a success nor a restart clears these.
+PROBE_HISTORY_SUFFIXES = ('_failed_total', '_last_output',
+                          '_last_errored', '_last_failed_at')
+
+
+def _probe_history(state):
+    """The part of a probe state that outlives a restart.
+
+    Everything else -- the consecutive counts, the schedule, whether the
+    startup probe passed -- belongs to the container that was replaced.
+    Which probe caused a restart is not kept either: the path that
+    restarts for a probe says so itself, and any other restart makes it
+    stale.
+    """
+    return {key: value for key, value in (state or {}).items()
+            if key.endswith(PROBE_HISTORY_SUFFIXES)}
+
+
+def _bounded_output(text):
+    """text, cut from the end to fit PROBE_OUTPUT_STORED_MAX as JSON.
+
+    Only output well outside ASCII is cut: 10 KiB of ASCII is stored as
+    kubelet has it.
+    """
+    if len(json.dumps(text)) <= PROBE_OUTPUT_STORED_MAX:
+        return text
+    low, high = 0, len(text)
+    while low < high:
+        middle = (low + high + 1) // 2
+        if len(json.dumps(text[:middle])) <= PROBE_OUTPUT_STORED_MAX:
+            low = middle
+        else:
+            high = middle - 1
+    return text[:low]
+
+
+def _go_duration(seconds):
+    """A whole number of seconds as Go's time.Duration prints it."""
+    seconds = int(seconds)
+    if seconds < 60:
+        return '%ds' % seconds
+    minutes, seconds = divmod(seconds, 60)
+    if minutes < 60:
+        return '%dm%ds' % (minutes, seconds)
+    hours, minutes = divmod(minutes, 60)
+    return '%dh%dm%ds' % (hours, minutes, seconds)
+
+
+def _grpc_error_text(e):
+    """A runtime error in the words kubelet would have reported it with."""
+    code = getattr(e, 'code', None)
+    details = getattr(e, 'details', None)
+    if not (callable(code) and callable(details)):
+        return str(e)
+    name = ''.join(part.capitalize() for part in code().name.split('_'))
+    return 'rpc error: code = %s desc = %s' % (name, details())
+
+
 # The systemd property for each io.max key, for a sandbox on a slice.
 SYSTEMD_IO_PROPERTIES = (
     ('rbps', 'IOReadBandwidthMax'),
@@ -2051,8 +2122,10 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
         here is run again rather than failing the capsule, as kubelet does.
         """
         healthcheck = dict(member.healthcheck or {})
-        # A rebuild starts it over; only the tally carries across.
-        healthcheck['k8s_probe_state'] = {'restarts': _restart_count(member)}
+        # A rebuild starts it over; only the tallies carry across.
+        healthcheck['k8s_probe_state'] = dict(
+            _probe_history(healthcheck.get('k8s_probe_state')),
+            restarts=_restart_count(member))
         member.healthcheck = healthcheck
         failures = 0
         while True:
@@ -2068,7 +2141,7 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
             self._wait_to_retry(
                 context, capsule, sidecars, _init_backoff(failures),
                 _("Sidecar container %s did not start") % member.name)
-            self._discard_for_retry(member)
+            self._discard_for_retry(member, self._gave_up_probe(member))
 
     def _sidecar_started(self, context, capsule, member, sidecars):
         """Run a sidecar's startup probe until it passes or gives up.
@@ -2116,15 +2189,36 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
             delay -= step
         self._stop_if_abandoned(capsule)
 
-    def _discard_for_retry(self, member):
+    @staticmethod
+    def _gave_up_probe(member):
+        """'startup' when a sidecar's startup probe is why it is retried.
+
+        _sidecar_started saves the probe state before it gives up, so what
+        it saved says whether the probe reached its threshold or the
+        sidecar exited on its own.
+        """
+        healthcheck = member.healthcheck or {}
+        probe = (healthcheck.get('k8s_probes') or {}).get('startupProbe')
+        state = healthcheck.get('k8s_probe_state') or {}
+        if probe and not state.get('startup_passed'):
+            threshold = int(probe.get('failureThreshold') or 3)
+            if state.get('startup_failures', 0) >= threshold:
+                return 'startup'
+        return None
+
+    def _discard_for_retry(self, member, probe_kind=None):
         """Clear the way for a member's next attempt.
 
         A CRI container runs once. The next one is told the next attempt
         number, the same tally a restart keeps, so a pod reports it too.
+        probe_kind names the probe that caused this, when one did.
         """
         healthcheck = dict(member.healthcheck or {})
-        healthcheck['k8s_probe_state'] = {
-            'restarts': _restart_count(member) + 1}
+        state = dict(_probe_history(healthcheck.get('k8s_probe_state')),
+                     restarts=_restart_count(member) + 1)
+        if probe_kind:
+            state['last_restart_probe'] = probe_kind
+        healthcheck['k8s_probe_state'] = state
         member.healthcheck = healthcheck
         try:
             self.runtime_stub.StopContainer(
@@ -2161,9 +2255,10 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
                 if not self._restart_container(context, capsule, member):
                     continue
                 healthcheck = dict(member.healthcheck or {})
-                healthcheck['k8s_probe_state'] = {
-                    'restarts': _restart_count(member),
-                    'last_restart': time.time()}
+                healthcheck['k8s_probe_state'] = dict(
+                    _probe_history(healthcheck.get('k8s_probe_state')),
+                    restarts=_restart_count(member),
+                    last_restart=time.time())
                 member.healthcheck = healthcheck
                 member.status = consts.RUNNING
                 member.status_detail = None
@@ -2785,19 +2880,28 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
                 output.mark_truncated(stream)
         return output, exit_code
 
-    def _run_probe(self, container, probe):
+    def _run_probe(self, container, probe, outcome=None):
         """Run one probe. Returns True when it succeeds.
 
         Only exec probes arrive here: the caller rewrites httpGet, tcpSocket
         and gRPC into an exec against the container itself, because a probe
         cannot reach the container from anywhere else.
+
+        Given a dict as outcome, a failure fills in what kubelet would have
+        put in its event: 'output', and 'errored' when the probe could not
+        be run at all rather than failed. In kubelet's words throughout --
+        stdout then stderr, cut at 10 KiB; a timeout as a failure -- so an
+        event built from them cannot be told from kubelet's.
         """
+        if outcome is None:
+            outcome = {}
         exec_action = (probe or {}).get('exec') or {}
         cmd = exec_action.get('command')
         if not cmd:
             LOG.warning("Probe for container %s has no exec command; "
                         "treating it as failed rather than healthy",
                         container.container_id)
+            outcome.update(output='probe has no exec command', errored=True)
             return False
 
         # The probe's own timeout bounds the tenant's command; the deadline on
@@ -2806,15 +2910,30 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
         # exactly that leaves no room for the shell to start and reports a
         # failure for a container that answered — intermittently, which is
         # worse than never.
-        timeout = int(probe.get('timeoutSeconds') or 1) + CONF.probe_exec_overhead
+        probe_timeout = int(probe.get('timeoutSeconds') or 1)
+        timeout = probe_timeout + CONF.probe_exec_overhead
         try:
-            exit_code, _out, err = self._exec_in_container(
+            exit_code, out, err = self._exec_in_container(
                 container.container_id, list(cmd), timeout)
         except Exception as e:
             # An unreadable probe is a failed probe: reporting healthy here
             # would hide exactly the failure the probe exists to catch.
             LOG.debug("Probe for container %(id)s could not run: %(err)s",
                       {'id': container.container_id, 'err': e})
+            timed_out = isinstance(e, exception.Invalid) or (
+                isinstance(e, grpc.RpcError) and callable(
+                    getattr(e, 'code', None)) and
+                e.code() == grpc.StatusCode.DEADLINE_EXCEEDED)
+            if timed_out:
+                # kubelet counts a timeout as a failure, not an error, and
+                # gives the probe's own timeout, not the margin added here.
+                outcome.update(
+                    output='command timed out: "%s" timed out after %s' % (
+                        ' '.join(str(arg) for arg in cmd),
+                        _go_duration(probe_timeout)),
+                    errored=False)
+            else:
+                outcome.update(output=_grpc_error_text(e), errored=True)
             return False
 
         if exit_code != 0:
@@ -2822,6 +2941,9 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
                       "%(err)s",
                       {'id': container.container_id, 'code': exit_code,
                        'err': err[:200] if err else ''})
+            data = ((out or b'') + (err or b''))[:PROBE_OUTPUT_MAX]
+            outcome.update(output=data.decode('utf-8', 'replace'),
+                           errored=False)
         return exit_code == 0
 
     def reap_orphans(self, context, min_age, dry_run=False):
@@ -3103,8 +3225,10 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
                     if self._restart_for_probe(context, capsule, container):
                         # Counters cleared so the new container is judged on
                         # its own results; the restart tally is kept by the
-                        # restart itself.
-                        state = {'restarts': _restart_count(container)}
+                        # restart itself, the failure history by this.
+                        state = dict(_probe_history(state),
+                                     restarts=_restart_count(container),
+                                     last_restart_probe='startup')
                 self._save_probe_state(context, container, state)
                 return True
 
@@ -3135,8 +3259,10 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
                 if self._restart_for_probe(context, capsule, container):
                     # Counters cleared so the new container is judged on its
                     # own results; the restart tally is what tells anyone above
-                    # that this keeps happening.
-                    state = {'restarts': _restart_count(container)}
+                    # that this keeps happening, the failure history why.
+                    state = dict(_probe_history(state),
+                                 restarts=_restart_count(container),
+                                 last_restart_probe='liveness')
                 changed = True
 
         self._save_probe_state(context, container, state)
@@ -3178,8 +3304,14 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
         state[kind + '_next'] = now + max(period, 1)
 
     def _probe_passed(self, container, probe, state, kind):
-        """Run one probe and track consecutive results in state."""
-        ok = self._run_probe(container, probe)
+        """Run one probe and track its results in state.
+
+        Consecutive results decide; a failure also leaves what kubelet
+        would have put in an event for it, which nothing clears (see
+        PROBE_HISTORY_SUFFIXES).
+        """
+        outcome = {}
+        ok = self._run_probe(container, probe, outcome)
         fail_key, ok_key = kind + '_failures', kind + '_successes'
         if ok:
             state[fail_key] = 0
@@ -3188,6 +3320,12 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
             return state[ok_key] >= threshold
         state[ok_key] = 0
         state[fail_key] = state.get(fail_key, 0) + 1
+        state[kind + '_failed_total'] = (
+            state.get(kind + '_failed_total', 0) + 1)
+        state[kind + '_last_output'] = _bounded_output(
+            outcome.get('output', ''))
+        state[kind + '_last_errored'] = bool(outcome.get('errored'))
+        state[kind + '_last_failed_at'] = time.time()
         return False
 
     def _probe_failed_enough(self, probe, state, kind):
@@ -3338,6 +3476,7 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
                 healthcheck = dict(container.healthcheck or {})
                 state = dict(healthcheck.get('k8s_probe_state') or {})
                 state['restarts'] = _restart_count(container) + 1
+                state.pop('last_restart_probe', None)
                 healthcheck['k8s_probe_state'] = state
                 container.healthcheck = healthcheck
             elif not self._sandbox_alive(capsule.container_id):
@@ -3513,6 +3652,7 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
             healthcheck = dict(member.healthcheck or {})
             state = dict(healthcheck.get('k8s_probe_state') or {})
             state['restarts'] = _restart_count(member) + 1
+            state.pop('last_restart_probe', None)
             healthcheck['k8s_probe_state'] = state
             member.healthcheck = healthcheck
             self._create_container(context, capsule, member, volumes)
@@ -3582,6 +3722,8 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
         healthcheck = dict(container.healthcheck or {})
         state = dict(healthcheck.get('k8s_probe_state') or {})
         state['restarts'] = restarts
+        # A probe restart names its probe once this returns.
+        state.pop('last_restart_probe', None)
         healthcheck['k8s_probe_state'] = state
         container.healthcheck = healthcheck
 
