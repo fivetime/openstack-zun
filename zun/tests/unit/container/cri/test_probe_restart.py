@@ -19,6 +19,7 @@ restart is decided under the capsule's lock, which a delete holds for its
 whole length, on a fresh read.
 """
 
+import datetime
 import threading
 import time
 from unittest import mock
@@ -27,6 +28,7 @@ from zun.common import consts
 from zun.common import exception
 from zun.common import utils
 from zun.container.cri import driver as cri_driver
+from zun.criapi import api_pb2
 from zun.tests import base
 
 
@@ -35,6 +37,9 @@ class RestartForProbeTest(base.TestCase):
     def setUp(self):
         super().setUp()
         self.driver = cri_driver.CriDriver.__new__(cri_driver.CriDriver)
+        self.driver.runtime_stub = mock.Mock()
+        self.driver.runtime_stub.ContainerStatus.return_value = (
+            api_pb2.ContainerStatusResponse())
         self.capsule = mock.Mock(uuid='capsule-1')
         self.container = mock.Mock(uuid='member-1', container_id='cid')
         self.fresh = {
@@ -61,6 +66,43 @@ class RestartForProbeTest(base.TestCase):
         self.assertTrue(self._probe_restart())
         self.restart.assert_called_once_with(
             self.context, self.capsule, self.container)
+
+    def _runtime_says_started(self, when):
+        self.driver.runtime_stub = mock.Mock()
+        self.driver.runtime_stub.ContainerStatus.return_value = (
+            api_pb2.ContainerStatusResponse(status=api_pb2.ContainerStatus(
+                started_at=when * 10 ** 9)))
+
+    def test_the_new_run_has_its_own_start_time(self):
+        self.container.started_at = datetime.datetime(2026, 1, 1)
+        self._runtime_says_started(1800000000)
+        self.assertTrue(self._probe_restart())
+        self.assertEqual(
+            datetime.datetime.utcfromtimestamp(1800000000),
+            self.container.started_at)
+
+    def test_the_new_run_gets_its_initial_delay(self):
+        """Counted from the first run's start, the delay was long over.
+
+        A container slow to start was then probed, and killed, at once
+        after every restart.
+        """
+        now = int(time.time())
+        self.container.started_at = (
+            datetime.datetime.utcfromtimestamp(now - 3600))
+        self._runtime_says_started(now)
+        self.assertTrue(self._probe_restart())
+        self.assertFalse(self.driver._probe_due(
+            {}, 'liveness', {'initialDelaySeconds': 30}, self.container,
+            now + 5))
+
+    def test_a_restart_that_failed_keeps_the_start_time(self):
+        self.restart.return_value = False
+        self.container.started_at = datetime.datetime(2026, 1, 1)
+        self._runtime_says_started(1800000000)
+        self.assertFalse(self._probe_restart())
+        self.assertEqual(datetime.datetime(2026, 1, 1),
+                         self.container.started_at)
 
     def test_not_while_the_capsule_is_being_deleted(self):
         self.fresh['capsule-1'].task_state = consts.CONTAINER_DELETING

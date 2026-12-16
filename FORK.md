@@ -1504,6 +1504,7 @@ Zun→Kata direct-volume 通道,见 DESIGN §8.2 P3)。
   - 不加微版本、不动对象版本,同 `k8s_probe_state`。独立容器(Container API)不记,DaaS 的输出不变。
   - **一并修了:** 拉取超过 `cri_pull_timeout`(默认 30 分钟)或 containerd 中途断开时,gRPC 的报错里没有 pull 字样,租户看到的是 "The container could not be created",kubezun 不把它当拉镜像失败,不重试,Pod 直接 Failed。现在归为 "The image could not be pulled"。
   - **已知未做:** CRI 驱动不看 `image_pull_policy`,每次创建和重启都重新拉(等于 Always),registry 不通时已有镜像的容器也重启不了。
+- **探针重启后 `started_at` 记新的启动时间(2026-12-16):** liveness/startup 探针重启容器后,`started_at` 一直停在第一次启动的时间:巡检只有见过退出才重新读它,而这条路径上没有退出可见。后果有两个:kubezun 报的 startedAt 是旧的,也发不出 Started 事件(kubezun-dev 在测试床发现,重启 60 次没变);`initialDelaySeconds` 从它算起,重启后的容器没有启动宽限期,启动慢的应用一重启就被探、被杀,再也起不来。现在重启成功后立即从运行时读。
 
 ## 八、验证
 

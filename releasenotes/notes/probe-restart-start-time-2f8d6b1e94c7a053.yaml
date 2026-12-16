@@ -1,0 +1,8 @@
+---
+fixes:
+  - |
+    With the CRI driver, a capsule's container restarted for a failed probe
+    has its new start time in ``started_at``. It kept the time of its first
+    start, from which ``initialDelaySeconds`` is counted, so a restarted
+    container was probed at once and one that is slow to start was killed
+    again before it was ready.

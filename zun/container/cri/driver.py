@@ -3788,7 +3788,14 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
                               'status': current.status,
                               'task': current.task_state})
                     return False
-            return self._restart_container(context, capsule, container)
+            if not self._restart_container(context, capsule, container):
+                return False
+            # ⚠️ The sync reads it only after it saw an exit, and it sees none
+            # here. initialDelaySeconds is counted from it: left as it was,
+            # the new container was probed at once, and one slow to start was
+            # killed before it could be ready, every time. The caller saves.
+            self._record_start(container)
+            return True
 
     def _restart_container(self, context, capsule, container):
         """Replace a container in place, keeping its sandbox.
