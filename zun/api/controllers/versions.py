@@ -185,6 +185,8 @@ REST_API_VERSION_HISTORY = """REST API Version History:
     * 1.74 - A capsule container's command and args are a pod's: the
              image's ENTRYPOINT and CMD. Gated: an older version keeps
              both in place of the CMD.
+    * 1.75 - Add registry to a capsule's container: whose credential its
+             image is pulled with.
 
     ⚠️ The fields this fork adds are served to every caller rather than
     gated on the requested version: a client asking for 1.40 still receives
@@ -193,11 +195,11 @@ REST_API_VERSION_HISTORY = """REST API Version History:
     this list needs; they are not a promise that an older version behaves
     as it did before the field existed. Anything that must not change
     shape under an old client has to be gated where it is served, and of
-    these only 1.74 is.
+    these only 1.74 and 1.75 are.
 """
 
 BASE_VER = '1.1'
-CURRENT_MAX_VER = '1.74'
+CURRENT_MAX_VER = '1.75'
 
 
 class Version(object):

@@ -1511,6 +1511,10 @@ Zun→Kata direct-volume 通道,见 DESIGN §8.2 P3)。
   - 重启失败(例如镜像拉不到)也算一次,同样翻倍等待。
   - **一并修了:** 策略是 `Never` 的容器,探针失败后原来照样重启,现在停掉后不再启动,同 kubelet。
   - 独立容器(Container API)、init 容器、sandbox 重建不变。
+- **胶囊容器可以用凭据拉镜像(2026-12-16,API 1.75):** 模板的容器加 `registry`(名字或 UUID,只能是本项目的,管理员也一样),存进已有的 `registry_id`;CRI 的 PullImage 带上它的用户名密码。不动对象版本,不用迁移。
+  - 每次拉取都重新读库,重启也是,改密码后下次生效。被引用的 registry 删不掉(外键,409)。
+  - ⚠️ 只发给 `domain` 对应的仓库,镜像在别的仓库就匿名拉。`server_address` 必须写成 URL:containerd 拿它的 host 比对,裸域名比不上会把凭据丢掉;Docker Hub 要写 `registry-1.docker.io`。
+  - 认证失败归为 "The image could not be pulled: access was denied"。
 
 ## 八、验证
 

@@ -1,0 +1,6 @@
+---
+features:
+  - |
+    From API version 1.75 a container in a capsule template takes
+    ``registry``, the name or UUID of a registry of the same project. With
+    the CRI driver its image is pulled with the credential in it.

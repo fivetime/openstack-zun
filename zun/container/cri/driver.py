@@ -1880,7 +1880,7 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
 
     def _pull_image(self, context, container):
         try:
-            self._pull_image_ref(container.image)
+            self._pull_image_ref(container.image, self._pull_auth(container))
         except grpc.RpcError as e:
             # ⚠️ Says it was a pull. A call that ran out of time, or whose
             # runtime went away, does not: read by itself it became "could
@@ -2005,10 +2005,39 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
                       {'ref': ref, 'err': e})
             return None
 
-    def _pull_image_ref(self, ref):
-        # TODO(hongbin): add support for private registry
+    @staticmethod
+    def _pull_auth(container):
+        """The credential to pull a container's image with, or None.
+
+        Read from the database each time: a password changed since the last
+        pull counts from the next. Only for the host it belongs to, as
+        kubelet does; for any other the pull is anonymous.
+        """
+        registry_id = getattr(container, 'registry_id', None)
+        if not registry_id:
+            return None
+        # Found by id when the container was created, in its own project.
+        # The context here can be a sweep's, which has none.
+        registry = objects.Registry.get_by_id(
+            zun_context.get_admin_context(all_projects=True), registry_id)
+        if not registry.username:
+            return None
+        host = utils.registry_host(registry.domain)
+        if host != utils.image_registry_host(container.image):
+            LOG.warning('Pulling the image of %(uuid)s anonymously: its '
+                        'credential is for another registry, %(host)s',
+                        {'uuid': container.uuid, 'host': host})
+            return None
+        return api_pb2.AuthConfig(
+            username=registry.username, password=registry.password or '',
+            # ⚠️ As a URL: containerd compares its host, and reads none out
+            # of a bare name. It keeps the credential from a mirror.
+            server_address='https://' + host)
+
+    def _pull_image_ref(self, ref, auth=None):
         response = self.image_stub.PullImage(
-            api_pb2.PullImageRequest(image=api_pb2.ImageSpec(image=ref)))
+            api_pb2.PullImageRequest(image=api_pb2.ImageSpec(image=ref),
+                                     auth=auth))
         LOG.debug("image is pulled: %s", response)
 
     def _probe_helper_mount(self, container):

@@ -62,10 +62,10 @@ class LifecycleRecordTest(base.TestCase):
         self.addCleanup(p.stop)
 
         self.capsule = mock.Mock(uuid='capsule-1', container_id='sandbox',
-                                 runtime='kata')
+                                 runtime='kata', registry_id=None)
         self.member = mock.Mock(
             uuid='member-1', image='nginx:1', container_id='old',
-            runtime='kata',
+            runtime='kata', registry_id=None,
             healthcheck={'k8s_probe_state': {'restarts': 3}})
         # The row, which is another object than the one being worked on.
         self.row = mock.Mock(
@@ -173,3 +173,65 @@ class LifecycleRecordTest(base.TestCase):
                                       self.capsule, {}, start=False)
         self.assertEqual({}, self.capsule.healthcheck)
         self.read.assert_not_called()
+
+
+class PullCredentialTest(base.TestCase):
+    """Whose credential an image is pulled with, and who gets to see it."""
+
+    def setUp(self):
+        super().setUp()
+        self.driver = cri_driver.CriDriver.__new__(cri_driver.CriDriver)
+        self.driver.image_stub = mock.Mock()
+        self.registry = mock.Mock(domain='harbor.example.com',
+                                  username='me', password='secret')
+        p = mock.patch.object(cri_driver.objects.Registry, 'get_by_id',
+                              return_value=self.registry)
+        self.read = p.start()
+        self.addCleanup(p.stop)
+
+    def _auth(self, image, registry_id=7):
+        self.driver._pull_image(self.context, mock.Mock(
+            uuid='u', image=image, registry_id=registry_id))
+        request = self.driver.image_stub.PullImage.call_args[0][0]
+        return request.auth if request.HasField('auth') else None
+
+    def test_the_credential_goes_with_the_pull(self):
+        auth = self._auth('harbor.example.com/team/app:1')
+        self.assertEqual(
+            ('me', 'secret', 'https://harbor.example.com'),
+            (auth.username, auth.password, auth.server_address))
+
+    def test_not_to_another_registry(self):
+        for image in ('ghcr.io/team/app:1', 'team/app', 'app',
+                      'harbor.example.com:8443/team/app'):
+            self.assertIsNone(self._auth(image), image)
+
+    def test_docker_hub_by_any_of_its_names(self):
+        for domain in ('docker.io', 'https://index.docker.io/v1/',
+                       'registry-1.docker.io'):
+            self.registry.domain = domain
+            for image in ('team/app', 'docker.io/team/app'):
+                # The host containerd speaks to, which is what it compares.
+                self.assertEqual('https://registry-1.docker.io',
+                                 self._auth(image).server_address)
+
+    def test_a_changed_password_counts_from_the_next_pull(self):
+        self._auth('harbor.example.com/app')
+        self.registry.password = 'new'
+        self.assertEqual('new',
+                         self._auth('harbor.example.com/app').password)
+
+    def test_none_without_a_registry(self):
+        self.assertIsNone(self._auth('harbor.example.com/app', None))
+        self.read.assert_not_called()
+
+    def test_a_refused_credential_is_told_as_access_denied(self):
+        self.driver.image_stub.PullImage.side_effect = _RpcError(
+            grpc.StatusCode.UNKNOWN,
+            'failed to pull and unpack image: failed to resolve reference: '
+            'failed to authorize: 401 Unauthorized')
+        e = self.assertRaises(Exception, self._auth,        # noqa: H202
+                              'harbor.example.com/app')
+        self.assertEqual(reasons.IMAGE_DENIED,
+                         reasons.for_tenant(e, reasons.NOT_CREATED))
+        self.assertNotIn('secret', str(e))

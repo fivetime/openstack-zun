@@ -22,6 +22,7 @@ from oslo_log import log as logging
 from oslo_serialization import jsonutils
 from oslo_utils import strutils
 from oslo_utils import units
+from oslo_utils import uuidutils
 import pecan
 
 from zun.api.controllers import base
@@ -290,6 +291,29 @@ class CapsuleController(base.Controller):
         return resolved
 
     @staticmethod
+    def _find_registries(context, specs):
+        """Put the id of the registry each container names in its spec.
+
+        ⚠️ Of the caller's own project whoever asks, an administrator too:
+        the credential in it is used for the container.
+        """
+        found = {}
+        for spec in specs:
+            ident = spec.pop('registry', None)
+            if not ident:
+                continue
+            api_utils.version_check('registry', '1.75')
+            if ident not in found:
+                if uuidutils.is_uuid_like(ident):
+                    registry = objects.Registry.get_by_uuid(context, ident)
+                else:
+                    registry = objects.Registry.get_by_name(context, ident)
+                if registry.project_id != context.project_id:
+                    raise exception.RegistryNotFound(registry=ident)
+                found[ident] = registry.id
+            spec['registry_id'] = found[ident]
+
+    @staticmethod
     def _check_empty_dirs(volumes_spec):
         """Refuse an emptyDir larger than any that is made.
 
@@ -380,6 +404,7 @@ class CapsuleController(base.Controller):
                 policy.enforce(context, "capsule:create:privileged",
                                action="capsule:create:privileged")
                 break
+        self._find_registries(context, containers_spec + init_containers_spec)
         self._check_empty_dirs(volumes_spec)
         self._check_sub_paths(volumes_spec,
                               containers_spec + init_containers_spec)

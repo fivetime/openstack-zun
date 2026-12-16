@@ -628,6 +628,55 @@ class TestCapsuleController(api_base.FunctionalTest):
         self.assertEqual((None, ['/agnhost']),
                          member({'command': ['/agnhost']}, '1.73'))
 
+    def _post_with_registry(self, registry, version='1.75'):
+        params = json.dumps({'template': {
+            'kind': 'capsule', 'metadata': {'name': 'capsule-example'},
+            'spec': {'containers': [{'image': 'harbor.example.com/app',
+                                     'registry': registry}]}}})
+        return self.post(
+            '/v1/capsules/', params=params, expect_errors=True,
+            headers={'OpenStack-API-Version': 'container ' + version},
+            content_type='application/json')
+
+    def _registry(self, **kwargs):
+        registry = objects.Registry(self.context, **dict(
+            {'name': 'mine', 'domain': 'harbor.example.com',
+             'username': 'me', 'password': 'secret',
+             'project_id': self.context.project_id}, **kwargs))
+        registry.create(self.context)
+        return registry
+
+    @patch('zun.compute.api.API.container_create')
+    @patch('zun.network.neutron.NeutronAPI.get_available_network')
+    def test_a_container_names_the_registry_of_its_image(
+            self, mock_neutron_get_network, mock_container_create):
+        registry = self._registry()
+        for ident in (registry.uuid, 'mine'):
+            response = self._post_with_registry(ident)
+            self.assertEqual(202, response.status_int)
+            member = mock_container_create.call_args[0][1].containers[0]
+            self.assertEqual(registry.id, member.registry_id)
+            self.assertEqual(
+                registry.uuid,
+                response.json['containers'][0]['registry_id'])
+            self.assertNotIn('secret', response.text)
+
+    @patch('zun.compute.api.API.container_create')
+    @patch('zun.network.neutron.NeutronAPI.get_available_network')
+    def test_not_the_registry_of_another_project(
+            self, mock_neutron_get_network, mock_container_create):
+        registry = self._registry(project_id='another', name='theirs')
+        for ident in (registry.uuid, 'theirs', 'none-such'):
+            self.assertEqual(
+                404, self._post_with_registry(ident).status_int)
+        mock_container_create.assert_not_called()
+        self.assertEqual([], objects.Capsule.list(self.context))
+
+    def test_a_registry_takes_1_75(self):
+        self._registry()
+        self.assertEqual(
+            400, self._post_with_registry('mine', '1.74').status_int)
+
     @patch('zun.compute.api.API.container_create')
     @patch('zun.network.neutron.NeutronAPI.get_available_network')
     def test_create_capsule_bounds_and_mount_options(

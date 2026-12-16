@@ -832,6 +832,13 @@ capsule_security_context = {
     'additionalProperties': False,
 }
 
+container_registry = {
+    'type': ['string'],
+    'minLength': 2,
+    'maxLength': 255,
+    'pattern': '^[a-zA-Z0-9][a-zA-Z0-9_.-]+$'
+}
+
 capsule_containers_list = {
     'type': ['array'],
     'items': {
@@ -853,6 +860,7 @@ capsule_containers_list = {
             'readinessProbe': capsule_probe,
             'startupProbe': capsule_probe,
             'securityContext': capsule_security_context,
+            'registry': container_registry,
         },
         'additionalProperties': False,
         'required': ['image']
@@ -1053,11 +1061,4 @@ registry_username = {
 registry_password = {
     'type': ['string'],
     'minLength': 1,
-}
-
-container_registry = {
-    'type': ['string'],
-    'minLength': 2,
-    'maxLength': 255,
-    'pattern': '^[a-zA-Z0-9][a-zA-Z0-9_.-]+$'
 }

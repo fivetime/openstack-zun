@@ -215,6 +215,26 @@ def parse_image_name(image, driver=None, registry=None):
     return image_repo, image_tag
 
 
+# Where Docker Hub is spoken to, and the names it goes by.
+_DOCKER_HUB = 'registry-1.docker.io'
+_DOCKER_HUB_NAMES = ('docker.io', 'index.docker.io', _DOCKER_HUB)
+
+
+def registry_host(domain):
+    """The host, and port, a registry's domain names, however written."""
+    host = (domain or '').strip().lower()
+    host = host.split('://', 1)[-1].split('/', 1)[0]
+    return _DOCKER_HUB if host in _DOCKER_HUB_NAMES else host
+
+
+def image_registry_host(image):
+    """The host an image is pulled from, by docker's rule for its name."""
+    head, slash, _rest = (image or '').partition('/')
+    if slash and ('.' in head or ':' in head or head == 'localhost'):
+        return registry_host(head)
+    return _DOCKER_HUB
+
+
 def image_reference(repo, tag):
     """The one reference a repo and tag from parse_image_name stand for."""
     if not tag:

@@ -644,3 +644,12 @@ user documentation.
   ``args`` runs without the ``CMD``. Before 1.74 both went in place of the
   ``CMD``, one after the other, so an image with an ``ENTRYPOINT`` ran it
   with the ``command`` as arguments.
+
+1.75
+----
+
+  A container in a capsule template takes ``registry``: the name or UUID of
+  a registry of the same project, whose user name and password its image is
+  pulled with, as a container's does since 1.31. They are sent only to the
+  host in the ``domain`` of the registry, and read again for every pull, a
+  restart's included. A registry that a container names cannot be deleted.
