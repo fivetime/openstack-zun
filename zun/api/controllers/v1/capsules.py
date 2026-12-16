@@ -31,6 +31,7 @@ from zun.api.controllers.v1 import containers as container_controller
 from zun.api.controllers.v1.schemas import capsules as schema
 from zun.api.controllers.v1.schemas import parameter_types
 from zun.api.controllers.v1.views import capsules_view as view
+from zun.api.controllers import versions
 from zun.api import utils as api_utils
 from zun.api import validation
 from zun.api.validation import validators
@@ -50,6 +51,10 @@ from zun.volume import guest_volume
 
 CONF = zun.conf.CONF
 LOG = logging.getLogger(__name__)
+
+#: From this version a container's command and args are a pod's: the
+#: image's ENTRYPOINT and CMD. Before it both went in place of the CMD.
+POD_COMMAND_VERSION = versions.Version('', '', '', '1.74')
 
 
 def check_policy_on_capsule(capsule, action):
@@ -526,7 +531,16 @@ class CapsuleController(base.Controller):
             name = self._generate_name_for_capsule_container(new_capsule)
             container_dict['name'] = name
 
-            if container_dict.get('args') and container_dict.get('command'):
+            if pecan.request.version >= POD_COMMAND_VERSION:
+                # As in a pod: command takes the place of the image's
+                # ENTRYPOINT and args of its CMD, each on its own, and a
+                # command without args runs without the CMD too. The
+                # runtime is given them as they are (CRI command and args).
+                container_dict['entrypoint'] = (
+                    container_dict.pop('command', None) or None)
+                container_dict['command'] = (
+                    container_dict.pop('args', None) or None)
+            elif container_dict.get('args') and container_dict.get('command'):
                 container_dict['command'] = \
                     container_dict['command'] + container_dict['args']
                 container_dict.pop('args')

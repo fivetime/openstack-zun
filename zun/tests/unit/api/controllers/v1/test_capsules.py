@@ -596,6 +596,40 @@ class TestCapsuleController(api_base.FunctionalTest):
 
     @patch('zun.compute.api.API.container_create')
     @patch('zun.network.neutron.NeutronAPI.get_available_network')
+    def test_command_and_args_are_entrypoint_and_cmd_as_in_a_pod(
+            self, mock_neutron_get_network, mock_container_create):
+        # command takes the place of the image's ENTRYPOINT and args of its
+        # CMD, each on its own; from 1.74 on, as kubelet has them.
+        def member(spec, version='1.74'):
+            params = json.dumps({'template': {
+                'kind': 'capsule', 'metadata': {'name': 'capsule-example'},
+                'spec': {'containers': [dict(
+                    {'image': 'test', 'resources': {'requests': {
+                        'cpu': 1, 'memory': 1024}}}, **spec)]}}})
+            headers = {'OpenStack-API-Version': 'container ' + version}
+            self.assertEqual(202, self.post(
+                '/v1/capsules/', params=params, headers=headers,
+                content_type='application/json').status_int)
+            container = mock_container_create.call_args[0][1].containers[0]
+            # Empty and unset are the same to the runtime.
+            return container.entrypoint or None, container.command or None
+
+        both = {'command': ['/agnhost'], 'args': ['serve', '--port=5000']}
+        self.assertEqual((['/agnhost'], ['serve', '--port=5000']),
+                         member(both))
+        self.assertEqual((['/agnhost'], None),
+                         member({'command': ['/agnhost']}))
+        self.assertEqual((None, ['serve']), member({'args': ['serve']}))
+        self.assertEqual((None, None), member({}))
+        # Before 1.74 both were the image's CMD, after its ENTRYPOINT.
+        self.assertEqual(
+            (None, ['/agnhost', 'serve', '--port=5000']),
+            member(both, '1.73'))
+        self.assertEqual((None, ['/agnhost']),
+                         member({'command': ['/agnhost']}, '1.73'))
+
+    @patch('zun.compute.api.API.container_create')
+    @patch('zun.network.neutron.NeutronAPI.get_available_network')
     def test_create_capsule_bounds_and_mount_options(
             self, mock_neutron_get_network, mock_container_create):
         response = self._post_with_mount(

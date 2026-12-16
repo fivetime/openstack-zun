@@ -1,0 +1,14 @@
+---
+features:
+  - |
+    API 1.74: a container's ``command`` and ``args`` in a capsule template
+    are those of a pod. ``command`` takes the place of the image's
+    ``ENTRYPOINT`` and ``args`` of its ``CMD``, each on its own, and a
+    ``command`` without ``args`` runs without the ``CMD``.
+upgrade:
+  - |
+    A capsule created with an earlier version keeps the earlier behaviour:
+    ``command`` and ``args`` together take the place of the image's
+    ``CMD``, so an image with an ``ENTRYPOINT`` runs it with the
+    ``command`` as its arguments. Ask for 1.74 to run a pod's template as
+    a pod would.

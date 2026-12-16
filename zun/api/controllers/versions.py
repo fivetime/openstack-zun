@@ -182,6 +182,9 @@ REST_API_VERSION_HISTORY = """REST API Version History:
     * 1.73 - Add disk to the requests of a capsule's container, and
              subPath to its volumeMounts. readOnly of a volumeMount, taken
              and ignored until now, is applied.
+    * 1.74 - A capsule container's command and args are a pod's: the
+             image's ENTRYPOINT and CMD. Gated: an older version keeps
+             both in place of the CMD.
 
     ⚠️ The fields this fork adds are served to every caller rather than
     gated on the requested version: a client asking for 1.40 still receives
@@ -189,12 +192,12 @@ REST_API_VERSION_HISTORY = """REST API Version History:
     numbers above record when a field appeared, which is what a reader of
     this list needs; they are not a promise that an older version behaves
     as it did before the field existed. Anything that must not change
-    shape under an old client has to be gated where it is served, and none
-    of these are.
+    shape under an old client has to be gated where it is served, and of
+    these only 1.74 is.
 """
 
 BASE_VER = '1.1'
-CURRENT_MAX_VER = '1.73'
+CURRENT_MAX_VER = '1.74'
 
 
 class Version(object):

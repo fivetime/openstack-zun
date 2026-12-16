@@ -634,3 +634,13 @@ user documentation.
 
   ``readOnly`` of a ``volumeMounts`` entry was accepted and ignored. The
   mount is now read-only, whatever the version asked for.
+
+1.74
+----
+
+  A container's ``command`` and ``args`` in a capsule template are those
+  of a pod. ``command`` takes the place of the image's ``ENTRYPOINT`` and
+  ``args`` of its ``CMD``, each on its own; a ``command`` without
+  ``args`` runs without the ``CMD``. Before 1.74 both went in place of the
+  ``CMD``, one after the other, so an image with an ``ENTRYPOINT`` ran it
+  with the ``command`` as arguments.
