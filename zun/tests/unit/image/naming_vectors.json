@@ -1,0 +1,394 @@
+{
+  "comment": "Language-neutral vectors for package naming. Every implementation (relay, admission, gateway, Zun) must pass all of them. An entry with \"error\": true must be rejected.",
+  "registry": "harbor.example.com",
+  "project": "cache-0123456789abcdef0123456789abcdef",
+  "images": [
+    {
+      "input": "nginx",
+      "host": "docker.io",
+      "repository": "library/nginx",
+      "tag": "",
+      "digest": "",
+      "relay_path": "docker.io/library/nginx",
+      "rewritten": "harbor.example.com/cache-0123456789abcdef0123456789abcdef/docker.io/library/nginx",
+      "restored": "docker.io/library/nginx"
+    },
+    {
+      "input": "nginx:1.27",
+      "host": "docker.io",
+      "repository": "library/nginx",
+      "tag": "1.27",
+      "digest": "",
+      "relay_path": "docker.io/library/nginx",
+      "rewritten": "harbor.example.com/cache-0123456789abcdef0123456789abcdef/docker.io/library/nginx:1.27",
+      "restored": "docker.io/library/nginx:1.27"
+    },
+    {
+      "input": "nginx:1.27@sha256:4bcff63911fcb4448bd4fdacec207030997caf25e9bea4045fa6c8c44de311d1",
+      "host": "docker.io",
+      "repository": "library/nginx",
+      "tag": "1.27",
+      "digest": "sha256:4bcff63911fcb4448bd4fdacec207030997caf25e9bea4045fa6c8c44de311d1",
+      "relay_path": "docker.io/library/nginx",
+      "rewritten": "harbor.example.com/cache-0123456789abcdef0123456789abcdef/docker.io/library/nginx:1.27@sha256:4bcff63911fcb4448bd4fdacec207030997caf25e9bea4045fa6c8c44de311d1",
+      "restored": "docker.io/library/nginx:1.27@sha256:4bcff63911fcb4448bd4fdacec207030997caf25e9bea4045fa6c8c44de311d1"
+    },
+    {
+      "input": "nginx@sha256:4bcff63911fcb4448bd4fdacec207030997caf25e9bea4045fa6c8c44de311d1",
+      "host": "docker.io",
+      "repository": "library/nginx",
+      "tag": "",
+      "digest": "sha256:4bcff63911fcb4448bd4fdacec207030997caf25e9bea4045fa6c8c44de311d1",
+      "relay_path": "docker.io/library/nginx",
+      "rewritten": "harbor.example.com/cache-0123456789abcdef0123456789abcdef/docker.io/library/nginx@sha256:4bcff63911fcb4448bd4fdacec207030997caf25e9bea4045fa6c8c44de311d1",
+      "restored": "docker.io/library/nginx@sha256:4bcff63911fcb4448bd4fdacec207030997caf25e9bea4045fa6c8c44de311d1"
+    },
+    {
+      "input": "bitnami/redis:7",
+      "host": "docker.io",
+      "repository": "bitnami/redis",
+      "tag": "7",
+      "digest": "",
+      "relay_path": "docker.io/bitnami/redis",
+      "rewritten": "harbor.example.com/cache-0123456789abcdef0123456789abcdef/docker.io/bitnami/redis:7",
+      "restored": "docker.io/bitnami/redis:7"
+    },
+    {
+      "input": "docker.io/nginx:1",
+      "host": "docker.io",
+      "repository": "library/nginx",
+      "tag": "1",
+      "digest": "",
+      "relay_path": "docker.io/library/nginx",
+      "rewritten": "harbor.example.com/cache-0123456789abcdef0123456789abcdef/docker.io/library/nginx:1",
+      "restored": "docker.io/library/nginx:1"
+    },
+    {
+      "input": "index.docker.io/library/nginx:1",
+      "host": "docker.io",
+      "repository": "library/nginx",
+      "tag": "1",
+      "digest": "",
+      "relay_path": "docker.io/library/nginx",
+      "rewritten": "harbor.example.com/cache-0123456789abcdef0123456789abcdef/docker.io/library/nginx:1",
+      "restored": "docker.io/library/nginx:1"
+    },
+    {
+      "input": "registry-1.docker.io/nginx",
+      "host": "docker.io",
+      "repository": "library/nginx",
+      "tag": "",
+      "digest": "",
+      "relay_path": "docker.io/library/nginx",
+      "rewritten": "harbor.example.com/cache-0123456789abcdef0123456789abcdef/docker.io/library/nginx",
+      "restored": "docker.io/library/nginx"
+    },
+    {
+      "input": "ghcr.io/org/app:v1",
+      "host": "ghcr.io",
+      "repository": "org/app",
+      "tag": "v1",
+      "digest": "",
+      "relay_path": "ghcr.io/org/app",
+      "rewritten": "harbor.example.com/cache-0123456789abcdef0123456789abcdef/ghcr.io/org/app:v1",
+      "restored": "ghcr.io/org/app:v1"
+    },
+    {
+      "input": "ghcr.io/org/team/app",
+      "host": "ghcr.io",
+      "repository": "org/team/app",
+      "tag": "",
+      "digest": "",
+      "relay_path": "ghcr.io/org/team/app",
+      "rewritten": "harbor.example.com/cache-0123456789abcdef0123456789abcdef/ghcr.io/org/team/app",
+      "restored": "ghcr.io/org/team/app"
+    },
+    {
+      "input": "ghcr.io/single",
+      "host": "ghcr.io",
+      "repository": "single",
+      "tag": "",
+      "digest": "",
+      "relay_path": "ghcr.io/single",
+      "rewritten": "harbor.example.com/cache-0123456789abcdef0123456789abcdef/ghcr.io/single",
+      "restored": "ghcr.io/single"
+    },
+    {
+      "input": "reg.example.com:5000/a/b:t",
+      "host": "reg.example.com:5000",
+      "repository": "a/b",
+      "tag": "t",
+      "digest": "",
+      "relay_path": "reg.example.com_5000/a/b",
+      "rewritten": "harbor.example.com/cache-0123456789abcdef0123456789abcdef/reg.example.com_5000/a/b:t",
+      "restored": "reg.example.com:5000/a/b:t"
+    },
+    {
+      "input": "10.0.0.5:5000/app@sha256:4bcff63911fcb4448bd4fdacec207030997caf25e9bea4045fa6c8c44de311d1",
+      "host": "10.0.0.5:5000",
+      "repository": "app",
+      "tag": "",
+      "digest": "sha256:4bcff63911fcb4448bd4fdacec207030997caf25e9bea4045fa6c8c44de311d1",
+      "relay_path": "10.0.0.5_5000/app",
+      "rewritten": "harbor.example.com/cache-0123456789abcdef0123456789abcdef/10.0.0.5_5000/app@sha256:4bcff63911fcb4448bd4fdacec207030997caf25e9bea4045fa6c8c44de311d1",
+      "restored": "10.0.0.5:5000/app@sha256:4bcff63911fcb4448bd4fdacec207030997caf25e9bea4045fa6c8c44de311d1"
+    },
+    {
+      "input": "harbor.example.com/cache-0123456789abcdef0123456789abcdef/ghcr.io/org/app:v1",
+      "host": "harbor.example.com",
+      "repository": "cache-0123456789abcdef0123456789abcdef/ghcr.io/org/app",
+      "tag": "v1",
+      "digest": "",
+      "relay_path": "harbor.example.com/cache-0123456789abcdef0123456789abcdef/ghcr.io/org/app",
+      "rewritten": "harbor.example.com/cache-0123456789abcdef0123456789abcdef/ghcr.io/org/app:v1",
+      "restored": "ghcr.io/org/app:v1"
+    },
+    {
+      "input": "harbor.example.com/tenant-push/app:1",
+      "host": "harbor.example.com",
+      "repository": "tenant-push/app",
+      "tag": "1",
+      "digest": "",
+      "relay_path": "harbor.example.com/tenant-push/app",
+      "rewritten": "harbor.example.com/tenant-push/app:1",
+      "restored": "harbor.example.com/tenant-push/app:1"
+    },
+    {
+      "input": "abc123",
+      "host": "docker.io",
+      "repository": "library/abc123",
+      "tag": "",
+      "digest": "",
+      "relay_path": "docker.io/library/abc123",
+      "rewritten": "harbor.example.com/cache-0123456789abcdef0123456789abcdef/docker.io/library/abc123",
+      "restored": "docker.io/library/abc123"
+    },
+    {
+      "input": "4bcff639",
+      "host": "docker.io",
+      "repository": "library/4bcff639",
+      "tag": "",
+      "digest": "",
+      "relay_path": "docker.io/library/4bcff639",
+      "rewritten": "harbor.example.com/cache-0123456789abcdef0123456789abcdef/docker.io/library/4bcff639",
+      "restored": "docker.io/library/4bcff639"
+    },
+    {
+      "input": "localhost/app",
+      "error": true
+    },
+    {
+      "input": "localhost:5000/app",
+      "error": true
+    },
+    {
+      "input": "[::1]:5000/app",
+      "error": true
+    },
+    {
+      "input": "reg_x.example.com/app",
+      "error": true
+    },
+    {
+      "input": "Ghcr.io/org/app",
+      "error": true
+    },
+    {
+      "input": "ghcr.io/Org/app",
+      "error": true
+    },
+    {
+      "input": "ghcr.io/org/app:",
+      "error": true
+    },
+    {
+      "input": "ghcr.io/org/app@sha256",
+      "error": true
+    },
+    {
+      "input": "ghcr.io/org//app",
+      "error": true
+    },
+    {
+      "input": "",
+      "error": true
+    },
+    {
+      "input": "sha256:4bcff63911fcb4448bd4fdacec207030997caf25e9bea4045fa6c8c44de311d1",
+      "error": true
+    },
+    {
+      "input": "4bcff63911fcb4448bd4fdacec207030997caf25e9bea4045fa6c8c44de311d1",
+      "error": true
+    },
+    {
+      "input": "4bcff63911fcb4448bd4fdacec207030997caf25e9bea4045fa6c8c44de311d1:latest",
+      "error": true
+    }
+  ],
+  "relay_paths": [
+    {
+      "input": "docker.io/nginx",
+      "host": "docker.io",
+      "repository": "library/nginx"
+    },
+    {
+      "input": "index.docker.io/library/nginx",
+      "host": "docker.io",
+      "repository": "library/nginx"
+    },
+    {
+      "input": "reg.example.com_5000/a/b",
+      "host": "reg.example.com:5000",
+      "repository": "a/b"
+    },
+    {
+      "input": "ghcr.io/o/manifests/app",
+      "host": "ghcr.io",
+      "repository": "o/manifests/app"
+    },
+    {
+      "input": "nginx/x",
+      "error": true
+    },
+    {
+      "input": "reg.example.com:5000/a",
+      "error": true
+    },
+    {
+      "input": "reg.example.com_0/a",
+      "error": true
+    },
+    {
+      "input": "reg.example.com_05000/a",
+      "error": true
+    },
+    {
+      "input": "reg.example.com_65536/a",
+      "error": true
+    },
+    {
+      "input": "localhost_5000/a",
+      "error": true
+    },
+    {
+      "input": "ghcr.io",
+      "error": true
+    }
+  ],
+  "prefixes": [
+    {
+      "input": "https://index.docker.io/v1/",
+      "output": "docker.io"
+    },
+    {
+      "input": "index.docker.io",
+      "output": "docker.io"
+    },
+    {
+      "input": "registry-1.docker.io/v2",
+      "output": "docker.io"
+    },
+    {
+      "input": "docker.io/nginx",
+      "output": "docker.io/library/nginx"
+    },
+    {
+      "input": "docker.io/me/app",
+      "output": "docker.io/me/app"
+    },
+    {
+      "input": "ghcr.io/org/",
+      "output": "ghcr.io/org"
+    },
+    {
+      "input": "https://reg.example.com:5000/a",
+      "output": "reg.example.com:5000/a"
+    },
+    {
+      "input": "",
+      "error": true
+    },
+    {
+      "input": "localhost",
+      "error": true
+    },
+    {
+      "input": "ghcr.io/Org",
+      "error": true
+    },
+    {
+      "input": "ghcr.io//x",
+      "error": true
+    },
+    {
+      "input": "reg.example.com_5000",
+      "error": true
+    },
+    {
+      "input": "ftp://x",
+      "error": true
+    }
+  ],
+  "matches": [
+    {
+      "prefixes": [
+        "ghcr.io",
+        "ghcr.io/org",
+        "ghcr.io/org/app"
+      ],
+      "image": "ghcr.io/org/app",
+      "match": 2
+    },
+    {
+      "prefixes": [
+        "ghcr.io",
+        "ghcr.io/org",
+        "ghcr.io/org/app"
+      ],
+      "image": "ghcr.io/org/app/sub",
+      "match": 2
+    },
+    {
+      "prefixes": [
+        "ghcr.io",
+        "ghcr.io/org",
+        "ghcr.io/org/app"
+      ],
+      "image": "ghcr.io/org/apple",
+      "match": 1
+    },
+    {
+      "prefixes": [
+        "ghcr.io",
+        "ghcr.io/org",
+        "ghcr.io/org/app"
+      ],
+      "image": "ghcr.io/organization/x",
+      "match": 0
+    },
+    {
+      "prefixes": [
+        "ghcr.io",
+        "ghcr.io/org",
+        "ghcr.io/org/app"
+      ],
+      "image": "quay.io/org/app",
+      "match": -1
+    },
+    {
+      "prefixes": [
+        "docker.io"
+      ],
+      "image": "docker.io/library/nginx",
+      "match": 0
+    },
+    {
+      "prefixes": [
+        "reg.example.com"
+      ],
+      "image": "reg.example.com:5000/a",
+      "match": -1
+    }
+  ]
+}
