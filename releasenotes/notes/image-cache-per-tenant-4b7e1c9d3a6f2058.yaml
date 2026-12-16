@@ -6,7 +6,10 @@ features:
     ``[image_cache]controller_url`` to the URL of an oci-omnirelay
     controller to turn this on. The ``imagePullPolicy`` of a container then
     has the effect its name says, judged by what Harbor has and not by what
-    is on the node, which other tenants share. Without the option, images are
+    is on the node, which other tenants share, so any tenant may set it and
+    the policy rule ``container:create:image_pull_policy`` is not asked for
+    capsules. Set the option for the API and for every node that runs
+    capsules, all of them with the ``cri`` driver. Without the option, images are
     pulled from where their names say, and always, as before.
 upgrade:
   - |

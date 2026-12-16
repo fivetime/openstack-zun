@@ -543,7 +543,12 @@ class CapsuleController(base.Controller):
         capsule_need_disk += self._disk_not_in_requests(
             volumes_spec, merged_containers_spec)
         for container_spec in merged_containers_spec:
-            if container_spec.get('image_pull_policy'):
+            # ⚠️ The rule keeps a tenant from running what another one pulled to
+            # the node, whose store they all share. With the image cache a
+            # policy is judged by the tenant's own project in Harbor, never
+            # by that store, so it is the tenant's to choose.
+            if (container_spec.get('image_pull_policy') and
+                    not CONF.image_cache.controller_url):
                 if not policy.enforce(
                         context, "container:create:image_pull_policy",
                         action="container:create:image_pull_policy",

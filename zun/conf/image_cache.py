@@ -29,6 +29,11 @@ tenant's images are cached in and the robot account to pull them with.
 When this is not set, nodes pull the images of capsules from the registry
 their names say, and the pull policy of a container has no effect: its image
 is always pulled.
+
+Set it for the API as well as for every node. The API then lets any tenant
+choose the pull policy of a capsule's container, which is safe only where all
+the nodes that run capsules use the ``cri`` capsule driver and this option:
+anything else judges the policy by the images on the node, which tenants share.
 """),
     cfg.StrOpt('cafile',
                help='CA bundle to verify the controller and Harbor with. The '

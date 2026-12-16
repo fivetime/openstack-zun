@@ -149,6 +149,38 @@ class TestCapsuleController(api_base.FunctionalTest):
         self.assertTrue(mock_container_create.called)
         self.assertTrue(mock_neutron_get_network.called)
 
+    def _pull_policy_stored(self, asked):
+        container = {'image': 'test'}
+        if asked:
+            container['imagePullPolicy'] = asked
+        response = self.post('/v1/capsules/', params=json.dumps(
+            {'template': {'kind': 'capsule',
+                          'metadata': {'name': 'capsule-example'},
+                          'spec': {'containers': [container]}}}),
+            content_type='application/json')
+        self.assertEqual(202, response.status_int)
+        capsule = objects.Capsule.get_by_uuid(self.context,
+                                              response.json['uuid'])
+        return capsule.containers[0].image_pull_policy
+
+    @patch('zun.compute.api.API.container_create')
+    @patch('zun.network.neutron.NeutronAPI.get_available_network')
+    def test_a_tenant_chooses_the_pull_policy_with_the_image_cache(
+            self, mock_network, mock_create):
+        self.assertFalse(self.context.is_admin)
+        CONF.set_override('controller_url', 'https://controller',
+                          group='image_cache')
+        for asked in ('never', 'ifnotpresent', 'always'):
+            self.assertEqual(asked, self._pull_policy_stored(asked))
+        self.assertEqual('always', self._pull_policy_stored(None))
+
+    @patch('zun.compute.api.API.container_create')
+    @patch('zun.network.neutron.NeutronAPI.get_available_network')
+    def test_the_pull_policy_is_for_admins_without_the_image_cache(
+            self, mock_network, mock_create):
+        # It would be judged by a store that all the tenants of a node share.
+        self.assertEqual('always', self._pull_policy_stored('never'))
+
     @patch('zun.compute.api.API.container_create')
     @patch('zun.network.neutron.NeutronAPI.get_available_network')
     def test_create_capsule_two_containers(self, mock_neutron_get_network,
