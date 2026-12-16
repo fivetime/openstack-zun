@@ -53,7 +53,7 @@ class RestartOnExitTest(base.TestCase):
         # exit before the sweep does and writes STOPPED, so that is the
         # ordinary shape; what matters is the mark, not the status.
         self.fresh = mock.Mock(status=consts.STOPPED, task_state=None,
-                               status_detail='exit:1')
+                               status_detail='exit:1', healthcheck={})
         # The fresh read must be the any-type getter: the sweep hands this
         # method capsule members (TYPE_CAPSULE_CONTAINER), and the typed
         # Container.get_by_uuid cannot see those -- it raised

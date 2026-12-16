@@ -724,6 +724,47 @@ def _note_lifecycle(member, restart=False, **facts):
     member.healthcheck = healthcheck
 
 
+def _restart_record(container):
+    """A copy of what a capsule member records of its restarts.
+
+    last_termination: the run that ended last. back_off: the seconds the
+    next restart has to wait after the end of the run before it, and
+    back_off_at: when that was set. back_off_until: there while the member
+    waits. Times are epoch seconds.
+    """
+    return dict((container.healthcheck or {}).get('k8s_restart') or {})
+
+
+def _set_restart_record(container, record):
+    container.healthcheck = dict(container.healthcheck or {},
+                                 k8s_restart=record)
+
+
+def _in_back_off(record, since, now):
+    """Whether a run that ended at `since` is still to be waited for.
+
+    kubelet's rule (client-go flowcontrol.Backoff): a run that ended more
+    than twice the longest wait after the last restart was a good one, and
+    the count starts over.
+    """
+    if not record.get('back_off'):
+        return False
+    if since - record['back_off_at'] > 2 * INIT_BACKOFF_MAX:
+        return False
+    return now - since < record['back_off']
+
+
+def _next_back_off(record, since, now):
+    """Set what the restart after this one has to wait."""
+    last = record.get('back_off')
+    if not last or since - record['back_off_at'] > 2 * INIT_BACKOFF_MAX:
+        record['back_off'] = INIT_BACKOFF_FIRST
+    else:
+        record['back_off'] = min(last * 2, INIT_BACKOFF_MAX)
+    record['back_off_at'] = now
+    record.pop('back_off_until', None)
+
+
 def _bounded_output(text):
     """text, cut from the end to fit PROBE_OUTPUT_STORED_MAX as JSON.
 
@@ -1564,6 +1605,9 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
             container.runtime = capsule.runtime
         if is_member:
             _note_lifecycle(container, created_at=time.time())
+            record = _restart_record(container)
+            if record.pop('back_off_until', None):
+                _set_restart_record(container, record)
         container.save(context)
 
         if not start:
@@ -1871,7 +1915,10 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
         self._save_lifecycle(context, member)
 
     def _save_lifecycle(self, context, member):
-        """Write a member's lifecycle record, and nothing else of it.
+        self._save_record(context, member, 'k8s_lifecycle')
+
+    def _save_record(self, context, member, key):
+        """Write one record in a member's healthcheck, and nothing else of it.
 
         ⚠️ Not member.save(): a restart raises the tally on the member before
         it pulls, and drops it again by failing. Saved here, every failed
@@ -1881,13 +1928,71 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
         try:
             row = objects.Container.get_container_any_type(context,
                                                            member.uuid)
-            row.healthcheck = dict(
-                row.healthcheck or {},
-                k8s_lifecycle=member.healthcheck['k8s_lifecycle'])
+            row.healthcheck = dict(row.healthcheck or {},
+                                   **{key: member.healthcheck[key]})
             row.save(context)
         except Exception as e:
-            LOG.warning('Could not record the image pull of %(uuid)s: '
-                        '%(err)s', {'uuid': member.uuid, 'err': e})
+            LOG.warning('Could not save %(key)s of %(uuid)s: %(err)s',
+                        {'key': key, 'uuid': member.uuid, 'err': e})
+
+    def _note_termination(self, member, probe=None):
+        """Record how the member's current run ended. Returns the record.
+
+        As kubelet reports it under lastState. probe names the probe it was
+        stopped for, when one was.
+        """
+        record = _restart_record(member)
+        last = record.get('last_termination') or {}
+        if last.get('container_id') != member.container_id:
+            last = {'container_id': member.container_id}
+            try:
+                st = self.runtime_stub.ContainerStatus(
+                    api_pb2.ContainerStatusRequest(
+                        container_id=member.container_id)).status
+                last['exit_code'] = int(st.exit_code)
+                last['reason'] = str(st.reason)
+                if st.started_at:
+                    last['started_at'] = st.started_at / 1e9
+                if st.finished_at:
+                    last['finished_at'] = st.finished_at / 1e9
+            except Exception as e:
+                LOG.debug('Could not read how %(id)s ended: %(err)s',
+                          {'id': member.container_id, 'err': e})
+        if probe:
+            last['probe'] = probe
+        record['last_termination'] = last
+        _set_restart_record(member, record)
+        return record
+
+    def _must_wait(self, context, member):
+        """Whether a member that ended is to stay down a while longer.
+
+        When not, what the restart after this one has to wait is set, and
+        saved before this one is tried: a restart that fails counts too.
+        """
+        before = _restart_record(member)
+        record = self._note_termination(member)
+        now = time.time()
+        since = (record['last_termination'].get('finished_at') or
+                 record.get('back_off_at') or now)
+        waits = _in_back_off(record, since, now)
+        if waits:
+            record['back_off_until'] = since + record['back_off']
+        else:
+            _next_back_off(record, since, now)
+        _set_restart_record(member, record)
+        if record != before:
+            self._save_record(context, member, 'k8s_restart')
+        return waits
+
+    def _wait_after_failure(self, context, member):
+        """Have a restart that failed tried again once its back-off is over."""
+        record = _restart_record(member)
+        since = ((record.get('last_termination') or {}).get('finished_at') or
+                 record['back_off_at'])
+        record['back_off_until'] = since + record['back_off']
+        _set_restart_record(member, record)
+        self._save_record(context, member, 'k8s_restart')
 
     def _image_size(self, ref):
         """The size of an image in bytes, as kubelet reports it, or None."""
@@ -3263,6 +3368,13 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
         five-second liveness check took a minute to notice anything.
         """
         for capsule in capsules:
+            if capsule.status in (consts.RUNNING, consts.STOPPED):
+                try:
+                    self._end_back_offs(context, capsule)
+                except Exception as e:
+                    LOG.warning("Could not restart what waits in capsule "
+                                "%(uuid)s: %(err)s",
+                                {'uuid': capsule.uuid, 'err': e})
             if capsule.status != consts.RUNNING:
                 continue
             sidecars = _sidecars_of(capsule)
@@ -3312,13 +3424,13 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
                 if self._probe_failed_enough(startup, state, 'startup'):
                     LOG.info("Startup probe for container %s never passed; "
                              "restarting it", container.container_id)
-                    if self._restart_for_probe(context, capsule, container):
+                    if self._restart_for_probe(context, capsule, container,
+                                               'startup'):
                         # Counters cleared so the new container is judged on
                         # its own results; the restart tally is kept by the
                         # restart itself, the failure history by this.
-                        state = dict(_probe_history(state),
-                                     restarts=_restart_count(container),
-                                     last_restart_probe='startup')
+                        state = self._state_after_probe_kill(
+                            container, state, 'startup')
                 self._save_probe_state(context, container, state)
                 return True
 
@@ -3346,17 +3458,61 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
             elif self._probe_failed_enough(liveness, state, 'liveness'):
                 LOG.info("Liveness probe for container %s failed; restarting "
                          "it", container.container_id)
-                if self._restart_for_probe(context, capsule, container):
+                if self._restart_for_probe(context, capsule, container,
+                                           'liveness'):
                     # Counters cleared so the new container is judged on its
                     # own results; the restart tally is what tells anyone above
                     # that this keeps happening, the failure history why.
-                    state = dict(_probe_history(state),
-                                 restarts=_restart_count(container),
-                                 last_restart_probe='liveness')
+                    state = self._state_after_probe_kill(container, state,
+                                                         'liveness')
                 changed = True
 
         self._save_probe_state(context, container, state)
         return changed
+
+    @staticmethod
+    def _state_after_probe_kill(container, state, kind):
+        state = dict(_probe_history(state),
+                     restarts=_restart_count(container))
+        if container.status != consts.STOPPED:
+            # Restarted, not stopped to wait: the restart names its probe.
+            state['last_restart_probe'] = kind
+        return state
+
+    def _end_back_offs(self, context, capsule):
+        """Restart the members of a capsule whose wait is over.
+
+        On the probes' clock: the state sync looks once a minute, and the
+        first waits are 10, 20 and 40 seconds.
+        """
+        now = time.time()
+        mains = list(capsule.containers or [])
+        due = [m for m in mains + _sidecars_of(capsule)
+               if m.status == consts.STOPPED and
+               (m.status_detail or '').startswith('exit:') and
+               0 < (_restart_record(m).get('back_off_until') or 0) <= now]
+        if not due:
+            return
+        with lockutils.lock(capsule.uuid,
+                            lock_file_prefix=consts.NAME_PREFIX):
+            # A delete holds this lock throughout; see _restart_for_probe.
+            try:
+                fresh = objects.Container.get_container_any_type(
+                    context, capsule.uuid)
+            except exception.ContainerNotFound:
+                return
+            if (fresh.task_state is not None or
+                    fresh.status not in (consts.RUNNING, consts.STOPPED)):
+                return
+            restarted = [self._restart_on_exit(context, capsule, m)
+                         for m in due]
+            if (any(restarted) and capsule.status == consts.STOPPED and
+                    all(m.status == consts.RUNNING for m in mains)):
+                # Left to the sync, the capsule would read as stopped, and
+                # go without its probes, for up to a minute.
+                capsule.status = consts.RUNNING
+                capsule.status_reason = None
+                capsule.save(context)
 
     @staticmethod
     def _probe_due(state, kind, probe, container, now):
@@ -3489,8 +3645,10 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
         restarted: restarting on an unknown code would loop on a runtime that
         cannot be asked.
 
-        Restarts happen at the sync's cadence, one per sweep, which is the
-        only back-off there is. Returns True when the container was replaced.
+        A capsule's member waits between restarts as kubelet has it wait
+        (_must_wait); _end_back_offs comes back for it. A container of its own
+        is restarted at the sync's cadence, one per sweep, which is the only
+        back-off it has. Returns True when the container was replaced.
         """
         policy = container.restart_policy or {}
         name = policy.get('Name')
@@ -3585,8 +3743,16 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
                 capsule.save(context)
                 self._rebuild_in_background(context, capsule.uuid)
                 return False
-            elif not self._restart_container(context, capsule, container):
-                return False
+            else:
+                container.healthcheck = dict(
+                    container.healthcheck or {},
+                    k8s_restart=_restart_record(fresh))
+                if self._must_wait(context, container):
+                    return False
+                LOG.info("Restarting container %s", container.uuid)
+                if not self._restart_container(context, capsule, container):
+                    self._wait_after_failure(context, container)
+                    return False
             # The replacement is created and started; the record still
             # carries the death it was called with.
             container.status = consts.RUNNING
@@ -3759,8 +3925,37 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
             capsule.started_at = timeutils.utcnow()
         capsule.save(context)
 
-    def _restart_for_probe(self, context, capsule, container):
+    def _stop_for_probe(self, context, container, kind, restarts):
+        """Stop a container whose probe failed, and leave it down.
+
+        For the time of its back-off, after which it is restarted as one
+        that exited is; or for good, under a policy of never restarting.
+        """
+        try:
+            self.runtime_stub.StopContainer(
+                api_pb2.StopContainerRequest(
+                    container_id=container.container_id, timeout=10))
+        except grpc.RpcError as e:
+            LOG.warning("Could not stop container %(id)s, whose probe "
+                        "failed: %(err)s",
+                        {'id': container.container_id, 'err': e})
+            return False
+        record = self._note_termination(container, probe=kind)
+        if restarts:
+            record['back_off_until'] = record['back_off'] + (
+                record['last_termination'].get('finished_at') or time.time())
+            _set_restart_record(container, record)
+        container.status = consts.STOPPED
+        container.status_detail = None
+        self._record_exit(container)
+        container.save(context)
+        return True
+
+    def _restart_for_probe(self, context, capsule, container, kind=None):
         """Restart a container whose probe failed, unless its owner acts.
+
+        Returns True when its run was ended. It is then running anew, or
+        stopped: to wait out its back-off, or for good (_stop_for_probe).
 
         The probe sweep holds what it read at the start of the sweep. By
         the time a probe has failed, the capsule may be being deleted,
@@ -3788,6 +3983,22 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
                               'status': current.status,
                               'task': current.task_state})
                     return False
+            container.healthcheck = dict(
+                container.healthcheck or {},
+                k8s_restart=_restart_record(fresh))
+            record = _restart_record(container)
+            # As kubelet: judged by the end of the run before this one, this
+            # one having still been running when it looked.
+            before = (record.get('last_termination') or {}).get('finished_at')
+            now = time.time()
+            restarts = (container.restart_policy or {}).get('Name') != 'no'
+            if not restarts or (before and
+                                _in_back_off(record, before, now)):
+                return self._stop_for_probe(context, container, kind,
+                                            restarts)
+            if before:
+                _next_back_off(record, before, now)
+                _set_restart_record(container, record)
             if not self._restart_container(context, capsule, container):
                 return False
             # ⚠️ The sync reads it only after it saw an exit, and it sees none
@@ -3819,8 +4030,12 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
         healthcheck = dict(container.healthcheck or {})
         state = dict(healthcheck.get('k8s_probe_state') or {})
         state['restarts'] = restarts
-        # A probe restart names its probe once this returns.
+        # A probe restart names its probe once this returns; one that had to
+        # wait was stopped for its probe earlier, and that is on record.
         state.pop('last_restart_probe', None)
+        last = _restart_record(container).get('last_termination') or {}
+        if last.get('container_id') == old_id and last.get('probe'):
+            state['last_restart_probe'] = last['probe']
         healthcheck['k8s_probe_state'] = state
         container.healthcheck = healthcheck
 
@@ -3834,6 +4049,7 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
                 # liveness probe usually finds it.
                 LOG.debug("Container %(id)s did not need stopping: %(err)s",
                           {'id': old_id, 'err': e})
+            self._note_termination(container)
 
             volumes = {container.uuid: objects.VolumeMapping.list_by_container(
                 context, container.uuid)}

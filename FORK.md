@@ -1505,6 +1505,12 @@ Zun→Kata direct-volume 通道,见 DESIGN §8.2 P3)。
   - **一并修了:** 拉取超过 `cri_pull_timeout`(默认 30 分钟)或 containerd 中途断开时,gRPC 的报错里没有 pull 字样,租户看到的是 "The container could not be created",kubezun 不把它当拉镜像失败,不重试,Pod 直接 Failed。现在归为 "The image could not be pulled"。
   - **已知未做:** CRI 驱动不看 `image_pull_policy`,每次创建和重启都重新拉(等于 Always),registry 不通时已有镜像的容器也重启不了。
 - **探针重启后 `started_at` 记新的启动时间(2026-12-16):** liveness/startup 探针重启容器后,`started_at` 一直停在第一次启动的时间:巡检只有见过退出才重新读它,而这条路径上没有退出可见。后果有两个:kubezun 报的 startedAt 是旧的,也发不出 Started 事件(kubezun-dev 在测试床发现,重启 60 次没变);`initialDelaySeconds` 从它算起,重启后的容器没有启动宽限期,启动慢的应用一重启就被探、被杀,再也起不来。现在重启成功后立即从运行时读。
+- **胶囊容器重启按 kubelet 的间隔等待(2026-12-16):** 原来探针一直失败的容器每 2～6 秒重启一次(测试床 3 分多钟 60 次),自己退出的跟着巡检每分钟一次。现在照 kubelet v1.36.3(client-go `flowcontrol.Backoff`):从上次结束算起等 10 秒,逐次翻倍,最长 5 分钟;一次运行结束时距上次重启超过 10 分钟就重新从 10 秒算。和 kubelet 一样,探针杀掉的容器按"再前一次运行的结束时间"判断,所以前两次重启不等。
+  - 记在成员 `healthcheck.k8s_restart`:`back_off`(秒)、`back_off_at`、`back_off_until`(只在等待期间有)、`last_termination`(`exit_code`、`reason`、`started_at`、`finished_at`,因探针被停时有 `probe`)。时间都是 epoch 秒。
+  - 等待期间容器是停着的:成员 `Stopped` + `exit:<码>`,胶囊随巡检变 `Stopped`,和原来等巡检重启时一样;到点由探针那个周期任务(默认 2 秒)重启,并立即把胶囊改回 `Running`。重启次数在真正重启时才加。
+  - 重启失败(例如镜像拉不到)也算一次,同样翻倍等待。
+  - **一并修了:** 策略是 `Never` 的容器,探针失败后原来照样重启,现在停掉后不再启动,同 kubelet。
+  - 独立容器(Container API)、init 容器、sandbox 重建不变。
 
 ## 八、验证
 

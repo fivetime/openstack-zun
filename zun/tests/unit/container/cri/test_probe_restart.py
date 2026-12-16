@@ -41,12 +41,13 @@ class RestartForProbeTest(base.TestCase):
         self.driver.runtime_stub.ContainerStatus.return_value = (
             api_pb2.ContainerStatusResponse())
         self.capsule = mock.Mock(uuid='capsule-1')
-        self.container = mock.Mock(uuid='member-1', container_id='cid')
+        self.container = mock.Mock(uuid='member-1', container_id='cid',
+                                   healthcheck={})
         self.fresh = {
             'capsule-1': mock.Mock(uuid='capsule-1', status=consts.RUNNING,
                                    task_state=None),
             'member-1': mock.Mock(uuid='member-1', status=consts.RUNNING,
-                                  task_state=None),
+                                  task_state=None, healthcheck={}),
         }
         p = mock.patch.object(
             cri_driver.objects.Container, 'get_container_any_type',

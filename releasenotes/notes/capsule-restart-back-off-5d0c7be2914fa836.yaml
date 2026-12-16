@@ -1,0 +1,12 @@
+---
+features:
+  - |
+    With the CRI driver, a capsule's container that keeps ending waits
+    between restarts as one of a pod does: 10 seconds, doubling to 5 minutes,
+    and from the start again after a run of 10 minutes. ``k8s_restart`` in
+    its ``healthcheck`` tells until when it waits and how its last run ended.
+fixes:
+  - |
+    A capsule's container whose probe keeps failing is no longer restarted
+    every few seconds, and one with a restart policy of ``Never`` is stopped
+    for a failed probe and not restarted.
