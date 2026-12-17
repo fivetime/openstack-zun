@@ -26,8 +26,8 @@ URL of the oci-omnirelay controller, without a path, for example
 ``https://omnirelay-controller.example.com``. It names the Harbor project a
 tenant's images are cached in and the robot account to pull them with.
 
-When this is not set, nodes pull images from the registry their names say,
-and the pull policy of a capsule's container has no effect: its image is always
+When this is not set, nodes pull images from the registry their names say, and
+the pull policy of a capsule's container has no effect: its image is always
 pulled.
 
 Set it for the API as well as for every node. The API then lets any tenant
@@ -46,8 +46,8 @@ container created before can be rebuilt.
     cfg.StrOpt('former_push_prefix',
                help="""
 What came before the project ID in the name of the Harbor project a tenant
-pushed to before, for example ``team-``. An image named by that project is taken
-from the one the controller names instead. Only the tenant's own: that of
+pushed to before, for example ``team-``. An image named by that project is
+taken from the one the controller names instead. Only the tenant's own: that of
 another project is refused as ever.
 """),
     cfg.StrOpt('cafile',
