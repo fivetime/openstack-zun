@@ -320,9 +320,20 @@ class ImageCache(object):
             if client.is_cached(owner, path, digest):
                 return
             client.keep(repository, digest)
-            LOG.info('Read %(repository)s@%(digest)s through Harbor for it '
-                     'to be stored', {'repository': repository,
-                                      'digest': digest})
+            # Harbor stores it in the background, and only if the layers
+            # came while it waited -- about two minutes from the manifest.
+            for _check in range(_STORED_CHECKS):
+                time.sleep(_STORED_EVERY)
+                if client.is_cached(owner, path, digest):
+                    LOG.info('Read %(repository)s@%(digest)s through Harbor, '
+                             'which stored it',
+                             {'repository': repository, 'digest': digest})
+                    return
+            LOG.warning('Read %(repository)s@%(digest)s through Harbor, but '
+                        'it was not stored within %(seconds)d seconds; the '
+                        'next pull of it tries again',
+                        {'repository': repository, 'digest': digest,
+                         'seconds': _STORED_CHECKS * _STORED_EVERY})
         except Exception as e:                          # noqa: BLE001
             # Tried again by the next pull of it.
             LOG.warning('Could not have Harbor store %(repository)s@'
@@ -385,6 +396,11 @@ def registry_of(container, name=None):
         return None
     return registry
 
+
+#: How long, after an image was read through Harbor, it is looked for in
+#: the tenant's project: Harbor itself waits about two minutes.
+_STORED_CHECKS = 18
+_STORED_EVERY = 10
 
 _cache = None
 _lock = threading.Lock()

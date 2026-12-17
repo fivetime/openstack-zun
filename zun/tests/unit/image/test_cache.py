@@ -200,8 +200,9 @@ class LocateTest(db_base.DbTestCase):
             self.client.keep.assert_not_called()
             f, a, kw = later.pop()
             f(*a, **kw)
-            slept.assert_called_with(
-                zun.conf.CONF.image_cache.store_after)
+            self.assertIn(mock.call(zun.conf.CONF.image_cache.store_after),
+                          slept.call_args_list)
+            slept.reset_mock()
             self.client.keep.assert_called_once_with(REPO, D1)
             self.client.keep.reset_mock()
         # Stored meanwhile: nothing is read again.
@@ -230,6 +231,29 @@ class LocateTest(db_base.DbTestCase):
         # The container has its image: it starts whatever comes of this.
         self.client.is_cached.side_effect = exception.ZunException('x')
         self.assertIn(D1, self._pull())
+
+    def test_what_was_read_is_seen_stored(self):
+        """Harbor stores a manifest only if its layers come while it waits.
+
+        It waits about two minutes from the manifest's GET: an image read
+        more slowly than that is not stored, and that is said.
+        """
+        self.useFixture(fixtures.MockPatchObject(cache.time, 'sleep'))
+        key = ('cache-p', 'ghcr.io/org/app', D1)
+        for answers, said in (([False, False, True], 'info'),
+                              ([False] * 50, 'warning')):
+            self.client.is_cached.side_effect = answers
+            self.client.is_cached.reset_mock()
+            self.client.keep.reset_mock()
+            with mock.patch.object(cache, 'LOG') as log:
+                self.images._keep_later(PROJECT, REPO, D1, key)
+            self.client.keep.assert_called_once_with(REPO, D1)
+            self.assertTrue(getattr(log, said).called, said)
+            if said == 'warning':
+                self.assertIn('not stored', log.warning.call_args[0][0])
+                self.assertEqual(1 + cache._STORED_CHECKS,
+                                 self.client.is_cached.call_count)
+        self.client.is_cached.side_effect = None
 
     def test_a_pull_that_failed_is_not_recorded(self):
         def fail():
