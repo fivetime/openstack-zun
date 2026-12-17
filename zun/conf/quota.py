@@ -71,6 +71,36 @@ Possitive values:
 * -1 to disable the quota.
 """
     ),
+    cfg.IntOpt(
+        'image_size',
+        min=-1,
+        default=20,
+        help="""
+The size in gigabytes an image may have for a project to run it: of its
+layers as the registry has them, compressed. It is known only of an image
+that comes through the image cache ([image_cache] controller_url).
+
+Possible values:
+
+* A positive integer or 0.
+* -1 to disable the quota.
+"""
+    ),
+    cfg.IntOpt(
+        'image_pulls',
+        min=-1,
+        default=5,
+        help="""
+The number of images pulled at the same time for a project, on all nodes
+together. A pull over it waits for another to end, up to
+[compute] image_pull_wait_timeout.
+
+Possible values:
+
+* A positive integer, or 0 for a project that may pull none.
+* -1 to disable the quota.
+"""
+    ),
     cfg.StrOpt('driver',
                default='zun.common.quota.DbQuotaDriver',
                choices=('zun.common.quota.DbQuotaDriver',

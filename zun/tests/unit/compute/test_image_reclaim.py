@@ -20,7 +20,10 @@ pulled nothing.
 These tests are mostly about what must *not* be removed.
 """
 
+import time
 from unittest import mock
+
+from oslo_utils import timeutils
 
 from zun.compute import manager
 from zun.tests import base
@@ -194,3 +197,87 @@ class ReclaimImagesOfBothDriversTest(base.TestCase):
         self.manager.reclaim_unused_images({})
 
         self.manager.driver.list_local_images.assert_called_once_with()
+
+
+class DiskFullTest(base.TestCase):
+    """Nothing waits an hour for a disk that is full in a minute."""
+
+    def setUp(self):
+        super().setUp()
+        self.config(reclaim_unused_images=True,
+                    reclaim_unused_images_interval=3600,
+                    image_disk_high_percent=85, image_disk_low_percent=80,
+                    group='compute')
+        self.manager = manager.Manager.__new__(manager.Manager)
+        # The hourly sweep was a moment ago.
+        self.manager._last_report = {'images': timeutils.utcnow()}
+        self.manager._unused_images = {}
+        self.manager._unused_capsule_images = {}
+        self.manager._unused_on_full_disk = {}
+        self.images = {}
+        self.in_use = set()
+        self.base = 50
+        self.driver = self.manager.driver = mock.Mock()
+        self.manager.capsule_driver = self.driver
+        self.driver.image_disk_path.return_value = '/images'
+        self.driver.list_local_images.side_effect = lambda: [
+            image(name, size=size) for name, size in self.images.items()]
+        self.driver.images_in_use.side_effect = lambda: self.in_use
+        self.driver.remove_local_image.side_effect = (
+            lambda name: self.images.pop(name))
+        for patch in (
+                mock.patch.object(
+                    manager.image_guard, 'disk_of',
+                    side_effect=lambda path: (
+                        0, self.base + sum(self.images.values()))),
+                mock.patch.object(manager.image_guard, '_fresh', {})):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def _look(self, times=1):
+        for _ in range(times):
+            self.manager.reclaim_unused_images({})
+
+    def test_not_below_the_mark(self):
+        self.images = {'a': 35}
+        self._look(3)
+        self.assertEqual({'a': 35}, self.images)
+        self.driver.list_local_images.assert_not_called()
+
+    def test_only_as_many_as_it_takes(self):
+        self.images = {'a': 3, 'b': 20, 'c': 2, 'd': 12}
+        self.in_use = {'b'}
+        self._look()
+        # It may be of a container that is not there yet.
+        self.assertEqual(4, len(self.images))
+        self._look()
+        self.assertEqual({'a': 3, 'b': 20, 'c': 2}, self.images)
+
+    def test_the_one_unused_for_longest_goes_first(self):
+        self.images = {'a': 20, 'b': 10, 'c': 10}
+        self.manager._unused_images = {'b': 1}
+        self._look(2)
+        self.assertEqual({'a': 20, 'c': 10}, self.images)
+
+    def test_one_that_was_just_pulled_stays(self):
+        self.images = {'a': 40, 'b': 5}
+        manager.image_guard._fresh['a'] = time.monotonic() + 60
+        self._look(3)
+        self.assertEqual({'a': 40}, self.images)
+
+    def test_one_that_cannot_be_removed_does_not_stop_the_others(self):
+        self.images = {'a': 20, 'b': 18}
+
+        def remove(name):
+            if name == 'a':
+                raise RuntimeError('in use by somebody')
+            self.images.pop(name)
+        self.driver.remove_local_image.side_effect = remove
+        self._look(2)
+        self.assertEqual({'a': 20}, self.images)
+
+    def test_nothing_when_it_is_turned_off(self):
+        self.config(reclaim_unused_images=False, group='compute')
+        self.images = {'a': 40}
+        self._look(3)
+        self.assertEqual({'a': 40}, self.images)

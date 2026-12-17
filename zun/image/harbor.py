@@ -119,6 +119,20 @@ class HarborClient(object):
         self._manifest(repository, digest, '%s@%s' % (
             repository.partition('/')[2], digest))
 
+    def size(self, repository, digest):
+        """The bytes of an image's layers as Harbor sends them.
+
+        As its manifest says. A runtime does not take a layer of another
+        size than that.
+        """
+        name = '%s@%s' % (repository.partition('/')[2], digest)
+        manifest = self._json(self._manifest(repository, digest, name))
+        try:
+            return sum(max(int(layer['size']), 0)
+                       for layer in manifest['layers'])
+        except (KeyError, TypeError, ValueError):
+            raise exception.ImageNotFound(image=name)
+
     def platform_digest(self, repository, reference, architecture,
                         variant=None):
         """The digest of the manifest a node of an architecture runs.

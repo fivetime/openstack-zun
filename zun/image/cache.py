@@ -29,6 +29,7 @@ Never         only what was recorded, and only if Harbor has it by itself
 
 import collections
 import contextlib
+import functools
 import hashlib
 import platform
 import threading
@@ -64,8 +65,10 @@ _STORING = 900
 Project = collections.namedtuple(
     'Project', 'host cache_project push_project username password')
 # present: the tenant had it already, so that nothing was asked for its name.
-Found = collections.namedtuple('Found', 'ref host username password present',
-                               defaults=(False,))
+# size: returns the bytes of its layers. Asks Harbor, so only who needs it.
+Found = collections.namedtuple(
+    'Found', 'ref host username password present size',
+    defaults=(False, None))
 
 
 class Controller(object):
@@ -264,7 +267,9 @@ class ImageCache(object):
                                         reference, key)
         yield Found('%s/%s@%s' % (project.host, repository, found),
                     project.host, project.username, project.password,
-                    present)
+                    present,
+                    functools.partial(self._client(project).size, repository,
+                                      found))
         if self._policy(container) == 'never':
             return
         dbapi.set_image_digest(zun_context.get_admin_context(), project_id,

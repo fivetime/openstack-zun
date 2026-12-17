@@ -21,7 +21,9 @@ quota_resources = {
     'containers': common_quota,
     'memory': common_quota,
     'cpu': common_quota,
-    'disk': common_quota
+    'disk': common_quota,
+    'image_size': common_quota,
+    'image_pulls': common_quota,
 }
 
 query_param_update = {

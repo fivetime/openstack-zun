@@ -607,6 +607,17 @@ class ContainerDriver(object):
         """
         return []
 
+    def local_image_id(self, ref):
+        """The id this node's runtime has an image by, or None without it."""
+        return None
+
+    def image_disk_path(self):
+        """A path on the file system this runtime keeps its images on.
+
+        None where that is not known: nothing then looks at its free space.
+        """
+        return None
+
     def images_in_use(self):
         """Image ids some container on this node still needs, as a set.
 

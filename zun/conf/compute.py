@@ -84,6 +84,35 @@ Possible values:
              'created has not been seen unused twice in a row. The count is '
              'kept in memory, so a restart delays a removal rather than '
              'hastening one.'),
+    cfg.IntOpt(
+        'image_disk_reserve_percent',
+        default=10, min=0, max=100,
+        help='How much of the disk images are on is kept free of them, in '
+             'percent. A pull that leaves less is stopped, and an image the '
+             'node does not have is not pulled while there is less. What an '
+             'image unpacks to is not known before it is: a few megabytes '
+             'can fill any disk. 0 stops none. Under eventlet a pull of the '
+             'CRI driver cannot be stopped.'),
+    cfg.IntOpt(
+        'image_disk_high_percent',
+        default=85, min=0, max=100,
+        help='With more than this much of the disk images are on in use, '
+             'images no container is using are removed at once, and not '
+             'after reclaim_unused_images_sweeps, until '
+             'image_disk_low_percent is reached. Has to leave more free '
+             'than image_disk_reserve_percent does, or pulls are stopped '
+             'before anything is removed. 100 never does. Nothing is '
+             'removed without reclaim_unused_images.'),
+    cfg.IntOpt(
+        'image_disk_low_percent',
+        default=80, min=0, max=100,
+        help='See image_disk_high_percent.'),
+    cfg.IntOpt(
+        'image_pull_wait_timeout',
+        default=600, min=0,
+        help='Seconds a pull waits for another of its project to end, when '
+             'the project has as many as [quota] image_pulls allows. The '
+             'container fails after that.'),
     cfg.BoolOpt(
         'reclaim_orphan_ports',
         default=True,

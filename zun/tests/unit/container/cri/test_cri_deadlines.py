@@ -74,7 +74,11 @@ class DeadlineTest(base.TestCase):
             self.assertEqual(120, self._deadline(method), method)
 
     def test_a_pull_gets_the_long_bound(self):
-        self.assertEqual(1800, self._deadline('PullImage'))
+        self.bounded.PullImage('req')
+        pull = self.stub.PullImage.future
+        self.assertEqual(1800, pull.call_args.kwargs['timeout'])
+        self.bounded.PullImage('req', timeout=45)
+        self.assertEqual(45, pull.call_args.kwargs['timeout'])
 
     def test_a_call_nobody_listed_is_still_bounded(self):
         self.assertEqual(120, self._deadline('SomethingNew'))

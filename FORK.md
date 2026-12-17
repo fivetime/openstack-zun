@@ -1531,6 +1531,17 @@ Zun→Kata direct-volume 通道,见 DESIGN §8.2 P3)。
     - `former_cache_projects`、`former_push_prefix`:旧的公共缓存项目和旧的租户项目,按新项目处理。只认租户自己的旧项目,别人的照样拒绝。
     - 配了控制器后,API 对 `image_driver=docker` 的容器不再查 `container:create:image_pull_policy`。前提是所有跑容器的节点都配了控制器,所以先换节点再换 API。
   - 没配控制器时一切照旧。
+- **镜像不能把节点的磁盘占满(2026-12-17,API 1.76):** 容器自己写的文件有磁盘限额,镜像的各层没有,而且所有租户共用同一块盘。代码在 `zun/image/guard.py`,Docker 路径和胶囊共用,四条:
+  - **单个镜像的大小**(配额 `image_size`,GiB,默认 20):按 manifest 里各层压缩后的大小算,超过就不拉。只有经镜像缓存拉的才知道大小,没配控制器时这一条不起作用。
+  - **同时拉取的个数**(配额 `image_pulls`,默认 5):按**整个项目在所有节点上**的合计算(用户 12-17 定),不是每个节点各算各的。超出的排队,等 `[compute] image_pull_wait_timeout`(600 秒)还没轮到才失败。占用记在新表 `image_pulls`,和其他配额用同一把项目锁;记录 120 秒过期、拉取期间每 30 秒续期,所以节点中途死掉不会一直占着名额。
+  - **拉取时保留空间**(`image_disk_reserve_percent`,默认 10):⚠️ manifest 只写压缩后的大小,解开后多大事先不知道,所以拉取期间每 0.5 秒看一次剩余空间,低于保留值就中断。CRI 取消 gRPC 调用,Docker 断开 `/images/create` 的连接。空间已经不够时,只允许"拉"节点上已有的镜像(重启的胶囊每次都会重新拉一遍)。
+  - **磁盘用到 85% 立即清理**(`image_disk_high_percent`/`image_disk_low_percent`,85/80):5 秒看一次,没有容器用的镜像连续两次看到就删,删到 80% 为止;不等原来每小时一次、连续两轮的清理。刚拉完 10 分钟内的不删,它的容器可能还没建好。
+  - 前两条在配额接口里(`/v1/quotas`、`/v1/quota_classes`),可以按项目单独调;后两条保护节点,只在配置里。
+  - 租户看到的原因都以 `The image could not be pulled: ` 开头。`reasons.for_tenant` 原样放行 `ImagePullRefused` 的子类。
+  - ⚠️ 有数据库迁移(`d2f6a8c0b4e7`),必须在任何新版 zun-compute 启动**之前**跑:每次拉取都要写这张表。
+  - ⚠️ zun-compute 容器里必须能看到运行时报的镜像目录(Docker 的 `DockerRootDir`,CRI 的 `ImageFsInfo`),看不到就只写告警、不做空间保护。
+  - ⚠️ eventlet 模式下 CRI 的拉取不能中断(gRPC 在另一个线程里),原生线程模式才行。
+  - **一并修了:** dockerd 开始回答之后才报的错(例如磁盘满)原来被 docker-py 忽略,接着建容器才报镜像不存在;现在直接作为拉取失败。
 - **删容器时不再误删别的容器还要用的 Docker 网络(2026-12-17):** dockerd 的 `inspect_network` 的 `Containers` 只列运行中的容器。原来只看它,所以同一网络上停着的、或刚建好还没启动的容器不算数,网络被删,那个容器再也启动不了(`network … not found`)。测试床上紧接着删旧建新就碰到了。现在再用 `containers(all=True, filters={'network':…})` 查一次,并记住正在建容器的网络(dockerd 还不知道那个容器)。别的节点也在用同一网络时原来就不删,所以多节点时不容易碰到。
 - **胶囊容器自己退出后立即发现(2026-12-16):** 原来靠 60 秒一次的巡检,而且第一轮只把退出写进库、第二轮才重启,测试床实测第一次重启要等约 2 分钟(kubelet 是马上),期间也没有 `back_off_until`。现在探针那个周期任务(默认 2 秒)每轮问一次 CRI 本节点所有已退出的容器(和 kubelet 的 relist 一样,一次调用),发现后记下退出、按退避重启。巡检仍在,作为兜底。
   - 巡检写状态时带 `if_unmoved`:它读记录之后别人已经处理过的,不再用旧状态覆盖。

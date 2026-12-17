@@ -1,0 +1,36 @@
+---
+features:
+  - |
+    API 1.76: the quotas of a project have two more resources.
+    ``image_size`` is the size in GiB an image may have, as the sum of its
+    compressed layers; ``image_pulls`` is how many images are pulled at the
+    same time for the project, on all hosts together. The defaults are 20
+    and 5, set by ``[quota] image_size`` and ``[quota] image_pulls``. A
+    larger image is not pulled, and a pull too many waits, for up to
+    ``[compute] image_pull_wait_timeout`` seconds. The size is only known of
+    images that come through the image cache.
+  - |
+    A pull is stopped when it leaves less than ``[compute]
+    image_disk_reserve_percent`` (10) of the disk images are on free, so
+    that an image which unpacks to far more than its size cannot fill a
+    node for all of its tenants. While there is less than that, only
+    images the node already has are pulled.
+  - |
+    With more than ``[compute] image_disk_high_percent`` (85) of that disk in
+    use, images no container is using are removed within seconds, until
+    ``image_disk_low_percent`` (80) is reached. Before, they were removed
+    after two hourly sweeps.
+upgrade:
+  - |
+    There is a database migration, for the table ``image_pulls``. Run it
+    before any zun-compute of this version starts: each pull is recorded.
+  - |
+    zun-compute has to see the disk the images are on at the path the
+    runtime names: docker's ``DockerRootDir``, and the mount point in the
+    CRI's ``ImageFsInfo``. Where it does not, it logs a warning and does not
+    look after the free space.
+fixes:
+  - |
+    An error docker reports after a pull began, such as a disk that is full,
+    is now the error of the pull. It was passed over, and the create after it
+    failed because the image was missing.

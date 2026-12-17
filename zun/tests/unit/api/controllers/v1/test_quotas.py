@@ -10,8 +10,12 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
+import datetime
 from unittest import mock
 
+from oslo_utils import timeutils
+
+from zun.db import api as dbapi
 from zun.tests.unit.api import base as api_base
 
 
@@ -23,7 +27,9 @@ class TestQuotaController(api_base.FunctionalTest):
             'containers': 40,
             'cpu': 20,
             'memory': 51200,
-            'disk': 100
+            'disk': 100,
+            'image_size': 20,
+            'image_pulls': 5
         }
 
     @mock.patch('zun.common.policy.enforce', return_value=True)
@@ -57,3 +63,17 @@ class TestQuotaController(api_base.FunctionalTest):
         self.assertEqual(200, response.status_int)
         response = self.get('/quotas/%s' % self.test_project_id)
         self.assertEqual(self.default_quotas, response.json)
+
+    @mock.patch('zun.common.policy.enforce', return_value=True)
+    def test_the_limits_on_images(self, mock_policy):
+        path = '/quotas/%s' % self.test_project_id
+        response = self.put_json(path, {'image_size': 30,
+                                        'image_pulls': '-1'})
+        self.assertEqual((30, -1), (response.json['image_size'],
+                                    response.json['image_pulls']))
+        dbapi.begin_image_pull(
+            self.context, self.test_project_id, 'host1', -1,
+            timeutils.utcnow() + datetime.timedelta(seconds=60))
+        usages = self.get(path + '?usages=true').json
+        self.assertEqual({'limit': 30, 'in_use': 0}, usages['image_size'])
+        self.assertEqual({'limit': -1, 'in_use': 1}, usages['image_pulls'])

@@ -90,6 +90,16 @@ class HarborClientTest(base.BaseTestCase):
         self.assertTrue(auth.startswith('Basic '))
         self.assertEqual('Bearer tok', self.asked[1][1])
 
+    def test_size(self):
+        digest = self._manifest({'config': {'size': 5}, 'layers': [
+            {'size': 100}, {'size': 20}, {'size': -90}]}, AMD)
+        self.assertEqual(120, self.client.size(REPO, AMD))
+        self.assertNotEqual(AMD, digest)
+        for bad in ({'manifests': []}, {'layers': [{}]}, {'layers': 1}):
+            self._manifest(bad, AMD)
+            self.assertRaises(exception.ImageNotFound, self.client.size,
+                              REPO, AMD)
+
     def test_variant(self):
         self._manifest({'manifests': [
             _entry(AMD, 'arm', variant='v6'),

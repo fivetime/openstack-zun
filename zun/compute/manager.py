@@ -48,6 +48,7 @@ from zun.container import exec_output
 from zun.image import cache as image_cache
 from zun.image import driver as img_driver
 from zun.image.glance import driver as glance
+from zun.image import guard as image_guard
 from zun.network import neutron
 from zun import objects
 from zun.scheduler.client import report
@@ -153,6 +154,7 @@ class Manager(periodic_task.PeriodicTasks):
     #: on purpose: a restart delays a removal rather than hastening one.
     _unused_images = {}
     _unused_capsule_images = {}
+    _unused_on_full_disk = {}
 
     def _due(self, name, interval):
         """True at most once per interval, measured from the last yes."""
@@ -746,18 +748,24 @@ class Manager(periodic_task.PeriodicTasks):
         """Have a driver pull a container's image, from the cache if any."""
         driver_name = container.image_driver
         images = image_cache.get()
+        name = utils.image_reference(repo, tag)
         # The image of a capsule itself is the operator's.
-        if (images is None or driver_name != 'docker' or
-                isinstance(container, objects.Capsule)):
-            image, loaded = builder.pull_image(
-                context, repo, tag, policy, driver_name,
-                registry=container.registry)
+        operators = isinstance(container, objects.Capsule)
+        if images is None or driver_name != 'docker' or operators:
+            # With Never nothing is pulled.
+            with (contextlib.nullcontext() if operators or policy == 'never'
+                  else image_guard.pulling(builder, container.project_id,
+                                           name)):
+                image, loaded = builder.pull_image(
+                    context, repo, tag, policy, driver_name,
+                    registry=container.registry)
             image['repo'], image['tag'] = repo, tag
             return image, loaded
-        name = utils.image_reference(repo, tag)
         with images.locate(container,
                            image_cache.registry_of(container, name),
-                           name=name) as found:
+                           name=name) as found, image_guard.pulling(
+                               builder, container.project_id, found.ref,
+                               found.size):
             cached, _at, digest = found.ref.partition('@')
             registry = objects.Registry(
                 context, domain=found.host, username=found.username,
@@ -2508,8 +2516,11 @@ class Manager(periodic_task.PeriodicTasks):
             image.tag = ''
             image_driver_name = 'glance'
         try:
-            pulled_image, image_loaded = self.driver.pull_image(
-                context, image.repo, image.tag, driver_name=image_driver_name)
+            with image_guard.pulling(self.driver, image.project_id or '',
+                                     repo_tag):
+                pulled_image, image_loaded = self.driver.pull_image(
+                    context, image.repo, image.tag,
+                    driver_name=image_driver_name)
             if not image_loaded:
                 self.driver.load_image(pulled_image['path'])
 
@@ -3151,6 +3162,10 @@ class Manager(periodic_task.PeriodicTasks):
         """
         if not CONF.compute.reclaim_unused_images:
             return
+        self._unused_on_full_disk = {
+            driver: self._make_room_for_images(
+                driver, self._unused_on_full_disk.get(driver, ()))
+            for driver in {self.driver, self.capsule_driver}}
         if not self._due('images',
                          CONF.compute.reclaim_unused_images_interval):
             return
@@ -3164,6 +3179,56 @@ class Manager(periodic_task.PeriodicTasks):
         if self.capsule_driver is not self.driver:
             self._unused_capsule_images = self._reclaim_images_of(
                 self.capsule_driver, self._unused_capsule_images)
+
+    def _make_room_for_images(self, driver, seen):
+        """Remove unused images now if the disk they are on is filling up.
+
+        seen: the ids of those that were unused at the last look, and are
+        what may be removed. ⚠️ Not the others: the container of an image
+        that was pulled this moment is not there yet. Returns the ids for
+        the next look.
+        """
+        try:
+            path = driver.image_disk_path()
+            disk = image_guard.disk_of(path)
+            if not disk or disk[1] <= CONF.compute.image_disk_high_percent:
+                return ()
+            images = driver.list_local_images()
+            in_use = driver.images_in_use()
+        except Exception as exc:
+            LOG.warning('could not see what to remove of %s: %s',
+                        type(driver).__name__, exc)
+            return ()
+        unused = [img for img in images
+                  if img['id'] not in in_use and not img.get('pinned') and
+                  not image_guard.is_fresh(img['id'])]
+        left = {img['id'] for img in unused}
+        counted = (self._unused_images if driver is self.driver
+                   else self._unused_capsule_images)
+        # Those unused for longest first, and of them the largest.
+        unused.sort(key=lambda img: (-counted.get(img['id'], 0),
+                                     -(img.get('size') or 0)))
+        for img in unused:
+            if img['id'] not in seen:
+                continue
+            try:
+                driver.remove_local_image(img['id'])
+            except Exception as exc:
+                LOG.warning('could not remove unused image %s: %s',
+                            img['id'][:19], exc)
+                continue
+            left.discard(img['id'])
+            LOG.info('removed unused image %s (%s), %d bytes: %s was %d%% '
+                     'full', img['id'][:19],
+                     ', '.join(img.get('tags') or []) or 'untagged',
+                     img.get('size') or 0, path, disk[1])
+            disk = image_guard.disk_of(path) or disk
+            if disk[1] <= CONF.compute.image_disk_low_percent:
+                return left
+        if not left and self._due('image_disk_full:' + path, 600):
+            LOG.warning('%s is %d%% full, and no unused image is left to '
+                        'remove', path, disk[1])
+        return left
 
     @staticmethod
     def _reclaim_images_of(driver, counted):

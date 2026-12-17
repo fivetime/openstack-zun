@@ -18,6 +18,7 @@ from oslo_utils import importutils
 from zun.common import exception
 from zun.common import utils
 import zun.conf
+from zun.db import api as dbapi
 from zun import objects
 
 LOG = logging.getLogger(__name__)
@@ -127,8 +128,10 @@ class DbQuotaDriver(object):
         project_usages = {}
         if usages:
             for resource in resources.values():
-                project_usages[resource.name] = resource.count(context,
-                                                               project_id)
+                # A limit on each thing and not on their sum has no usage.
+                if isinstance(resource, CountableResource):
+                    project_usages[resource.name] = resource.count(
+                        context, project_id)
         return self._process_quotas(context, resources, project_id,
                                     project_quotas, quota_class,
                                     defaults=defaults, usages=project_usages)
@@ -582,6 +585,10 @@ def _memory_count(context, project_id):
     return objects.Container.get_count(context, project_id, flag='memory')
 
 
+def _image_pulls_count(context, project_id):
+    return dbapi.count_image_pulls(context, project_id)
+
+
 QUOTAS = QuotaEngine()
 
 
@@ -589,7 +596,9 @@ resources = [
     CountableResource('containers', _containers_count, flag='containers'),
     CountableResource('memory', _memory_count, flag='memory'),
     CountableResource('disk', _disk_count, flag='disk'),
-    CountableResource('cpu', _cpu_count, flag='cpu')
+    CountableResource('cpu', _cpu_count, flag='cpu'),
+    AbsoluteResource('image_size', flag='image_size'),
+    CountableResource('image_pulls', _image_pulls_count, flag='image_pulls'),
 ]
 
 

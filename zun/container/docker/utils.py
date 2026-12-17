@@ -18,6 +18,7 @@ import tarfile
 import time
 
 import docker
+from docker import auth
 from docker import errors
 from oslo_serialization import jsonutils
 from oslo_utils import encodeutils
@@ -28,6 +29,7 @@ from zun.common.i18n import _
 from zun.common import utils
 import zun.conf
 from zun.container import exec_output
+from zun.image import guard as image_guard
 
 
 CONF = zun.conf.CONF
@@ -49,6 +51,30 @@ def start_exec(docker, exec_id, tty=False):
         headers={'Connection': 'Upgrade', 'Upgrade': 'tcp'},
         data={'Tty': bool(tty), 'Detach': False}, stream=True)
     return _taken_over(docker, response)
+
+
+def pull(docker, repo, tag, auth_config=None):
+    """Pull an image, in a way the node can stop when its disk fills up.
+
+    docker-py's own pull() reads the answer to its end and has nothing to
+    stop it by. docker stops a pull when who asked for it hangs up. An
+    error that comes after the first line of the answer is in the answer,
+    and raised here; docker-py passes over it.
+    """
+    headers = {}
+    if auth_config:
+        headers['X-Registry-Auth'] = auth.encode_header(auth_config)
+    response = docker._post(
+        docker._url('/images/create'), headers=headers, stream=True,
+        params={'fromImage': repo, 'tag': tag})
+    docker._raise_for_status(response)
+    sock = docker._get_raw_response_socket(response)
+    # SocketIO over a unix or plain TCP socket; the socket itself for TLS
+    raw = getattr(sock, '_sock', sock)
+    with image_guard.stopped_by(lambda: raw.shutdown(socket.SHUT_RDWR)):
+        for line in docker._stream_helper(response, decode=True):
+            if isinstance(line, dict) and line.get('error'):
+                raise errors.APIError(line['error'])
 
 
 def start_attach(docker, container_id, logs=False):

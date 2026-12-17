@@ -1713,6 +1713,16 @@ class DockerDriver(driver.BaseDriver, driver.ContainerDriver,
             })
         return out
 
+    def local_image_id(self, ref):
+        with docker_utils.docker_client() as docker:
+            try:
+                return docker.inspect_image(ref).get('Id')
+            except errors.NotFound:
+                return None
+
+    def image_disk_path(self):
+        return self.docker_root_dir
+
     def images_in_use(self):
         with docker_utils.docker_client() as docker:
             # all=True: a stopped container is one somebody may start, and

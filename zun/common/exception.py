@@ -475,6 +475,26 @@ class ImageNotFound(Invalid):
     message = _("Image %(image)s could not be found.")
 
 
+class ImagePullRefused(ZunException):
+    """A pull that was not let go on. The message is for the tenant."""
+    message = _("The image could not be pulled")
+
+
+class ImageTooLarge(ImagePullRefused):
+    message = _("The image could not be pulled: it is %(size)s GiB "
+                "compressed, and the quota of the project allows %(limit)s")
+
+
+class ImagePullsExceeded(ImagePullRefused):
+    message = _("The image could not be pulled: the project had as many "
+                "pulls under way as its quota allows for too long")
+
+
+class NoRoomForImage(ImagePullRefused):
+    message = _("The image could not be pulled: the node does not have "
+                "enough room for it")
+
+
 class OperationNotSupported(ZunException):
     message = _("The operation is not supported.")
 

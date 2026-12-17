@@ -63,7 +63,8 @@ MOUNT_PATH_INVALID = _('The path a volume is to be mounted at is not valid: '
 # not: it is what this code raises for its operators, with paths in it.
 _WRITTEN_FOR_THE_TENANT = (exception.VolumeNotPrepared,
                            exception.InitContainerFailed,
-                           exception.CapsuleCreateAbandoned)
+                           exception.CapsuleCreateAbandoned,
+                           exception.ImagePullRefused)
 
 _NO_RUNTIME = re.compile(r'no runtime for')
 # What the Kata agent of this fork says of a share it could not mount as the

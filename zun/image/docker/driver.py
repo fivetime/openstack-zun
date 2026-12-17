@@ -78,7 +78,7 @@ class DockerDriver(driver.ContainerImageDriver):
 
         with docker_utils.docker_client() as docker:
             try:
-                docker.pull(repo, tag=tag, auth_config=auth_config)
+                docker_utils.pull(docker, repo, tag, auth_config)
             except errors.NotFound as e:
                 raise exception.ImageNotFound(message=str(e))
             except errors.APIError:

@@ -44,6 +44,9 @@ class LifecycleRecordTest(base.TestCase):
 
     def setUp(self):
         super().setUp()
+        p = mock.patch.object(cri_driver.image_guard, 'pulling')
+        p.start().return_value.__exit__.return_value = None
+        self.addCleanup(p.stop)
         self.driver = cri_driver.CriDriver.__new__(cri_driver.CriDriver)
         self.driver.runtime_stub = mock.Mock()
         self.driver.runtime_stub.CreateContainer.return_value = (
@@ -229,6 +232,9 @@ class PullCredentialTest(base.TestCase):
 
     def setUp(self):
         super().setUp()
+        p = mock.patch.object(cri_driver.image_guard, 'pulling')
+        p.start().return_value.__exit__.return_value = None
+        self.addCleanup(p.stop)
         self.driver = cri_driver.CriDriver.__new__(cri_driver.CriDriver)
         self.driver.image_stub = mock.Mock()
         self.registry = mock.Mock(domain='harbor.example.com',

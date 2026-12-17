@@ -113,6 +113,11 @@ class TestManager(base.TestCase):
         p.start()
         self.addCleanup(p.stop)
 
+        p = mock.patch.object(manager.image_guard, 'pulling')
+        self.pulling = p.start()
+        self.pulling.return_value.__exit__.return_value = None
+        self.addCleanup(p.stop)
+
         zun.conf.CONF.set_override('container_driver', 'fake')
         zun.conf.CONF.set_override('capsule_driver', 'fake')
         self.compute_manager = manager.Manager()
@@ -405,6 +410,10 @@ class TestManager(base.TestCase):
         image = create.call_args[0][2]
         self.assertEqual((ref, DIGEST), (image['repo'], image['tag']))
         self.assertEqual('ghcr.io/org/app:v1', container.image)
+        found = images.locate.return_value.__enter__.return_value
+        self.pulling.assert_called_once_with(
+            self.compute_manager.driver, container.project_id, found.ref,
+            found.size)
 
     def test_a_failed_pull_does_not_name_the_cache(self):
         create_it = contextlib.contextmanager(self._through_the_cache)

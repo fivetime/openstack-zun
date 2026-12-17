@@ -379,7 +379,11 @@ class DriverTest(base.TestCase):
         self.driver = cri_driver.CriDriver.__new__(cri_driver.CriDriver)
         self.driver.image_stub = mock.Mock()
         self.container = mock.Mock(uuid='u', image='ghcr.io/org/app:v1',
-                                   registry_id=None)
+                                   registry_id=None, project_id='p')
+        p = mock.patch.object(cri_driver.image_guard, 'pulling')
+        self.pulling = p.start()
+        self.pulling.return_value.__exit__.return_value = None
+        self.addCleanup(p.stop)
 
     def _request(self):
         return self.driver.image_stub.PullImage.call_args[0][0]
@@ -389,6 +393,8 @@ class DriverTest(base.TestCase):
         self.assertEqual('ghcr.io/org/app:v1', self.driver._pull_image(
             self.context, self.container))
         self.assertEqual('ghcr.io/org/app:v1', self._request().image.image)
+        self.pulling.assert_called_once_with(self.driver, 'p',
+                                             'ghcr.io/org/app:v1')
 
     def _with_cache(self):
         zun.conf.CONF.set_override('controller_url', 'https://c.example.com',
@@ -402,9 +408,10 @@ class DriverTest(base.TestCase):
     def test_by_what_was_found(self):
         ref = 'harbor.example.com/%s@%s' % (REPO, D1)
         self._with_cache().return_value.__enter__.return_value = cache.Found(
-            ref, 'harbor.example.com', 'robot$zun', 'pw')
+            ref, 'harbor.example.com', 'robot$zun', 'pw', size=len)
         self.assertEqual(ref, self.driver._pull_image(
             self.context, self.container))
+        self.pulling.assert_called_once_with(self.driver, 'p', ref, len)
         request = self._request()
         self.assertEqual(
             (ref, 'robot$zun', 'https://harbor.example.com'),
@@ -421,3 +428,8 @@ class DriverTest(base.TestCase):
             exception.ZunException, self.driver._pull_image, self.context,
             self.container)
         self.assertIn('failed to pull image ghcr.io/org/app:v1', str(e))
+        # Already in words for the tenant.
+        locate.side_effect = None
+        self.pulling.side_effect = exception.NoRoomForImage()
+        self.assertRaises(exception.NoRoomForImage, self.driver._pull_image,
+                          self.context, self.container)

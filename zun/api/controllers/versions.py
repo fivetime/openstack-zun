@@ -187,6 +187,8 @@ REST_API_VERSION_HISTORY = """REST API Version History:
              both in place of the CMD.
     * 1.75 - Add registry to a capsule's container: whose credential its
              image is pulled with.
+    * 1.76 - Add image_size and image_pulls to the quotas: how large an
+             image may be, and how many are pulled at once.
 
     ⚠️ The fields this fork adds are served to every caller rather than
     gated on the requested version: a client asking for 1.40 still receives
@@ -199,7 +201,7 @@ REST_API_VERSION_HISTORY = """REST API Version History:
 """
 
 BASE_VER = '1.1'
-CURRENT_MAX_VER = '1.75'
+CURRENT_MAX_VER = '1.76'
 
 
 class Version(object):

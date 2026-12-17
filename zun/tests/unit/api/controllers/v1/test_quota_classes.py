@@ -22,7 +22,9 @@ class TestQuotaClassController(api_base.FunctionalTest):
             'containers': 40,
             'cpu': 20,
             'memory': 51200,
-            'disk': 100
+            'disk': 100,
+            'image_size': 20,
+            'image_pulls': 5
         }
 
     @mock.patch('zun.common.policy.enforce', return_value=True)

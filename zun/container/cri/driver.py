@@ -63,6 +63,7 @@ from zun.criapi import tasks_pb2
 from zun.criapi import tasks_pb2_grpc
 from zun.image import cache as image_cache
 from zun.image import driver as img_driver
+from zun.image import guard as image_guard
 from zun import monkey_patch
 from zun.network import neutron
 from zun.network import os_vif_util
@@ -241,6 +242,11 @@ class _Bounded(object):
         def bounded(request, *args, **kwargs):
             if kwargs.get('timeout') is None:
                 kwargs['timeout'] = _deadline_for(name, request)
+            if name == 'PullImage':
+                # The one call that is stopped when the disk fills up.
+                pull = call.future(request, *args, **kwargs)
+                with image_guard.stopped_by(pull.cancel):
+                    return pull.result()
             return call(request, *args, **kwargs)
         return bounded
 
@@ -867,6 +873,8 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
         # would have hung the first capsule call.
         # Fork support stays off: it is what made commands zun runs abort.
         # Not making the channel until the worker needs it serves both.
+        #: Where the runtime keeps its images, once it has been asked.
+        self._image_disk = None
         self.image_drivers = {}
         # Fetching an image has never depended on which runtime will run it,
         # so the image drivers are the same ones every other container driver
@@ -1894,16 +1902,19 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
             if images is None:
                 ref, auth = container.image, self._pull_auth(container)
                 on_found(False)
-                self._pull_image_ref(ref, auth)
+                with image_guard.pulling(self, container.project_id, ref):
+                    self._pull_image_ref(ref, auth)
                 return ref
             with images.locate(
                     container, image_cache.registry_of(container)) as found:
                 on_found(found.present)
-                self._pull_image_ref(found.ref, api_pb2.AuthConfig(
-                    username=found.username, password=found.password,
-                    server_address='https://' + found.host))
+                with image_guard.pulling(self, container.project_id,
+                                         found.ref, found.size):
+                    self._pull_image_ref(found.ref, api_pb2.AuthConfig(
+                        username=found.username, password=found.password,
+                        server_address='https://' + found.host))
             return found.ref
-        except exception.ImageNotFound:
+        except (exception.ImageNotFound, exception.ImagePullRefused):
             raise
         except (grpc.RpcError, exception.ZunException) as e:
             # ⚠️ Says it was a pull. A call that ran out of time, or whose
@@ -5004,6 +5015,21 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
                 'pinned': bool(getattr(img, 'pinned', False)),
             })
         return out
+
+    def local_image_id(self, ref):
+        response = self.image_stub.ImageStatus(
+            api_pb2.ImageStatusRequest(image=api_pb2.ImageSpec(image=ref)))
+        return response.image.id or None
+
+    def image_disk_path(self):
+        if self._image_disk is None:
+            response = self.image_stub.ImageFsInfo(
+                api_pb2.ImageFsInfoRequest())
+            for fs in response.image_filesystems:
+                if fs.fs_id.mountpoint:
+                    self._image_disk = fs.fs_id.mountpoint
+                    break
+        return self._image_disk
 
     def images_in_use(self):
         response = self.runtime_stub.ListContainers(

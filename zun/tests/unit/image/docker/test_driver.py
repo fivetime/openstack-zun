@@ -38,6 +38,9 @@ class TestDriver(base.BaseTestCase):
         self.mock_docker = mock.MagicMock()
         self.dfc_context_manager.__enter__.return_value = self.mock_docker
         self.addCleanup(dfc_patcher.stop)
+        pull_patcher = mock.patch.object(utils, 'pull')
+        self.mock_pull = pull_patcher.start()
+        self.addCleanup(pull_patcher.stop)
 
     @mock.patch.object(driver.DockerDriver,
                        '_search_image_on_host')
@@ -69,8 +72,8 @@ class TestDriver(base.BaseTestCase):
         ret = self.driver.pull_image(None, 'test_image', 'latest', 'always',
                                      None)
         self.assertEqual(({'image': 'test_image', 'path': None}, True), ret)
-        self.mock_docker.pull.assert_called_once_with(
-            'test_image', tag='latest', auth_config=None)
+        self.mock_pull.assert_called_once_with(
+            self.mock_docker, 'test_image', 'latest', None)
 
     @mock.patch.object(driver.DockerDriver, '_search_image_on_host')
     @mock.patch('zun.common.utils.should_pull_image')
@@ -84,8 +87,8 @@ class TestDriver(base.BaseTestCase):
         self.assertEqual(({'image': 'test_image', 'path': None}, True), ret)
         expected_auth_config = {'username': registry.username,
                                 'password': registry.password}
-        self.mock_docker.pull.assert_called_once_with(
-            'test_image', tag='latest', auth_config=expected_auth_config)
+        self.mock_pull.assert_called_once_with(
+            self.mock_docker, 'test_image', 'latest', expected_auth_config)
 
     @mock.patch('zun.common.utils.parse_image_name')
     @mock.patch.object(driver.DockerDriver,
@@ -96,12 +99,11 @@ class TestDriver(base.BaseTestCase):
         mock_should_pull_image.return_value = True
         mock_search.return_value = {'image': 'nginx', 'path': 'xyz'}
         mock_parse_image.return_value = ('repo', 'tag')
-        self.mock_docker.pull = mock.Mock(
-            side_effect=errors.APIError('Error', '', ''))
+        self.mock_pull.side_effect = errors.APIError('Error', '', '')
         self.assertRaises(exception.ZunException, self.driver.pull_image,
                           None, 'repo', 'tag', 'always', None)
-        self.mock_docker.pull.assert_called_once_with(
-            'repo', tag='tag', auth_config=None)
+        self.mock_pull.assert_called_once_with(
+            self.mock_docker, 'repo', 'tag', None)
 
     @mock.patch('zun.common.utils.parse_image_name')
     @mock.patch.object(driver.DockerDriver,
@@ -113,14 +115,11 @@ class TestDriver(base.BaseTestCase):
         mock_search.return_value = {'image': 'nginx', 'path': 'xyz'}
         mock_parse_image.return_value = ('repo', 'tag')
 
-        with mock.patch.object(self.mock_docker, 'pull',
-                               side_effect=exception.ImageNotFound('Error')
-                               ) as mock_pull:
-            self.assertRaises(exception.ImageNotFound, self.driver.pull_image,
-                              None, 'repo', 'tag', 'always', None)
-            self.mock_docker.pull.assert_called_once_with(
-                'repo', tag='tag', auth_config=None)
-            self.assertEqual(1, mock_pull.call_count)
+        self.mock_pull.side_effect = exception.ImageNotFound('Error')
+        self.assertRaises(exception.ImageNotFound, self.driver.pull_image,
+                          None, 'repo', 'tag', 'always', None)
+        self.mock_pull.assert_called_once_with(
+            self.mock_docker, 'repo', 'tag', None)
 
     @mock.patch('zun.common.utils.parse_image_name')
     @mock.patch.object(driver.DockerDriver,
@@ -132,14 +131,11 @@ class TestDriver(base.BaseTestCase):
         mock_search.return_value = {'image': 'nginx', 'path': 'xyz'}
         mock_parse_image.return_value = ('repo', 'tag')
 
-        with mock.patch.object(self.mock_docker, 'pull',
-                               side_effect=exception.DockerError('Error')
-                               ) as mock_pull:
-            self.assertRaises(exception.DockerError, self.driver.pull_image,
-                              None, 'repo', 'tag', 'always', None)
-            self.mock_docker.pull.assert_called_once_with(
-                'repo', tag='tag', auth_config=None)
-            self.assertEqual(1, mock_pull.call_count)
+        self.mock_pull.side_effect = exception.DockerError('Error')
+        self.assertRaises(exception.DockerError, self.driver.pull_image,
+                          None, 'repo', 'tag', 'always', None)
+        self.mock_pull.assert_called_once_with(
+            self.mock_docker, 'repo', 'tag', None)
 
     @mock.patch('zun.common.utils.parse_image_name')
     @mock.patch.object(driver.DockerDriver,
@@ -153,12 +149,11 @@ class TestDriver(base.BaseTestCase):
 
         with mock.patch.object(TempException, '__str__',
                                return_value='hit error') as mock_init:
-            self.mock_docker.pull = mock.Mock(
-                side_effect=TempException('Error'))
+            self.mock_pull.side_effect = TempException('Error')
             self.assertRaises(exception.ZunException, self.driver.pull_image,
                               None, 'repo', 'tag', 'always', None)
-            self.mock_docker.pull.assert_called_once_with(
-                'repo', tag='tag', auth_config=None)
+            self.mock_pull.assert_called_once_with(
+                self.mock_docker, 'repo', 'tag', None)
             self.assertEqual(1, mock_init.call_count)
 
     def test_search_image_success(self):

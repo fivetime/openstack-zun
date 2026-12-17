@@ -653,3 +653,17 @@ user documentation.
   pulled with, as a container's does since 1.31. They are sent only to the
   host in the ``domain`` of the registry, and read again for every pull, a
   restart's included. A registry that a container names cannot be deleted.
+
+1.76
+----
+
+  The quotas of a project, and of a quota class, have two more resources.
+  Both take ``-1`` for no limit.
+
+  ``image_size``: the size in GiB an image may have for a container of the
+  project to run it, as the sum of its compressed layers. It limits each
+  image and not their sum, so its ``in_use`` is always 0. A container whose
+  image is larger goes to ``Error`` with a ``status_reason`` that says so.
+
+  ``image_pulls``: how many images are pulled at the same time for the
+  project, on all hosts together. A pull over it waits for another to end.

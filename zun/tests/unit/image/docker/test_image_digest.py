@@ -70,7 +70,8 @@ class PullTest(base.BaseTestCase):
         self.addCleanup(p.stop)
         self.docker.inspect_image.side_effect = errors.NotFound('no')
 
-    def test_the_daemon_is_asked_for_the_digest(self):
+    @mock.patch.object(docker_utils, 'pull')
+    def test_the_daemon_is_asked_for_the_digest(self, pull):
         repo, tag = utils.parse_image_name(REPO + '@' + DIGEST,
                                            driver='docker')
         image_driver.DockerDriver().pull_image(
@@ -78,8 +79,7 @@ class PullTest(base.BaseTestCase):
             utils.get_image_pull_policy(None, tag), None)
 
         self.docker.inspect_image.assert_called_once_with(REPO + '@' + DIGEST)
-        self.docker.pull.assert_called_once_with(REPO, tag=DIGEST,
-                                                 auth_config=None)
+        pull.assert_called_once_with(self.docker, REPO, DIGEST, None)
 
 
 class CreateTest(container_base.DriverTestCase):
