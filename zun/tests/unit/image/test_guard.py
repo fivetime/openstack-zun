@@ -11,7 +11,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-import datetime
 import http.server
 import json
 import os
@@ -21,7 +20,6 @@ from unittest import mock
 
 import docker
 import grpc
-from oslo_utils import timeutils
 
 from zun.common import exception
 from zun.compute import reasons
@@ -57,7 +55,8 @@ class GuardTestCase(db_base.DbTestCase):
         for patch in (mock.patch('os.statvfs', self.disk),
                       mock.patch.object(guard, '_LOOK_EVERY', 0.01),
                       mock.patch.object(guard, '_fresh', {}),
-                      mock.patch('random.uniform', return_value=0.02)):
+                      mock.patch.object(guard, '_limits', {}),
+                      mock.patch.object(guard, '_queues', {})):
             patch.start()
             self.addCleanup(patch.stop)
         self.config(image_disk_reserve_percent=10,
@@ -68,9 +67,6 @@ class GuardTestCase(db_base.DbTestCase):
 
     def _pulling(self, size=None):
         return guard.pulling(self.driver, 'p', REF, size)
-
-    def _under_way(self):
-        return dbapi.count_image_pulls(self.context, 'p')
 
 
 class LimitsTest(GuardTestCase):
@@ -89,84 +85,104 @@ class LimitsTest(GuardTestCase):
         # The tenant is told, in these words.
         self.assertIn('2.6 GiB', reasons.for_tenant(e, 'fallback'))
         # What the project has of its own comes before the default.
+        guard._limits.clear()
         dbapi.quota_create(self.context, 'p', 'image_size', -1)
         too_large()
         pull.assert_called_once_with()
 
-    def test_one_pull_waits_for_another(self):
-        self.config(image_pulls=1, group='quota')
-        with mock.patch.object(
-                guard.dbapi, 'begin_image_pull',
-                side_effect=[None, None, 7]) as begin, \
-                mock.patch.object(guard.dbapi, 'end_image_pull') as end:
-            with self._pulling():
-                end.assert_not_called()
-        self.assertEqual(3, begin.call_count)
-        end.assert_called_once_with(mock.ANY, 7)
+    def _pull(self, project, name):
+        def pull():
+            with guard.pulling(self.driver, project, REF):
+                self.under_way.append(name)
+                self.assertTrue(self.ends[name].wait(10))
+                self.under_way.remove(name)
+            self.ended.append(name)
+        self.ends[name] = threading.Event()
+        thread = threading.Thread(target=pull)
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(self.ends[name].set)
+
+    def _until(self, *names):
+        for _ in range(500):
+            if self.under_way == list(names):
+                break
+            time.sleep(0.01)
+        # And stays so.
+        time.sleep(0.05)
+        self.assertEqual(list(names), self.under_way)
+
+    def test_one_too_many_waits_in_the_order_they_came(self):
+        self.under_way, self.ended, self.ends = [], [], {}
+        # Threads share the one connection of sqlite in memory badly.
+        with mock.patch.object(guard, '_limit', return_value=2):
+            for name in 'abcd':
+                self._pull('p', name)
+                time.sleep(0.02)
+            self._until('a', 'b')
+            # Of another project, so it does not wait.
+            self._pull('q', 'other')
+            self._until('a', 'b', 'other')
+            self.ends['b'].set()
+            self._until('a', 'other', 'c')
+            for name in ('a', 'c', 'other'):
+                self.ends[name].set()
+            self._until('d')
+            self.ends['d'].set()
+            self._until()
+        self.assertEqual({}, guard._queues)
+
+    def test_a_raised_quota_helps_who_is_waiting(self):
+        self.under_way, self.ended, self.ends = [], [], {}
+        with mock.patch.object(guard, '_LIMITS_FOR', 0.05), \
+                mock.patch.object(guard, '_limit', return_value=1) as limit:
+            self._pull('p', 'a')
+            self._until('a')
+            self._pull('p', 'b')
+            self._until('a')
+            limit.return_value = 2
+            self._until('a', 'b')
+            for end in self.ends.values():
+                end.set()
+            self._until()
 
     def test_waiting_ends(self):
         self.config(image_pull_wait_timeout=0, group='compute')
         self.config(image_pulls=1, group='quota')
         with self._pulling():
-            self.assertEqual(1, self._under_way())
             e = self.assertRaises(exception.ImagePullsExceeded,
                                   self._pulling().__enter__)
             self.assertIn('quota', reasons.for_tenant(e, 'fallback'))
-        self.assertEqual(0, self._under_way())
         with self._pulling():
             pass
+        self.assertEqual({}, guard._queues)
 
     def test_none_at_all_does_not_wait(self):
         self.config(image_pulls=0, group='quota')
-        with mock.patch.object(guard.dbapi, 'begin_image_pull',
-                               return_value=None) as begin:
-            self.assertRaises(exception.ImagePullsExceeded,
-                              self._pulling().__enter__)
-        begin.assert_called_once()
+        started = time.monotonic()
+        self.assertRaises(exception.ImagePullsExceeded,
+                          self._pulling().__enter__)
+        self.assertLess(time.monotonic() - started, 2)
 
     def test_a_failed_pull_is_counted_no_longer(self):
         def fails():
             with self._pulling():
                 raise ValueError('the registry')
         self.assertRaises(ValueError, fails)
-        self.assertEqual(0, self._under_way())
+        self.assertEqual({}, guard._queues)
 
-
-class CountedPullsTest(db_base.DbTestCase):
-
-    def _begin(self, project='p', limit=2, seconds=60):
-        return dbapi.begin_image_pull(
-            self.context, project, 'host1', limit,
-            timeutils.utcnow() + datetime.timedelta(seconds=seconds))
-
-    def test_per_project_whatever_the_host(self):
-        first = self._begin()
-        self.assertIsNotNone(self._begin())
-        self.assertIsNone(self._begin())
-        self.assertIsNotNone(self._begin(project='q'))
-        self.assertIsNotNone(self._begin(limit=-1))
-        self.assertEqual(3, dbapi.count_image_pulls(self.context, 'p'))
-        dbapi.end_image_pull(self.context, first)
-        self.assertEqual(2, dbapi.count_image_pulls(self.context, 'p'))
-
-    def test_of_a_node_that_went_away(self):
-        lost = self._begin(limit=1, seconds=-1)
-        self.assertEqual(0, dbapi.count_image_pulls(self.context, 'p'))
-        renewed = self._begin(limit=1)
-        self.assertIsNotNone(renewed)
-        # Its row is gone, so that it cannot come back by a renewal.
-        dbapi.renew_image_pull(
-            self.context, lost,
-            timeutils.utcnow() + datetime.timedelta(seconds=60))
-        self.assertEqual(1, dbapi.count_image_pulls(self.context, 'p'))
-
-    def test_renewed(self):
-        pull = self._begin(limit=1, seconds=1)
-        later = timeutils.utcnow() + datetime.timedelta(seconds=90)
-        dbapi.renew_image_pull(self.context, pull, later)
-        with mock.patch('oslo_utils.timeutils.utcnow',
-                        return_value=later - datetime.timedelta(seconds=1)):
-            self.assertIsNone(self._begin(limit=1))
+    def test_limits_are_not_read_for_every_pull(self):
+        with mock.patch.object(guard.quota.QUOTAS, 'get_project_quotas',
+                               wraps=guard.quota.QUOTAS.get_project_quotas
+                               ) as read:
+            for _ in range(3):
+                with self._pulling(lambda: 1):
+                    pass
+            read.assert_called_once()
+            later = time.monotonic() + 31
+            with mock.patch('time.monotonic', return_value=later):
+                guard._limit('p', 'image_size')
+            self.assertEqual(2, read.call_count)
 
 
 class FreeSpaceTest(GuardTestCase):
@@ -218,7 +234,7 @@ class FreeSpaceTest(GuardTestCase):
         self.disk.free = 9 * GiB
         self.assertRaises(exception.NoRoomForImage,
                           self._pulling().__enter__)
-        self.assertEqual(0, self._under_way())
+        self.assertEqual({}, guard._queues)
         self.driver.local_image_id.return_value = 'sha256:abc'
         with self._pulling():
             pass

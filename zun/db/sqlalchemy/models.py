@@ -646,20 +646,6 @@ class QuotaReservation(Base):
     expires_at = Column(DateTime, nullable=False)
 
 
-class ImagePull(Base):
-    """An image being pulled for a project, on any node.
-
-    The node renews it for as long as the pull lasts. It expires, so a node
-    that went away takes none of the project's pulls with it.
-    """
-
-    __tablename__ = 'image_pulls'
-    id = Column(Integer, primary_key=True, nullable=False)
-    project_id = Column(String(255), index=True, nullable=False)
-    host = Column(String(255), nullable=False)
-    expires_at = Column(DateTime, nullable=False)
-
-
 class Network(Base):
     """Represents a network. """
 

@@ -91,8 +91,8 @@ Possible values:
         min=-1,
         default=5,
         help="""
-The number of images pulled at the same time for a project, on all nodes
-together. A pull over it waits for another to end, up to
+The number of images each node pulls at the same time for a project. A pull
+over it waits for another on the node to end, up to
 [compute] image_pull_wait_timeout.
 
 Possible values:

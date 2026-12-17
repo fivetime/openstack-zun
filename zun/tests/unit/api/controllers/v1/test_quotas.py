@@ -10,12 +10,8 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-import datetime
 from unittest import mock
 
-from oslo_utils import timeutils
-
-from zun.db import api as dbapi
 from zun.tests.unit.api import base as api_base
 
 
@@ -71,9 +67,6 @@ class TestQuotaController(api_base.FunctionalTest):
                                         'image_pulls': '-1'})
         self.assertEqual((30, -1), (response.json['image_size'],
                                     response.json['image_pulls']))
-        dbapi.begin_image_pull(
-            self.context, self.test_project_id, 'host1', -1,
-            timeutils.utcnow() + datetime.timedelta(seconds=60))
         usages = self.get(path + '?usages=true').json
         self.assertEqual({'limit': 30, 'in_use': 0}, usages['image_size'])
-        self.assertEqual({'limit': -1, 'in_use': 1}, usages['image_pulls'])
+        self.assertEqual({'limit': -1, 'in_use': 0}, usages['image_pulls'])

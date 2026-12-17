@@ -1250,32 +1250,3 @@ def set_image_digest(context, project_id, architecture, image, digest):
     """Record that an image was pulled, now, as a digest."""
     return _get_dbdriver_instance().set_image_digest(
         context, project_id, architecture, image, digest)
-
-
-@profiler.trace("db")
-def count_image_pulls(context, project_id):
-    """How many images are being pulled for a project, on all nodes."""
-    return _get_dbdriver_instance().count_image_pulls(context, project_id)
-
-
-@profiler.trace("db")
-def begin_image_pull(context, project_id, host, limit, expires_at):
-    """Count one more pull for a project. Returns its id.
-
-    None when the project has as many as limit already; -1 is no limit.
-    """
-    return _get_dbdriver_instance().begin_image_pull(
-        context, project_id, host, limit, expires_at)
-
-
-@profiler.trace("db")
-def renew_image_pull(context, pull_id, expires_at):
-    """Keep a pull that still goes on counted until expires_at."""
-    return _get_dbdriver_instance().renew_image_pull(
-        context, pull_id, expires_at)
-
-
-@profiler.trace("db")
-def end_image_pull(context, pull_id):
-    """Count a pull no longer."""
-    return _get_dbdriver_instance().end_image_pull(context, pull_id)

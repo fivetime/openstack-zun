@@ -188,7 +188,7 @@ REST_API_VERSION_HISTORY = """REST API Version History:
     * 1.75 - Add registry to a capsule's container: whose credential its
              image is pulled with.
     * 1.76 - Add image_size and image_pulls to the quotas: how large an
-             image may be, and how many are pulled at once.
+             image may be, and how many a host pulls at once.
 
     ⚠️ The fields this fork adds are served to every caller rather than
     gated on the requested version: a client asking for 1.40 still receives

@@ -665,5 +665,7 @@ user documentation.
   image and not their sum, so its ``in_use`` is always 0. A container whose
   image is larger goes to ``Error`` with a ``status_reason`` that says so.
 
-  ``image_pulls``: how many images are pulled at the same time for the
-  project, on all hosts together. A pull over it waits for another to end.
+  ``image_pulls``: how many images each host pulls at the same time for the
+  project. A pull over it waits for another on the host to end. The hosts
+  count for themselves, so its ``in_use`` is always 0 as well. A change of
+  either takes up to 30 seconds to reach a host.

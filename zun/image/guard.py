@@ -14,27 +14,26 @@
 
 A container's own files have a size limit; the layers of its image have none,
 and are on a disk every tenant of the node shares. Two limits are the
-project's and in its quota: how large an image may be, and how many are pulled
-at once. The third is the node's: ⚠️ a manifest says how large the layers are
+project's and in its quota: how large an image may be, and how many a node
+pulls at once. ⚠️ Each node counts its own: what is protected is the node, and
+a count over all of them would be one row every pull of a project waits for.
+The third is the node's: ⚠️ a manifest says how large the layers are
 as they are sent, and nothing says what they unpack to, so the free space is
 watched for as long as a pull lasts and the pull stopped when it runs out.
 """
 
+import collections
 import contextlib
-import datetime
 import os
-import random
 import threading
 import time
 
 from oslo_log import log as logging
-from oslo_utils import timeutils
 
 from zun.common import context as zun_context
 from zun.common import exception
 from zun.common import quota
 import zun.conf
-from zun.db import api as dbapi
 
 CONF = zun.conf.CONF
 LOG = logging.getLogger(__name__)
@@ -42,9 +41,8 @@ LOG = logging.getLogger(__name__)
 GiB = 1024 ** 3
 # Seconds between two looks at the free space.
 _LOOK_EVERY = 0.5
-# Seconds a pull is counted for without being renewed, and between renewals.
-_LEASE = 120
-_RENEW_EVERY = 30
+# Seconds a project's limits are used for without being read again.
+_LIMITS_FOR = 30
 # What a pull may still write when the node was short of room before it and
 # has the image: a manifest, or a new one under the same tag.
 _LITTLE = 256 * 1024 ** 2
@@ -55,6 +53,11 @@ _FRESH = 600
 _current = threading.local()
 _fresh = {}
 _fresh_lock = threading.Lock()
+_limits = {}
+# Each project's pulls on this node, those under way first: a pull has its
+# turn when fewer than the limit are before it.
+_queues = {}
+_moved = threading.Condition()
 
 
 def disk_of(path):
@@ -85,44 +88,57 @@ def is_fresh(image_id):
 
 
 def _limit(project_id, resource):
-    limit = quota.QUOTAS.get_project_quotas(
-        zun_context.get_admin_context(), project_id,
-        usages=False)[resource]['limit']
+    now = time.monotonic()
+    limits, until = _limits.get(project_id, (None, 0))
+    if limits is None or until < now:
+        limits = quota.QUOTAS.get_project_quotas(
+            zun_context.get_admin_context(), project_id, usages=False)
+        for key in [k for k, v in list(_limits.items()) if v[1] < now]:
+            _limits.pop(key, None)
+        _limits[project_id] = limits, now + _LIMITS_FOR
+    limit = limits[resource]['limit']
     return -1 if limit is None else limit
 
 
-def _expiry():
-    return timeutils.utcnow() + datetime.timedelta(seconds=_LEASE)
-
-
-def _begin(project_id):
-    """Count a pull for its project, once there is one to be had."""
-    context = zun_context.get_admin_context()
+@contextlib.contextmanager
+def _turn(project_id):
+    """Wait until this node may pull one more image for a project."""
+    pull = object()
     deadline = time.monotonic() + CONF.compute.image_pull_wait_timeout
     waited = False
-    while True:
-        # Read each time: a quota that is raised helps who is waiting.
-        limit = _limit(project_id, 'image_pulls')
-        pull_id = dbapi.begin_image_pull(context, project_id, CONF.host,
-                                         limit, _expiry())
-        if pull_id is not None:
-            return pull_id
-        wait = random.uniform(1, 3)
-        if limit == 0 or time.monotonic() + wait > deadline:
-            raise exception.ImagePullsExceeded()
-        if not waited:
-            waited = True
-            LOG.info('Project %(project)s is pulling %(limit)d images, as '
-                     'many as it may; waiting for one to end',
-                     {'project': project_id, 'limit': limit})
-        time.sleep(wait)
+    with _moved:
+        _queues.setdefault(project_id, collections.deque()).append(pull)
+    try:
+        while True:
+            # Read each time, outside of the lock: a quota that is raised
+            # helps who is waiting.
+            limit = _limit(project_id, 'image_pulls')
+            with _moved:
+                if limit < 0 or _queues[project_id].index(pull) < limit:
+                    break
+                left = deadline - time.monotonic()
+                if limit == 0 or left <= 0:
+                    raise exception.ImagePullsExceeded()
+                if not waited:
+                    waited = True
+                    LOG.info('This node is pulling %(limit)d images for '
+                             'project %(project)s, as many as it may; '
+                             'waiting for one to end',
+                             {'project': project_id, 'limit': limit})
+                _moved.wait(min(left, _LIMITS_FOR))
+        yield
+    finally:
+        with _moved:
+            _queues[project_id].remove(pull)
+            if not _queues[project_id]:
+                del _queues[project_id]
+            _moved.notify_all()
 
 
 class _Watch(object):
-    """Looks after one pull: its place in the count, and the free space."""
+    """Looks after the free space during one pull."""
 
-    def __init__(self, pull_id, path, floor):
-        self._pull_id = pull_id
+    def __init__(self, path, floor):
         self._path = path
         self._floor = floor
         self._cancels = []
@@ -132,29 +148,22 @@ class _Watch(object):
         self._thread = threading.Thread(target=self._run, daemon=True)
 
     def start(self):
-        self._thread.start()
+        if self._floor is not None:
+            self._thread.start()
 
     def end(self):
         self._ended.set()
-        # ⚠️ Waited for: a renewal after the row was deleted is harmless, a
-        # cancel after the pull ended would be of somebody else's.
-        self._thread.join()
+        # ⚠️ Waited for: a cancel after the pull ended would be of somebody
+        # else's.
+        if self._floor is not None:
+            self._thread.join()
 
     def _run(self):
-        renewed = time.monotonic()
         while not self._ended.wait(_LOOK_EVERY):
-            if self._floor is not None and not self.stopped:
-                disk = disk_of(self._path)
-                if disk and disk[0] < self._floor:
-                    self._stop(disk[0])
-            if time.monotonic() - renewed >= _RENEW_EVERY:
-                renewed = time.monotonic()
-                try:
-                    dbapi.renew_image_pull(zun_context.get_admin_context(),
-                                           self._pull_id, _expiry())
-                except Exception as e:
-                    LOG.warning('Could not renew image pull %(id)s: %(err)s',
-                                {'id': self._pull_id, 'err': e})
+            disk = disk_of(self._path)
+            if disk and disk[0] < self._floor:
+                self._stop(disk[0])
+                return
 
     def _stop(self, free):
         LOG.warning('Stopping an image pull: %(path)s has %(free)d MiB left, '
@@ -237,10 +246,9 @@ def pulling(driver, project_id, ref, size=None):
             if has > limit * GiB:
                 raise exception.ImageTooLarge(size=round(has / GiB, 1),
                                               limit=limit)
-    pull_id = _begin(project_id)
-    try:
+    with _turn(project_id):
         path = driver.image_disk_path()
-        watch = _Watch(pull_id, path, _floor(driver, ref, path))
+        watch = _Watch(path, _floor(driver, ref, path))
         watch.start()
         _current.watch = watch
         try:
@@ -259,10 +267,3 @@ def pulling(driver, project_id, ref, size=None):
         if image_id:
             with _fresh_lock:
                 _fresh[image_id] = time.monotonic() + _FRESH
-    finally:
-        try:
-            dbapi.end_image_pull(zun_context.get_admin_context(), pull_id)
-        except Exception as e:
-            # It expires.
-            LOG.warning('Could not end image pull %(id)s: %(err)s',
-                        {'id': pull_id, 'err': e})

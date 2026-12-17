@@ -3,8 +3,8 @@ features:
   - |
     API 1.76: the quotas of a project have two more resources.
     ``image_size`` is the size in GiB an image may have, as the sum of its
-    compressed layers; ``image_pulls`` is how many images are pulled at the
-    same time for the project, on all hosts together. The defaults are 20
+    compressed layers; ``image_pulls`` is how many images each host
+    pulls at the same time for the project. The defaults are 20
     and 5, set by ``[quota] image_size`` and ``[quota] image_pulls``. A
     larger image is not pulled, and a pull too many waits, for up to
     ``[compute] image_pull_wait_timeout`` seconds. The size is only known of
@@ -21,9 +21,6 @@ features:
     ``image_disk_low_percent`` (80) is reached. Before, they were removed
     after two hourly sweeps.
 upgrade:
-  - |
-    There is a database migration, for the table ``image_pulls``. Run it
-    before any zun-compute of this version starts: each pull is recorded.
   - |
     zun-compute has to see the disk the images are on at the path the
     runtime names: docker's ``DockerRootDir``, and the mount point in the

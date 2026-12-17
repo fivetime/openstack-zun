@@ -386,47 +386,6 @@ class Connection(object):
             session.query(models.QuotaReservation).filter_by(
                 id=reservation_id).delete(synchronize_session=False)
 
-    @staticmethod
-    def _image_pulls(session, project_id):
-        return session.query(models.ImagePull).filter(
-            models.ImagePull.project_id == project_id,
-            models.ImagePull.expires_at > timeutils.utcnow())
-
-    def count_image_pulls(self, context, project_id):
-        with _session_for_read() as session:
-            return self._image_pulls(session, project_id).count()
-
-    @oslo_db_api.retry_on_deadlock
-    def begin_image_pull(self, context, project_id, host, limit, expires_at):
-        if limit >= 0:
-            self._ensure_quota_lock(project_id)
-        with _session_for_write() as session:
-            if limit >= 0:
-                self._lock_quota(session, project_id)
-                if self._image_pulls(session, project_id).count() >= limit:
-                    return None
-            session.query(models.ImagePull).filter(
-                models.ImagePull.project_id == project_id,
-                models.ImagePull.expires_at <= timeutils.utcnow()).delete(
-                    synchronize_session=False)
-            pull = models.ImagePull(project_id=project_id, host=host,
-                                    expires_at=expires_at)
-            session.add(pull)
-            session.flush()
-            return pull.id
-
-    @oslo_db_api.retry_on_deadlock
-    def renew_image_pull(self, context, pull_id, expires_at):
-        with _session_for_write() as session:
-            session.query(models.ImagePull).filter_by(id=pull_id).update(
-                {'expires_at': expires_at}, synchronize_session=False)
-
-    @oslo_db_api.retry_on_deadlock
-    def end_image_pull(self, context, pull_id):
-        with _session_for_write() as session:
-            session.query(models.ImagePull).filter_by(id=pull_id).delete(
-                synchronize_session=False)
-
     @oslo_db_api.retry_on_deadlock
     def create_container(self, context, values, quota_limits=None):
         if quota_limits is not None:
