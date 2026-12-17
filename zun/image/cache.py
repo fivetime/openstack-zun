@@ -31,7 +31,9 @@ import collections
 import contextlib
 import functools
 import hashlib
+import os
 import platform
+import tempfile
 import threading
 import time
 from urllib import parse
@@ -39,6 +41,7 @@ from urllib import parse
 from keystoneauth1 import exceptions as ka_exception
 from oslo_log import log as logging
 from oslo_utils import timeutils
+import requests
 
 from zun.common import context as zun_context
 from zun.common import exception
@@ -90,7 +93,7 @@ class Controller(object):
                 response = self._session.request(
                     self._url + path, method, raise_exc=False,
                     authenticated=True, redirect=False,
-                    verify=CONF.image_cache.cafile or True,
+                    verify=verify(),
                     timeout=30, **kwargs)
                 status = response.status_code
                 retry_after = response.headers.get('Retry-After')
@@ -187,7 +190,7 @@ class ImageCache(object):
     def _client(project):
         return harbor.HarborClient(
             'https://' + project.host, project.username, project.password,
-            verify=CONF.image_cache.cafile or True)
+            verify=verify())
 
     @staticmethod
     def _repository(image, project, project_id, name):
@@ -349,6 +352,48 @@ def registry_of(container, name=None):
 
 _cache = None
 _lock = threading.Lock()
+
+
+_bundles = {}
+_bundles_lock = threading.Lock()
+
+
+def verify():
+    """What to verify the controller and Harbor with, as requests takes it.
+
+    ``cafile`` is trusted besides the CAs requests trusts anyway, not instead
+    of them: the controller can have a certificate of an internal CA while
+    Harbor has a public one. Made again when the file changes.
+    """
+    path = CONF.image_cache.cafile
+    if not path:
+        return True
+    try:
+        stat = os.stat(path)
+    except OSError:
+        # requests names what is wrong with it.
+        return path
+    system = (os.environ.get('REQUESTS_CA_BUNDLE') or
+              os.environ.get('CURL_CA_BUNDLE') or requests.certs.where())
+    key = (path, stat.st_mtime_ns, stat.st_size, system)
+    with _bundles_lock:
+        if key not in _bundles:
+            texts = []
+            for name in (system, path):
+                with open(name) as f:
+                    texts.append(f.read().rstrip('\n') + '\n')
+            with tempfile.NamedTemporaryFile(
+                    'w', prefix='zun-image-cache-ca-', suffix='.pem',
+                    delete=False) as f:
+                f.write(''.join(texts))
+            for old in _bundles.values():
+                try:
+                    os.unlink(old)
+                except OSError:
+                    pass
+            _bundles.clear()
+            _bundles[key] = f.name
+        return _bundles[key]
 
 
 def for_container(container):

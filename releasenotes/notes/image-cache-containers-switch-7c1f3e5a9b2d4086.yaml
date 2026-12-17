@@ -7,3 +7,8 @@ features:
     checking ``container:create:image_pull_policy`` for them. It lets capsules
     move to the cache before the images that containers are named by have
     been moved to the tenants' own Harbor projects.
+upgrade:
+  - |
+    ``[image_cache]cafile`` is trusted besides the CAs that are trusted
+    anyway, not instead of them, so that the controller can have a
+    certificate of an internal CA while Harbor has a public one.

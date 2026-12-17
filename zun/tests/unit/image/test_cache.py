@@ -14,6 +14,7 @@
 import datetime
 from unittest import mock
 
+import fixtures
 from keystoneauth1 import exceptions as ka_exception
 from oslo_utils import timeutils
 
@@ -433,3 +434,38 @@ class DriverTest(base.TestCase):
         self.pulling.side_effect = exception.NoRoomForImage()
         self.assertRaises(exception.NoRoomForImage, self.driver._pull_image,
                           self.context, self.container)
+
+
+class VerifyTest(base.TestCase):
+    """What the controller and Harbor are verified with."""
+
+    def _file(self, text):
+        path = self.useFixture(fixtures.TempDir()).path + '/ca.pem'
+        with open(path, 'w') as f:
+            f.write(text)
+        return path
+
+    def test_the_system_alone_without_a_cafile(self):
+        self.assertIs(True, cache.verify())
+
+    def test_a_cafile_is_trusted_besides_the_system(self):
+        # The controller can have a certificate of an internal CA, and Harbor
+        # a public one: both have to verify.
+        system = self._file('SYSTEM\n')
+        self.useFixture(fixtures.EnvironmentVariable(
+            'REQUESTS_CA_BUNDLE', system))
+        self.config(cafile=self._file('INTERNAL'), group='image_cache')
+        with open(cache.verify()) as f:
+            self.assertEqual('SYSTEM\nINTERNAL\n', f.read())
+
+    def test_a_changed_cafile_is_read_again(self):
+        self.useFixture(fixtures.EnvironmentVariable(
+            'REQUESTS_CA_BUNDLE', self._file('SYSTEM\n')))
+        path = self._file('ONE\n')
+        self.config(cafile=path, group='image_cache')
+        first = cache.verify()
+        self.assertEqual(first, cache.verify())
+        with open(path, 'w') as f:
+            f.write('TWO, LONGER\n')
+        with open(cache.verify()) as f:
+            self.assertEqual('SYSTEM\nTWO, LONGER\n', f.read())

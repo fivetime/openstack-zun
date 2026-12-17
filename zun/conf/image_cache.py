@@ -62,8 +62,10 @@ taken from the one the controller names instead. Only the tenant's own: that of
 another project is refused as ever.
 """),
     cfg.StrOpt('cafile',
-               help='CA bundle to verify the controller and Harbor with. The '
-                    'one of the system is used when this is not set.'),
+               help='CA certificates to verify the controller and Harbor '
+                    'with, besides those trusted anyway: the controller can '
+                    'have a certificate of an internal CA while Harbor has a '
+                    'public one.'),
     cfg.IntOpt('ready_timeout',
                default=60, min=0,
                help='How long, in seconds, a pull waits for the Harbor '

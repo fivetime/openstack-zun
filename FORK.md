@@ -1531,6 +1531,7 @@ Zun→Kata direct-volume 通道,见 DESIGN §8.2 P3)。
     - ⚠️ 清理不用的镜像改为逐个删名字,不按镜像 ID 删:同一镜像有多个仓库名时 dockerd 拒绝按 ID 删,而每个租户都会给它加一个名字。
     - `former_cache_projects`、`former_push_prefix`:旧的公共缓存项目和旧的租户项目,按新项目处理。只认租户自己的旧项目,别人的照样拒绝。
     - 配了控制器后,API 对 `image_driver=docker` 的容器不再查 `container:create:image_pull_policy`。前提是所有跑容器的节点都配了控制器,所以先换节点再换 API。
+    - **`[image_cache]cafile` 改为在系统证书之外再加信(2026-12-17):** 原来设了就只信这一个文件。生产的控制器用集群内部 CA、Harbor 用 Let's Encrypt,只信内部 CA 就验证不了 Harbor。现在把 requests 本来信的证书(`REQUESTS_CA_BUNDLE`/`CURL_CA_BUNDLE`/certifi)和这个文件拼成一个临时文件用，文件改了会重新拼。节点上 containerd/dockerd 拉镜像用的是节点自己的信任，不受影响。
     - **`[image_cache]containers`(默认 true,2026-12-17):** 设成 false 时只有胶囊走缓存,Container API 建的容器照旧按名字拉,API 也照旧对它们查 `container:create:image_pull_policy`。用来先切胶囊:DaaS 的 Docker 容器要等旧镜像迁到 `p-`、网关换版本后才能切(DaaS `doc/design/image-cache.md` 第 9 节),而一个 `controller_url` 原来两条路一起切。判断依据是容器有没有 `capsule_id`,胶囊成员都有。
   - 没配控制器时一切照旧。
 - **镜像不能把节点的磁盘占满(2026-12-17,API 1.76):** 容器自己写的文件有磁盘限额,镜像的各层没有,而且所有租户共用同一块盘。代码在 `zun/image/guard.py`,Docker 路径和胶囊共用,四条:
