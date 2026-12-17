@@ -382,10 +382,13 @@ class TestManager(base.TestCase):
         images = mock.MagicMock()
         images.locate.return_value.__enter__.return_value = image_cache.Found(
             ref + '@' + DIGEST, 'harbor.example.com', 'robot$zun', 'pw')
-        # Of the Container API: one of a capsule has its capsule_id.
-        fields.setdefault('capsule_id', None)
-        container = Container(self.context, **utils.get_test_container(
-            image='ghcr.io/org/app:v1', image_driver='docker', **fields))
+        values = utils.get_test_container(
+            image='ghcr.io/org/app:v1', image_driver='docker', **fields)
+        # Of the Container API, which never sets capsule_id; one of a
+        # capsule has it.
+        if 'capsule_id' not in fields:
+            del values['capsule_id']
+        container = Container(self.context, **values)
         with mock.patch.object(image_cache, 'get', return_value=images), \
                 mock.patch.object(Container, 'save'), \
                 mock.patch.object(fake_driver, 'create') as create, \

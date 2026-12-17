@@ -357,7 +357,10 @@ def for_container(container):
     A capsule's members always go through the cache when there is one; a
     container of the Container API only while ``containers`` is on.
     """
-    if not container.capsule_id and not CONF.image_cache.containers:
+    # ⚠️ getattr: the Container API never sets capsule_id, and an object
+    # field that was never set raises when read.
+    if (not getattr(container, 'capsule_id', None) and
+            not CONF.image_cache.containers):
         return None
     return get()
 
