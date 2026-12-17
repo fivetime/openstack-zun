@@ -186,14 +186,47 @@ class LocateTest(db_base.DbTestCase):
         self.client.keep.assert_not_called()
 
     def test_harbor_is_made_to_keep_what_the_node_had(self):
+        later = []
+        self.useFixture(fixtures.MockPatchObject(
+            cache.utils, 'spawn_worker',
+            side_effect=lambda f, *a, **kw: later.append((f, a, kw))))
+        slept = self.useFixture(fixtures.MockPatchObject(
+            cache.time, 'sleep')).mock
         self.client.is_cached.return_value = False
         for policy in ('always', 'ifnotpresent'):
             self._pull(policy)
+            # Not while the container waits: a pull that brought the
+            # layers through Harbor has it store them by itself.
+            self.client.keep.assert_not_called()
+            f, a, kw = later.pop()
+            f(*a, **kw)
+            slept.assert_called_with(
+                zun.conf.CONF.image_cache.store_after)
             self.client.keep.assert_called_once_with(REPO, D1)
             self.client.keep.reset_mock()
-        self.client.is_cached.return_value = True
+        # Stored meanwhile: nothing is read again.
         self._pull()
+        self.client.is_cached.return_value = True
+        f, a, kw = later.pop()
+        f(*a, **kw)
         self.client.keep.assert_not_called()
+        self._pull()
+        self.assertEqual([], later)
+        # One image is read once, however many containers asked meanwhile.
+        self.client.is_cached.return_value = False
+        self._pull()
+        self._pull()
+        self.assertEqual(1, len(later))
+        f, a, kw = later.pop()
+        f(*a, **kw)
+        self._pull()
+        self.assertEqual(1, len(later))
+        # A read that failed is tried again by the next pull.
+        self.client.keep.side_effect = exception.ZunException('x')
+        f, a, kw = later.pop()
+        f(*a, **kw)
+        self._pull()
+        self.assertEqual(1, len(later))
         # The container has its image: it starts whatever comes of this.
         self.client.is_cached.side_effect = exception.ZunException('x')
         self.assertIn(D1, self._pull())

@@ -149,11 +149,29 @@ class HarborClientTest(base.BaseTestCase):
         check()
 
     def test_keep(self):
-        digest = self._manifest({'config': {}}, AMD)
+        """Every blob is read through Harbor: only that has it store them.
+
+        A node that had the layers asks for the manifest alone, and Harbor
+        then waits for layers nobody fetches and stores nothing (measured
+        2026-12-17 with docker).
+        """
+        config, one, two = ('sha256:' + c * 64 for c in '123')
+        digest = self._manifest({'config': {'digest': config}, 'layers': [
+            {'digest': one}, {'digest': two}]}, AMD)
+        blobs = ['/v2/%s/blobs/%s' % (REPO, d) for d in (config, one, two)]
+        for path in blobs:
+            # Larger than any answer that is kept: these are not kept.
+            self.answers[path] = (200, b'x' * (harbor._MAX_BODY + 1))
         self.client.keep(REPO, AMD)
-        self.assertEqual(('/v2/%s/manifests/%s' % (REPO, AMD), 'Bearer tok'),
-                         self.asked[-1])
+        asked = [(path, auth) for path, auth in self.asked
+                 if not path.startswith('/service/token')]
+        self.assertEqual(
+            [('/v2/%s/manifests/%s' % (REPO, AMD), 'Bearer tok')] +
+            [(path, 'Bearer tok') for path in blobs], asked)
         self.assertNotEqual(AMD, digest)
+        del self.answers[blobs[1]]
+        self.assertRaises(exception.ImageNotFound, self.client.keep, REPO,
+                          AMD)
         self.assertRaises(exception.ImageNotFound, self.client.keep, REPO,
                           ARM)
 

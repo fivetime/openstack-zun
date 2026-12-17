@@ -182,6 +182,9 @@ class ImageCache(object):
 
     def __init__(self, controller):
         self._controller = controller
+        # (project, repository, digest) being seen stored, one reader each.
+        self._keeping = set()
+        self._keeping_lock = threading.Lock()
         machine = platform.machine()
         self._architecture, self._variant = _PLATFORMS.get(
             machine, (machine, None))
@@ -284,18 +287,51 @@ class ImageCache(object):
         return (container.image_pull_policy or 'always').lower()
 
     def _keep(self, project, repository, digest):
-        """See that the tenant's project gets what its node just pulled."""
-        client = self._client(project)
+        """See that the tenant's project gets what its node just pulled.
+
+        Later and on a thread of its own: a pull that brought the layers
+        through Harbor has it store them by itself, and the container does
+        not wait for any of this.
+        """
         owner, _slash, path = repository.partition('/')
+        key = (owner, path, digest)
         try:
-            if not client.is_cached(owner, path, digest):
-                client.keep(repository, digest)
+            if self._client(project).is_cached(owner, path, digest):
+                return
         except exception.ZunException as e:
             # The node has the image, so the container can start.
+            LOG.warning('Could not see whether Harbor stored %(repository)s'
+                        '@%(digest)s: %(err)s',
+                        {'repository': repository, 'digest': digest,
+                         'err': e})
+            return
+        with self._keeping_lock:
+            if key in self._keeping:
+                return
+            self._keeping.add(key)
+        utils.spawn_worker(self._keep_later, project, repository, digest,
+                           key)
+
+    def _keep_later(self, project, repository, digest, key):
+        owner, path, _digest = key
+        try:
+            time.sleep(CONF.image_cache.store_after)
+            client = self._client(project)
+            if client.is_cached(owner, path, digest):
+                return
+            client.keep(repository, digest)
+            LOG.info('Read %(repository)s@%(digest)s through Harbor for it '
+                     'to be stored', {'repository': repository,
+                                      'digest': digest})
+        except Exception as e:                          # noqa: BLE001
+            # Tried again by the next pull of it.
             LOG.warning('Could not have Harbor store %(repository)s@'
                         '%(digest)s: %(err)s',
                         {'repository': repository, 'digest': digest,
                          'err': e})
+        finally:
+            with self._keeping_lock:
+                self._keeping.discard(key)
 
     def _find(self, project, container, repository, reference, key):
         """The digest of the manifest to run, and whether it was present."""

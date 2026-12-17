@@ -1521,7 +1521,9 @@ Zun→Kata direct-volume 通道,见 DESIGN §8.2 P3)。
   - 容器记录里仍是租户写的原名,只有节点拉取和 CreateContainer 用 Harbor 地址,所以 API 读回不用还原。
   - 先经 Harbor 按标签取 manifest,选出本节点架构的摘要,再让节点按摘要拉,拉成后记进新表 `image_digest`(项目+架构+镜像名)。⚠️ 不记 index 的摘要:Harbor 会重写 index,上游断开后按上游的 index 摘要拉不到。
   - `imagePullPolicy` 从此生效:Always 按标签;IfNotPresent 按记录的摘要,摘要没了再按标签;Never 只用记录的摘要,并用 artifact API 确认 Harbor 自己有(不能用 `/v2/` 的 HEAD,Harbor 没有时会去上游取)。⚠️ 节点上有没有这个镜像从不作为依据,节点的镜像存储是各租户共用的。
-  - ⚠️ 拉取成功后,如果租户的 Harbor 项目里还没有这份清单,Zun 会按摘要 GET 一次(`HarborClient.keep`)。原因:节点上已有别的租户拉过的同一份内容时,containerd 只发 HEAD,Harbor 不会因此缓存,这个租户的项目里就永远没有它:Never 启动不了,上游断开后也拉不到。GET 一次后 Harbor 自己补齐各层(源码 `proxy/manifestcache.go`:先等最多 200 秒)。
+  - ⚠️ 拉取成功后,如果租户的 Harbor 项目里还没有这份清单,Zun 会让 Harbor 把它存下来(`HarborClient.keep`)。原因:节点上已有别的租户拉过的同一份内容时,运行时只取清单、不取层,Harbor 不会因此缓存,这个租户的项目里就永远没有它:Never 启动不了,上游断开后也拉不到。
+    - **2026-12-17 改:** 原来只按摘要 GET 一次清单,以为 Harbor 会自己补齐各层。测试床实测(Docker 路径,私有上游)不成立:Harbor 只在等层经过本项目,没有人取层,它等到放弃,什么也没存;上游一断,IfNotPresent/Never 都起不来,尽管节点上有这个镜像。现在 `keep` 先取清单,再经 Harbor 把配置层和每个数据层完整读一遍(内容丢弃),Harbor 随即入库。
+    - 不在拉取路径上做:拉取后另起线程,等 `[image_cache]store_after` 秒(默认 180)再查一次,仍没有才读。层本来就经过 Harbor 的那次拉取,Harbor 会自己存,不用再读。同一镜像同时只读一次;读失败下次拉取再试。代价:节点已有层时,每个租户第一次用这个镜像要多传一遍整个镜像。
   - ⚠️ Harbor 入库要 20 秒到几分钟,所以 Never 对 15 分钟内成功拉过的记录也认(`_STORING`);`image_digest.updated_at` 因此每次拉取都更新,Never 本身不更新。
   - ⚠️ API 也必须配 `controller_url`:策略规则 `container:create:image_pull_policy` 默认只给管理员,没配时 API 把普通租户写的拉取策略静默丢掉、一律按 Always(2026-12-16 测试床实测发现)。配了以后胶囊不再查这条规则,因为策略只看租户自己的 Harbor 项目。前提是所有跑胶囊的节点都用 CRI 驱动并且都配了这一项。
   - 容器点名的 registry 按**完整镜像仓库**登记给代理,不按主机:同一主机的不同 deploy token 才不会互相顶替。删 registry 时先撤销代理里的凭据,撤不掉就不删,API 返回 503 并说明镜像服务暂时不可用。

@@ -1,0 +1,13 @@
+---
+fixes:
+  - |
+    With ``[image_cache]controller_url`` set, an image a node already had
+    the layers of is now really stored in the tenant's Harbor cache project.
+    Zun used to fetch only its manifest, which Harbor does not store until
+    the layers have come through the project too, so the tenant's
+    ``IfNotPresent`` and ``Never`` pulls failed once the upstream could not
+    be reached. Now, ``[image_cache]store_after`` seconds (default 180)
+    after a pull, Zun checks the project and, if the image is still not
+    there, reads its layers through Harbor once and discards them. This
+    costs the image's size in traffic, the first time a tenant uses an
+    image whose layers the node already had.

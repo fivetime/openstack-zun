@@ -75,6 +75,15 @@ another project is refused as ever.
                help='How long, in seconds, a pull waits for a credential '
                     'that was just registered to reach the relay. The image '
                     'is pulled afterwards either way.'),
+    cfg.IntOpt('store_after',
+               default=180, min=0,
+               help='How long, in seconds, after a pull the tenant\'s Harbor '
+                    'project is checked for the image. Harbor stores what '
+                    'passes through a cache project only once its layers '
+                    'have, and a node that had them asks for the manifest '
+                    'alone: if it is not stored by then, the layers are read '
+                    'through Harbor once, which costs the image\'s size in '
+                    'traffic.'),
 ]
 
 

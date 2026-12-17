@@ -111,13 +111,41 @@ class HarborClient(object):
     def keep(self, repository, digest):
         """Have Harbor store an image it may only have passed on.
 
-        A node that has the content already, from another tenant, only asks
-        whether the manifest is there, and a cache project stores nothing for
-        that. Getting the manifest is enough: Harbor then stores it, and
-        fetches by itself the layers nobody asked it for, within minutes.
+        A cache project stores a manifest once its layers have come through
+        it. A node that has the layers already, from another tenant, asks
+        for the manifest alone, and Harbor then waits for layers nobody
+        fetches and stores nothing (measured 2026-12-17, docker): every blob
+        is read through it here, and thrown away.
         """
-        self._manifest(repository, digest, '%s@%s' % (
-            repository.partition('/')[2], digest))
+        name = '%s@%s' % (repository.partition('/')[2], digest)
+        manifest = self._json(self._manifest(repository, digest, name))
+        try:
+            blobs = [manifest['config']['digest']] + [
+                layer['digest'] for layer in manifest['layers']]
+        except (KeyError, TypeError):
+            raise exception.ImageNotFound(image=name)
+        token = self._token(repository)
+        for blob in blobs:
+            self._read_blob(repository, blob, token, name)
+
+    def _read_blob(self, repository, blob, token, name):
+        """Read a blob to its end and keep none of it."""
+        try:
+            with requests.get(
+                    '%s/v2/%s/blobs/%s' % (self._url, repository, blob),
+                    headers={'Authorization': 'Bearer ' + token},
+                    verify=self._verify, timeout=_TIMEOUT, stream=True,
+                    allow_redirects=False) as response:
+                if response.status_code != 200:
+                    raise self._refused(response.status_code, name)
+                for _chunk in response.iter_content(1024 * 1024):
+                    pass
+        except requests.RequestException as e:
+            LOG.warning('Could not read %(blob)s of %(repository)s from '
+                        'Harbor: %(err)s',
+                        {'blob': blob, 'repository': repository, 'err': e})
+            raise exception.ZunException(
+                _('the image registry could not be reached')) from e
 
     def size(self, repository, digest):
         """The bytes of an image's layers as Harbor sends them.
