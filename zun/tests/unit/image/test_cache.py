@@ -226,6 +226,32 @@ class LocateTest(db_base.DbTestCase):
                                   policy, image)
         self.client.platform_digest.assert_not_called()
 
+    def test_a_name_other_than_the_recorded_one(self):
+        # As a docker container's, whose registry is written apart from it.
+        with self.images.locate(
+                mock.Mock(image='org/app', project_id='p',
+                          image_pull_policy=None),
+                name='ghcr.io/org/app:v1') as found:
+            self.assertEqual('harbor.example.com/%s@%s' % (REPO, D1),
+                             found.ref)
+        self.assertEqual(['v1'], self._asked())
+
+    def test_projects_of_before(self):
+        self.config(former_cache_projects={'hub': 'docker.io'},
+                    former_push_prefix='old-', group='image_cache')
+        for image, repository in (
+                ('hub/library/nginx:1', 'cache-p/docker.io/library/nginx'),
+                ('hub/me/app', 'cache-p/docker.io/me/app'),
+                ('old-p/app:1', 'push-p/app'),
+                ('old-p/a/b:1', 'push-p/a/b')):
+            self.assertEqual(
+                'harbor.example.com/%s@%s' % (repository, D1),
+                self._pull(image='harbor.example.com/' + image), image)
+        # Another tenant's, and what only looks like one of them.
+        for image in ('old-q/app:1', 'old-/app:1', 'old-pp/app', 'hubs/app'):
+            self.assertRaises(exception.ImageNotFound, self._pull,
+                              image='harbor.example.com/' + image)
+
     def test_a_robot_whose_password_changed(self):
         self.client.platform_digest.side_effect = [harbor.LoginRefused(), D1]
         self.assertIn(D1, self._pull())
@@ -361,7 +387,7 @@ class DriverTest(base.TestCase):
     def test_off_by_default(self):
         self.assertIsNone(cache.get())
         self.assertEqual('ghcr.io/org/app:v1', self.driver._pull_image(
-            self.context, self.container, cached=True))
+            self.context, self.container))
         self.assertEqual('ghcr.io/org/app:v1', self._request().image.image)
 
     def _with_cache(self):
@@ -378,26 +404,20 @@ class DriverTest(base.TestCase):
         self._with_cache().return_value.__enter__.return_value = cache.Found(
             ref, 'harbor.example.com', 'robot$zun', 'pw')
         self.assertEqual(ref, self.driver._pull_image(
-            self.context, self.container, cached=True))
+            self.context, self.container))
         request = self._request()
         self.assertEqual(
             (ref, 'robot$zun', 'https://harbor.example.com'),
             (request.image.image, request.auth.username,
              request.auth.server_address))
 
-    def test_not_a_container_of_its_own(self):
-        locate = self._with_cache()
-        self.assertEqual('ghcr.io/org/app:v1', self.driver._pull_image(
-            self.context, self.container))
-        locate.assert_not_called()
-
     def test_failures(self):
         locate = self._with_cache()
         locate.side_effect = exception.ImageNotFound(image='x')
         self.assertRaises(exception.ImageNotFound, self.driver._pull_image,
-                          self.context, self.container, cached=True)
+                          self.context, self.container)
         locate.side_effect = exception.ZunException('not available')
         e = self.assertRaises(
             exception.ZunException, self.driver._pull_image, self.context,
-            self.container, cached=True)
+            self.container)
         self.assertIn('failed to pull image ghcr.io/org/app:v1', str(e))

@@ -1524,7 +1524,13 @@ Zun→Kata direct-volume 通道,见 DESIGN §8.2 P3)。
   - ⚠️ Harbor 入库要 20 秒到几分钟,所以 Never 对 15 分钟内成功拉过的记录也认(`_STORING`);`image_digest.updated_at` 因此每次拉取都更新,Never 本身不更新。
   - ⚠️ API 也必须配 `controller_url`:策略规则 `container:create:image_pull_policy` 默认只给管理员,没配时 API 把普通租户写的拉取策略静默丢掉、一律按 Always(2026-12-16 测试床实测发现)。配了以后胶囊不再查这条规则,因为策略只看租户自己的 Harbor 项目。前提是所有跑胶囊的节点都用 CRI 驱动并且都配了这一项。
   - 容器点名的 registry 按**完整镜像仓库**登记给代理,不按主机:同一主机的不同 deploy token 才不会互相顶替。删 registry 时先撤销代理里的凭据,撤不掉就不删,API 返回 503 并说明镜像服务暂时不可用。
-  - 只管胶囊;独立容器和 Docker 驱动照旧直接拉。没配控制器时一切照旧,拉取策略仍不起作用(总是拉)。
+  - **独立容器也走这条路(2026-12-17,DaaS 仓库 `doc/design/image-cache.md`):** Docker 驱动由 manager 的 `_pull_image` 先 `locate`,再让 dockerd 按 `harbor/cache-<项目>/…@摘要` 拉,建容器也用这个地址;CRI 驱动的独立容器和胶囊共用一段代码。glance 镜像和胶囊自己的沙箱镜像不走。
+    - ⚠️ 节点上永远按 always 拉:镜像在节点上可能是别的租户拉的。已有的层不会重新下载。
+    - ⚠️ 容器的 `image` 可以不带仓库名而由 `registry` 补上,所以 `locate` 要传补全后的 `name`,不能直接用 `container.image`。
+    - ⚠️ 清理不用的镜像改为逐个删名字,不按镜像 ID 删:同一镜像有多个仓库名时 dockerd 拒绝按 ID 删,而每个租户都会给它加一个名字。
+    - `former_cache_projects`、`former_push_prefix`:旧的公共缓存项目和旧的租户项目,按新项目处理。只认租户自己的旧项目,别人的照样拒绝。
+    - 配了控制器后,API 对 `image_driver=docker` 的容器不再查 `container:create:image_pull_policy`。前提是所有跑容器的节点都配了控制器,所以先换节点再换 API。
+  - 没配控制器时一切照旧。
 - **胶囊容器自己退出后立即发现(2026-12-16):** 原来靠 60 秒一次的巡检,而且第一轮只把退出写进库、第二轮才重启,测试床实测第一次重启要等约 2 分钟(kubelet 是马上),期间也没有 `back_off_until`。现在探针那个周期任务(默认 2 秒)每轮问一次 CRI 本节点所有已退出的容器(和 kubelet 的 relist 一样,一次调用),发现后记下退出、按退避重启。巡检仍在,作为兜底。
   - 巡检写状态时带 `if_unmoved`:它读记录之后别人已经处理过的,不再用旧状态覆盖。
   - 主容器都结束后,等待中的 sidecar 不再重启。

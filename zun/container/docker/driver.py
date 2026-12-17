@@ -1685,7 +1685,22 @@ class DockerDriver(driver.BaseDriver, driver.ContainerDriver,
 
     def remove_local_image(self, image_id):
         with docker_utils.docker_client() as docker:
-            docker.remove_image(image_id)
+            # ⚠️ By its names and not by its ID. docker refuses the ID of an
+            # image more than one repository has, and the same image has a
+            # name for every tenant that pulled it through the cache.
+            image = docker.inspect_image(image_id)
+            for name in ((image.get('RepoTags') or []) +
+                         (image.get('RepoDigests') or [])):
+                try:
+                    docker.remove_image(name)
+                except errors.NotFound:
+                    # A digest goes with the last tag of its repository.
+                    pass
+            try:
+                # Gone with its last name, unless it had none.
+                docker.remove_image(image_id)
+            except errors.NotFound:
+                pass
 
     def measure_writable_layers(self, context, containers):
         wanted = {c.container_id: c.uuid for c in containers

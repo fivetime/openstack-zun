@@ -1881,23 +1881,23 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
             raise exception.InvalidValue(
                 _('since must be an epoch second or an ISO 8601 time'))
 
-    def _pull_image(self, context, container, cached=False, on_found=None):
+    def _pull_image(self, context, container, on_found=None):
         """Pull a container's image. Returns what the node knows it by.
 
-        cached: through the tenant's project in Harbor, when there is one.
+        Through the tenant's project in Harbor, when there is one.
         on_found: called before the pull, with whether the tenant has the
         image already.
         """
         on_found = on_found or (lambda present: None)
         try:
-            images = image_cache.get() if cached else None
+            images = image_cache.get()
             if images is None:
                 ref, auth = container.image, self._pull_auth(container)
                 on_found(False)
                 self._pull_image_ref(ref, auth)
                 return ref
             with images.locate(
-                    container, self._pull_registry(container)) as found:
+                    container, image_cache.registry_of(container)) as found:
                 on_found(found.present)
                 self._pull_image_ref(found.ref, api_pb2.AuthConfig(
                     username=found.username, password=found.password,
@@ -1932,7 +1932,7 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
 
         _note_lifecycle(member, restart=True)
         try:
-            ref = self._pull_image(context, member, cached=True,
+            ref = self._pull_image(context, member,
                                    on_found=on_found)
         except Exception as e:
             if present is None and (
@@ -2049,35 +2049,10 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
                       {'ref': ref, 'err': e})
             return None
 
-    @staticmethod
-    def _pull_registry(container):
-        """The registry whose credential a container's image needs, or None.
-
-        Read from the database each time: a password changed since the last
-        pull counts from the next. Only for the host it belongs to, as
-        kubelet does; for any other the pull is anonymous.
-        """
-        registry_id = getattr(container, 'registry_id', None)
-        if not registry_id:
-            return None
-        # Found by id when the container was created, in its own project.
-        # The context here can be a sweep's, which has none.
-        registry = objects.Registry.get_by_id(
-            zun_context.get_admin_context(all_projects=True), registry_id)
-        if not registry.username:
-            return None
-        host = utils.registry_host(registry.domain)
-        if host != utils.image_registry_host(container.image):
-            LOG.warning('Pulling the image of %(uuid)s anonymously: its '
-                        'credential is for another registry, %(host)s',
-                        {'uuid': container.uuid, 'host': host})
-            return None
-        return registry
-
     @classmethod
     def _pull_auth(cls, container):
         """The credential to pull a container's image with, or None."""
-        registry = cls._pull_registry(container)
+        registry = image_cache.registry_of(container)
         if registry is None:
             return None
         return api_pb2.AuthConfig(

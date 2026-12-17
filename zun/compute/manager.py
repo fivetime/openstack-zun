@@ -45,6 +45,7 @@ from zun.compute import runtime_watch
 import zun.conf
 from zun.container import driver as driver_module
 from zun.container import exec_output
+from zun.image import cache as image_cache
 from zun.image import driver as img_driver
 from zun.image.glance import driver as glance
 from zun.network import neutron
@@ -740,6 +741,42 @@ class Manager(periodic_task.PeriodicTasks):
             container.task_state = None
             container.save(context)
 
+    @staticmethod
+    def _pull_image(context, container, builder, repo, tag, policy):
+        """Have a driver pull a container's image, from the cache if any."""
+        driver_name = container.image_driver
+        images = image_cache.get()
+        # The image of a capsule itself is the operator's.
+        if (images is None or driver_name != 'docker' or
+                isinstance(container, objects.Capsule)):
+            image, loaded = builder.pull_image(
+                context, repo, tag, policy, driver_name,
+                registry=container.registry)
+            image['repo'], image['tag'] = repo, tag
+            return image, loaded
+        name = utils.image_reference(repo, tag)
+        with images.locate(container,
+                           image_cache.registry_of(container, name),
+                           name=name) as found:
+            cached, _at, digest = found.ref.partition('@')
+            registry = objects.Registry(
+                context, domain=found.host, username=found.username,
+                password=found.password)
+            try:
+                # ⚠️ Always: that the node has it can be another tenant's
+                # doing. The layers it has are not fetched again.
+                image, loaded = builder.pull_image(
+                    context, cached, digest, 'always', driver_name,
+                    registry=registry)
+            except exception.ImageNotFound:
+                raise exception.ImageNotFound(image=name)
+            except exception.ZunException as e:
+                raise exception.ZunException(
+                    str(e).replace(found.ref, name).replace(
+                        cached, repo)) from e
+        image['repo'], image['tag'] = cached, digest
+        return image, loaded
+
     def _do_container_create_base(self, context, container, requested_networks,
                                   requested_volumes,
                                   limits=None):
@@ -758,10 +795,10 @@ class Manager(periodic_task.PeriodicTasks):
             if not builder.pulls_own_images:
                 try:
                     # TODO(hongbin): move image pulling logic to docker driver
-                    image, image_loaded = builder.pull_image(
-                        context, repo, tag, image_pull_policy,
-                        image_driver_name, registry=container.registry)
-                    image['repo'], image['tag'] = repo, tag
+                    image, image_loaded = self._pull_image(
+                        context, container, builder, repo, tag,
+                        image_pull_policy)
+                    tag = image['tag']
                     if not image_loaded:
                         builder.load_image(image['path'])
                 except exception.ImageNotFound as e:

@@ -654,7 +654,12 @@ class ContainersController(base.Controller):
             container_dict.get('image_driver'))
         if not container_dict['image_driver']:
             container_dict['image_driver'] = CONF.default_image_driver
-        if container_dict.get('image_pull_policy'):
+        # ⚠️ As for a capsule's containers: with the image cache the policy is
+        # not judged by what is on the node, which tenants share. Images of
+        # another driver do not go through it.
+        if (container_dict.get('image_pull_policy') and not (
+                CONF.image_cache.controller_url and
+                container_dict['image_driver'] == 'docker')):
             policy.enforce(context, "container:create:image_pull_policy",
                            action="container:create:image_pull_policy")
 

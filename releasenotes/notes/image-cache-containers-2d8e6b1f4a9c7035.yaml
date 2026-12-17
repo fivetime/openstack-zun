@@ -1,0 +1,23 @@
+---
+features:
+  - |
+    With ``[image_cache]controller_url`` set, the images of containers are
+    pulled through the Harbor project of their tenant too, as those of capsules
+    are, whether the ``docker`` or the ``cri`` driver runs them. Any tenant may
+    then set ``image_pull_policy`` for a container. Images of the ``glance``
+    driver are as before.
+  - |
+    Adds ``[image_cache]former_cache_projects`` and
+    ``[image_cache]former_push_prefix``. Images named by the Harbor projects a
+    deployment used before are taken from the ones of the image cache.
+upgrade:
+  - |
+    Where ``[image_cache]controller_url`` is set already for capsules, this
+    applies to every container. Set the option on the nodes that run containers
+    before the API is upgraded: the API lets any tenant choose the pull policy,
+    and a node without the option judges it by images that tenants share.
+fixes:
+  - |
+    An unused image that more than one repository has is removed from a node
+    that uses docker. Removal by image ID was refused, and the image stayed for
+    good.

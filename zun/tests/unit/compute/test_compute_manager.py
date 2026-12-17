@@ -13,6 +13,7 @@
 #    under the License.
 
 import base64
+import contextlib
 import threading
 import time
 from unittest import mock
@@ -27,6 +28,7 @@ from zun.compute import claims
 from zun.compute import manager
 from zun.compute import reasons
 import zun.conf
+from zun.image import cache as image_cache
 from zun import objects
 from zun.objects.container import Container
 from zun.objects.container_action import ContainerAction
@@ -38,6 +40,8 @@ from zun.objects.zun_network import ZunNetwork
 from zun.tests import base
 from zun.tests.unit.container.fake_driver import FakeDriver as fake_driver
 from zun.tests.unit.db import utils
+
+DIGEST = 'sha256:' + '1' * 64
 
 
 class FakeResourceTracker(object):
@@ -366,6 +370,52 @@ class TestManager(base.TestCase):
         # Kept despite unset_host: delete_unused_containers collects by
         # host, and a row with none is never collected by anyone.
         self.assertIsNotNone(container.host)
+
+    def _through_the_cache(self, **fields):
+        """Create a container with an image cache. Returns the mocks."""
+        ref = 'harbor.example.com/cache-p/ghcr.io/org/app'
+        images = mock.MagicMock()
+        images.locate.return_value.__enter__.return_value = image_cache.Found(
+            ref + '@' + DIGEST, 'harbor.example.com', 'robot$zun', 'pw')
+        container = Container(self.context, **utils.get_test_container(
+            image='ghcr.io/org/app:v1', image_driver='docker', **fields))
+        with mock.patch.object(image_cache, 'get', return_value=images), \
+                mock.patch.object(Container, 'save'), \
+                mock.patch.object(fake_driver, 'create') as create, \
+                mock.patch.object(fake_driver, 'pull_image') as pull:
+            pull.return_value = {'image': ref, 'path': None,
+                                 'driver': 'docker'}, True
+            yield container, images, pull, create
+            self.compute_manager._do_container_create_base(
+                self.context, container, [], {})
+
+    def test_container_create_through_the_image_cache(self):
+        create_it = contextlib.contextmanager(self._through_the_cache)
+        with create_it() as (container, images, pull, create):
+            pass
+        images.locate.assert_called_once_with(
+            container, None, name='ghcr.io/org/app:v1')
+        ref = 'harbor.example.com/cache-p/ghcr.io/org/app'
+        # Always: what is on the node says nothing about this tenant.
+        self.assertEqual((self.context, ref, DIGEST, 'always', 'docker'),
+                         pull.call_args[0])
+        registry = pull.call_args[1]['registry']
+        self.assertEqual(('robot$zun', 'pw'),
+                         (registry.username, registry.password))
+        image = create.call_args[0][2]
+        self.assertEqual((ref, DIGEST), (image['repo'], image['tag']))
+        self.assertEqual('ghcr.io/org/app:v1', container.image)
+
+    def test_a_failed_pull_does_not_name_the_cache(self):
+        create_it = contextlib.contextmanager(self._through_the_cache)
+
+        def fail():
+            with create_it() as (_container, _images, pull, _create):
+                pull.side_effect = exception.ZunException(
+                    'no harbor.example.com/cache-p/ghcr.io/org/app@' + DIGEST)
+
+        e = self.assertRaises(exception.ZunException, fail)
+        self.assertEqual('no ghcr.io/org/app:v1', str(e))
 
     @mock.patch.object(ContainerActionEvent, 'event_start')
     @mock.patch.object(ContainerActionEvent, 'event_finish')

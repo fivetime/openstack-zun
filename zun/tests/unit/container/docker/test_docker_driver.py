@@ -128,6 +128,39 @@ class TestDockerDriver(base.DriverTestCase):
         self.mock_docker.inspect_image.assert_called_once_with(img_id)
         self.assertTrue(mock_delete_image.called)
 
+    def _removed(self, tags, digests):
+        self.mock_docker.inspect_image = mock.Mock(
+            return_value={'RepoTags': tags, 'RepoDigests': digests})
+        names = set(tags) | {d for d in digests
+                             if not any(d.split('@')[0] == t.split(':')[0]
+                                        for t in tags)}
+
+        def remove(name):
+            if name == 'sha256:1':
+                if names:
+                    raise errors.APIError('must be forced')
+            elif name in names:
+                names.remove(name)
+                return
+            raise errors.NotFound('no such image')
+
+        self.mock_docker.remove_image = mock.Mock(side_effect=remove)
+        self.driver.remove_local_image('sha256:1')
+        return names
+
+    def test_an_image_two_tenants_pulled_is_removed(self):
+        self.assertEqual(set(), self._removed(
+            [], ['h/cache-a/x@sha256:2', 'h/cache-b/x@sha256:2']))
+        self.assertEqual(set(), self._removed(
+            ['x:1', 'x:2', 'y:1'], ['x@sha256:2']))
+
+    def test_an_image_without_a_name_is_removed(self):
+        self.mock_docker.inspect_image = mock.Mock(
+            return_value={'RepoTags': [], 'RepoDigests': None})
+        self.mock_docker.remove_image = mock.Mock()
+        self.driver.remove_local_image('sha256:1')
+        self.mock_docker.remove_image.assert_called_once_with('sha256:1')
+
     def test_load_image(self):
         self.mock_docker.load_image = mock.Mock()
         mock_open_file = mock.mock_open()

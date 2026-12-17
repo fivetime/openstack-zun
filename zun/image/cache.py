@@ -42,10 +42,12 @@ from oslo_utils import timeutils
 from zun.common import context as zun_context
 from zun.common import exception
 from zun.common import keystone
+from zun.common import utils
 import zun.conf
 from zun.db import api as dbapi
 from zun.image import harbor
 from zun.image import naming
+from zun import objects
 
 CONF = zun.conf.CONF
 LOG = logging.getLogger(__name__)
@@ -185,13 +187,19 @@ class ImageCache(object):
             verify=CONF.image_cache.cafile or True)
 
     @staticmethod
-    def _repository(image, project, name):
+    def _repository(image, project, project_id, name):
         """The path in Harbor of an image. Raises ImageNotFound."""
         if image.host != project.host:
             return '%s/%s' % (project.cache_project, image.relay_path)
+        owner, _slash, path = image.repository.partition('/')
+        upstream = CONF.image_cache.former_cache_projects.get(owner)
+        if upstream:
+            return '%s/%s/%s' % (project.cache_project, upstream, path)
+        prefix = CONF.image_cache.former_push_prefix
+        if prefix and owner == prefix + project_id and project.push_project:
+            return '%s/%s' % (project.push_project, path)
         # Harbor refuses what is another tenant's by itself. Said here too,
         # for a project somebody made public by mistake.
-        owner = image.repository.partition('/')[0]
         if owner not in (project.cache_project, project.push_project):
             raise exception.ImageNotFound(image=name)
         return image.repository
@@ -226,21 +234,22 @@ class ImageCache(object):
                                          registry.uuid + '.')
 
     @contextlib.contextmanager
-    def locate(self, container, registry=None):
+    def locate(self, container, registry=None, name=None):
         """Find the image of a container, for a node to pull.
 
         Yields a Found. The image is recorded as pulled when the block ends
         without an exception. registry is the one whose credential the
-        container named, if any. Raises ImageNotFound.
+        container named, if any. name is the image's, where container.image
+        does not say all of it. Raises ImageNotFound.
         """
-        name = container.image
+        name = name or container.image
         try:
             image, tag, digest = naming.parse_image(name)
         except exception.Invalid:
             raise exception.ImageNotFound(image=name)
         project_id = container.project_id
         project = self._controller.project(project_id)
-        repository = self._repository(image, project, name)
+        repository = self._repository(image, project, project_id, name)
         if registry is not None and image.host != project.host:
             self._register(project_id, image, registry)
         reference = digest or tag or 'latest'
@@ -306,6 +315,31 @@ class ImageCache(object):
                              {'image': key, 'digest': recorded})
         return client.platform_digest(
             repository, reference, self._architecture, self._variant), False
+
+
+def registry_of(container, name=None):
+    """The registry whose credential a container's image needs, or None.
+
+    Read from the database each time: a password changed since the last
+    pull counts from the next. Only for the host it belongs to, as
+    kubelet does; for any other the pull is anonymous.
+    """
+    registry_id = getattr(container, 'registry_id', None)
+    if not registry_id:
+        return None
+    # Found by id when the container was created, in its own project.
+    # The context here can be a sweep's, which has none.
+    registry = objects.Registry.get_by_id(
+        zun_context.get_admin_context(all_projects=True), registry_id)
+    if not registry.username:
+        return None
+    host = utils.registry_host(registry.domain)
+    if host != utils.image_registry_host(name or container.image):
+        LOG.warning('Pulling the image of %(uuid)s anonymously: its '
+                    'credential is for another registry, %(host)s',
+                    {'uuid': container.uuid, 'host': host})
+        return None
+    return registry
 
 
 _cache = None

@@ -228,6 +228,30 @@ class TestContainerController(api_base.FunctionalTest):
         self.assertTrue(mock_container_create.call_args[1]['run'] is False)
         mock_neutron_get_network.assert_called_once()
 
+    @patch('zun.network.neutron.NeutronAPI.get_available_network')
+    @patch('zun.compute.api.API.container_create')
+    def test_a_tenant_chooses_the_pull_policy_with_the_image_cache(
+            self, mock_create, mock_network):
+        mock_create.side_effect = lambda x, y, **z: y
+
+        def create(driver):
+            return self.post(
+                '/v1/containers/', expect_errors=True,
+                params='{"image": "ubuntu", "image_pull_policy": "never",'
+                       ' "image_driver": "%s"}' % driver,
+                content_type='application/json')
+
+        # It would be judged by a store that all the tenants of a node share.
+        self.assertEqual(403, create('docker').status_int)
+        zun.conf.CONF.set_override('controller_url', 'https://controller',
+                                   group='image_cache')
+        response = create('docker')
+        self.assertEqual(202, response.status_int)
+        self.assertEqual('never',
+                         mock_create.call_args[0][1].image_pull_policy)
+        # The images of this one do not go through the cache.
+        self.assertEqual(403, create('glance').status_int)
+
     @patch('zun.common.context.RequestContext.can')
     @patch('zun.network.neutron.NeutronAPI.get_available_network')
     @patch('zun.compute.api.API.container_create')

@@ -26,14 +26,29 @@ URL of the oci-omnirelay controller, without a path, for example
 ``https://omnirelay-controller.example.com``. It names the Harbor project a
 tenant's images are cached in and the robot account to pull them with.
 
-When this is not set, nodes pull the images of capsules from the registry
-their names say, and the pull policy of a container has no effect: its image
-is always pulled.
+When this is not set, nodes pull images from the registry their names say,
+and the pull policy of a capsule's container has no effect: its image is always
+pulled.
 
 Set it for the API as well as for every node. The API then lets any tenant
-choose the pull policy of a capsule's container, which is safe only where all
-the nodes that run capsules use the ``cri`` capsule driver and this option:
+choose the pull policy of a container, which is safe only where every node has
+this option, and those that run capsules use the ``cri`` capsule driver:
 anything else judges the policy by the images on the node, which tenants share.
+"""),
+    cfg.DictOpt('former_cache_projects',
+                default={},
+                help="""
+Projects of the same Harbor that images were pulled through before, and the
+registry behind each, for example ``cache-dockerhub:docker.io``. An image named
+by such a project is pulled through the tenant's own instead, so that a
+container created before can be rebuilt.
+"""),
+    cfg.StrOpt('former_push_prefix',
+               help="""
+What came before the project ID in the name of the Harbor project a tenant
+pushed to before, for example ``team-``. An image named by that project is taken
+from the one the controller names instead. Only the tenant's own: that of
+another project is refused as ever.
 """),
     cfg.StrOpt('cafile',
                help='CA bundle to verify the controller and Harbor with. The '
