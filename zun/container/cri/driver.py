@@ -2178,10 +2178,13 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
         """
         if not storage_network.enabled(capsule.runtime):
             return None
+        # A container created through the Container API is its own only member.
+        members = (list(getattr(capsule, 'init_containers', None) or []) +
+                   list(getattr(capsule, 'containers', None) or [])
+                   ) or [capsule]
         volmaps = [
             volmap
-            for member in (list(capsule.init_containers or []) +
-                           list(capsule.containers or []))
+            for member in members
             for volmap in objects.VolumeMapping.list_by_container(
                 context, member.uuid)
             if volmap.volume_provider == 'nfs' and

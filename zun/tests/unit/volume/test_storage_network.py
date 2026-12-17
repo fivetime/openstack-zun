@@ -38,6 +38,7 @@ from zun.common import exception
 from zun.compute import reasons
 import zun.conf
 from zun.container.cri import driver as cri_driver
+from zun import objects
 from zun.tests import base
 from zun.volume import driver as volume_driver
 from zun.volume import manila
@@ -616,6 +617,19 @@ class CapsuleTest(_CapsuleBase):
         self.assertIsNone(
             self.driver._prepare_shares(self.context, self.capsule))
         self.assertEqual({}, self.neutron.ports)
+
+    def test_a_plain_container_is_its_own_member(self):
+        # The real object: it has neither of a capsule's two lists, and a
+        # mock would make them up.
+        container = objects.Container(
+            self.context, uuid='plain', project_id='p', host='host1',
+            runtime=self.capsule.runtime)
+        self.volmaps['plain'] = []
+        self.assertIsNone(
+            self.driver._prepare_shares(self.context, container))
+        self.volmaps['plain'] = [self._volmap()]
+        port = self.driver._prepare_shares(self.context, container)
+        self.assertIn(port['id'], self.neutron.ports)
 
     def test_mounted_with_the_sandbox(self):
         # Of the main container alone, and there before the init one runs.
