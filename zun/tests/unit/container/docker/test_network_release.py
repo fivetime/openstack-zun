@@ -42,6 +42,7 @@ class TestReleaseWhenNothingUsesIt(base.TestCase):
         self.driver = docker_driver.DockerDriver.__new__(
             docker_driver.DockerDriver)
         self.docker = mock.Mock()
+        self.docker.containers.return_value = []
         # This host's row; another host's is what keeps a network.
         self.row = mock.Mock(host=docker_driver.CONF.host)
         patcher = mock.patch.object(docker_driver.objects.ZunNetwork, 'list',
@@ -65,6 +66,44 @@ class TestReleaseWhenNothingUsesIt(base.TestCase):
 
         self.docker.remove_network.assert_called_once_with('net-1')
         self.row.destroy.assert_called_once()
+
+    def test_a_network_of_a_container_that_is_not_running_is_kept(self):
+        """dockerd names only the running ones on a network. Without it
+        the others could never be started (again)."""
+        self.docker.inspect_network.return_value = {'Containers': {}}
+        self.docker.containers.return_value = [{'Id': 'c-1'}]
+
+        self._release()
+
+        self.docker.containers.assert_called_once_with(
+            all=True, filters={'network': 'net-1'})
+        self.docker.remove_network.assert_not_called()
+        self.row.destroy.assert_not_called()
+
+    def test_a_network_a_create_is_about_to_use_is_kept(self):
+        """dockerd does not know of its container yet."""
+        self.docker.inspect_network.return_value = {'Containers': {}}
+        network_driver = mock.Mock()
+        nets = [{'network': 'net-1'}]
+
+        with self.driver._networks_for_create(mock.Mock(), network_driver,
+                                              nets):
+            network_driver.get_or_create_network.assert_called_once_with(
+                mock.ANY, 'net-1')
+            self._release()
+            self.docker.remove_network.assert_not_called()
+        self._release()
+        self.docker.remove_network.assert_called_once_with('net-1')
+
+        # Nor does a create that failed hold it.
+        def fail():
+            with self.driver._networks_for_create(
+                    mock.Mock(), network_driver, nets):
+                raise exception.ZunException('x')
+
+        self.assertRaises(exception.ZunException, fail)
+        self._release()
+        self.assertEqual(2, self.docker.remove_network.call_count)
 
     def test_a_network_another_host_still_wraps_is_kept(self):
         """Its address pool is one neutron object shared by every host's

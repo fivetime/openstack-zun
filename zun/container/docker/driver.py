@@ -12,6 +12,7 @@
 # limitations under the License.
 
 import collections
+import contextlib
 import datetime
 import errno
 import functools
@@ -235,6 +236,11 @@ def _cache_usage(memory_stats):
 def _network_lock(neutron_net_id):
     """One lock per (host, neutron network); provision and release share it."""
     return '%snetwork-%s' % (consts.NAME_PREFIX, neutron_net_id)
+
+
+# The networks of the creates under way, which dockerd has no container for
+# yet. Written and read under the network's lock.
+_networks_awaited = collections.Counter()
 
 
 def _read_only(volmap):
@@ -491,9 +497,11 @@ class DockerDriver(driver.BaseDriver, driver.ContainerDriver,
             neutron_nets = [net['network'] for net in requested_networks]
             addresses = container.addresses
             try:
-                return self._create(context, docker, network_driver,
-                                    container, image, requested_networks,
-                                    requested_volumes)
+                with self._networks_for_create(context, network_driver,
+                                               requested_networks):
+                    return self._create(context, docker, network_driver,
+                                        container, image, requested_networks,
+                                        requested_volumes)
             except Exception:
                 with excutils.save_and_reraise_exception():
                     self._undo_create(
@@ -548,8 +556,6 @@ class DockerDriver(driver.BaseDriver, driver.ContainerDriver,
         image_repo = utils.image_reference(image['repo'], image['tag'])
         LOG.debug('Creating container with image %(image)s name %(name)s',
                   {'image': image_repo, 'name': name})
-        self._provision_network(context, network_driver,
-                                requested_networks)
         volmaps = requested_volumes.get(container.uuid, [])
         passed = [v for v in volmaps
                   if self.uses_block_passthrough(container, v)]
@@ -1081,6 +1087,30 @@ class DockerDriver(driver.BaseDriver, driver.ContainerDriver,
             ports.append((port, proto))
         kwargs['ports'] = ports
 
+    @contextlib.contextmanager
+    def _networks_for_create(self, context, network_driver,
+                             requested_networks):
+        """Make what networks are missing, and keep them during a create.
+
+        A network made here has no container until dockerd is asked for it,
+        a second or more later. A delete on this node in that time found it
+        unused and removed it, and the container could not be started.
+        """
+        awaited = [net['network'] for net in requested_networks]
+
+        def count(step):
+            for net in awaited:
+                with lockutils.lock(_network_lock(net)):
+                    _networks_awaited[net] += step
+
+        count(1)
+        try:
+            self._provision_network(context, network_driver,
+                                    requested_networks)
+            yield
+        finally:
+            count(-1)
+
     def _provision_network(self, context, network_driver, requested_networks):
         for rq_network in requested_networks:
             # Same lock as the release on delete: without it a container
@@ -1382,7 +1412,14 @@ class DockerDriver(driver.BaseDriver, driver.ContainerDriver,
                     else:
                         raise
                 if inspected is not None:
-                    if inspected.get('Containers'):
+                    # ⚠️ Containers has the running ones alone. One that is
+                    # stopped, or not started yet, needs the network to
+                    # start: dockerd refuses it for ever without.
+                    if (inspected.get('Containers') or
+                            _networks_awaited[neutron_net_id] or
+                            docker.containers(
+                                all=True,
+                                filters={'network': neutron_net_id})):
                         continue
                     # A neutron network that is gone makes every host's
                     # wrapper of it garbage, whichever host looks first;

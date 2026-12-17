@@ -1,0 +1,6 @@
+---
+fixes:
+  - |
+    The docker driver no longer removes the network of a container that is
+    stopped, or created and not started yet, when another container on it is
+    deleted. Such a container could not be started any more.

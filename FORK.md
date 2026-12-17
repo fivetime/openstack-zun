@@ -1531,6 +1531,7 @@ Zun→Kata direct-volume 通道,见 DESIGN §8.2 P3)。
     - `former_cache_projects`、`former_push_prefix`:旧的公共缓存项目和旧的租户项目,按新项目处理。只认租户自己的旧项目,别人的照样拒绝。
     - 配了控制器后,API 对 `image_driver=docker` 的容器不再查 `container:create:image_pull_policy`。前提是所有跑容器的节点都配了控制器,所以先换节点再换 API。
   - 没配控制器时一切照旧。
+- **删容器时不再误删别的容器还要用的 Docker 网络(2026-12-17):** dockerd 的 `inspect_network` 的 `Containers` 只列运行中的容器。原来只看它,所以同一网络上停着的、或刚建好还没启动的容器不算数,网络被删,那个容器再也启动不了(`network … not found`)。测试床上紧接着删旧建新就碰到了。现在再用 `containers(all=True, filters={'network':…})` 查一次,并记住正在建容器的网络(dockerd 还不知道那个容器)。别的节点也在用同一网络时原来就不删,所以多节点时不容易碰到。
 - **胶囊容器自己退出后立即发现(2026-12-16):** 原来靠 60 秒一次的巡检,而且第一轮只把退出写进库、第二轮才重启,测试床实测第一次重启要等约 2 分钟(kubelet 是马上),期间也没有 `back_off_until`。现在探针那个周期任务(默认 2 秒)每轮问一次 CRI 本节点所有已退出的容器(和 kubelet 的 relist 一样,一次调用),发现后记下退出、按退避重启。巡检仍在,作为兜底。
   - 巡检写状态时带 `if_unmoved`:它读记录之后别人已经处理过的,不再用旧状态覆盖。
   - 主容器都结束后,等待中的 sidecar 不再重启。
