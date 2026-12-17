@@ -1500,6 +1500,7 @@ Zun→Kata direct-volume 通道,见 DESIGN §8.2 P3)。
 - **胶囊容器的 command/args 按 Pod 语义(2026-12-16,`352ca74c`,API 1.74):** 原来 command 和 args 拼在一起当镜像的 CMD,带 ENTRYPOINT 的镜像就把 command 当成参数:agnhost 写 `command: [/agnhost, grpc-health-checking]` 实际执行 `/agnhost /agnhost grpc-health-checking`,立刻退出。busybox 这类没有 ENTRYPOINT 的镜像看不出来。1.74 起 command 存为容器的 entrypoint(CRI command,替换 ENTRYPOINT),args 存为 command(CRI args,替换 CMD),各自独立,只有 command 时不用 CMD。低于 1.74 保持拼接:Zun 自己的容器 API 里 command 就是 CMD,已有调用方可能照这个写。这是本 fork 第一个按请求版本区分行为的改动。kubezun-dev 在测试床发现。
 - **胶囊容器记下拉镜像和创建的经过(2026-12-16):** kubezun 要照 kubelet 发 Pulling/Pulled/Created/Failed 事件,原来 Zun 只有 `started_at`(接口里的 `created_at` 是数据库行的时间)。现在每个胶囊成员的 `healthcheck` 里多一个 `k8s_lifecycle`,时间都是 epoch 秒:`pulling_at`(拉之前就写库,慢的拉取过程中能看到)、`pulled_at`、`image_size`(字节,拉完问 CRI ImageStatus,问不到就没有)、`created_at`(CreateContainer 返回时)。每次重新运行从头记;拉取失败的 `pull_failed_total`、`pull_failed_at`、`pull_error` 跨运行保留,轮询的人才不会漏。
   - 镜像缓存打开后,IfNotPresent/Never 命中租户自己已有的镜像时记 `present_at`,不记 `pulling_at` 和 `pulled_at`(kubelet 这时只说 "already present on machine")。Never 而没有时,只有 `pull_failed_at`,没有 `pulling_at`。
+  - 2026-12-17 起,开始处理一个镜像时总是先记 `pull_queued_at`,已有镜像时也记:排队等拉取名额最长 10 分钟,期间 kubezun 靠它知道节点已经接手,不会把创建判成丢失。
   - `pull_error` 只用 `reasons.py` 里写给租户的句子,不存原文:原文带节点的 DNS 地址。
   - ⚠️ 写库时另读一行、只改这一项,不用 `member.save()`:重启在拉镜像之前就把重启次数加一,一起存下来的话,registry 不通时每次拉取失败都算一次重启,会用光 on-failure 的次数。
   - 不加微版本、不动对象版本,同 `k8s_probe_state`。独立容器(Container API)不记,DaaS 的输出不变。

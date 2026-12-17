@@ -97,13 +97,15 @@ class LifecycleRecordTest(base.TestCase):
 
     def test_a_pull_and_a_creation_are_recorded(self):
         self._create()
-        self.assertEqual({'pulling_at': 1000.0, 'pulled_at': 1002.5,
+        self.assertEqual({'pull_queued_at': 1000.0,
+             'pulling_at': 1000.0, 'pulled_at': 1002.5,
                           'image_size': 4096, 'created_at': 1002.5},
                          self._record())
 
     def test_a_pull_can_be_seen_while_it_lasts(self):
         self._create()
-        self.assertEqual({'pulling_at': 1000.0}, self.row_during_pull)
+        self.assertEqual({'pull_queued_at': 1000.0,
+             'pulling_at': 1000.0}, self.row_during_pull)
         self.row.save.assert_called()
 
     def test_a_failed_pull_is_kept_in_words_for_the_tenant(self):
@@ -154,8 +156,9 @@ class LifecycleRecordTest(base.TestCase):
         self._with_cache(True, 'ifnotpresent')
         self.member.healthcheck = {'k8s_lifecycle': {'pulled_at': 2.0}}
         self._create()
-        self.assertNotIn('pulling_at', self.row_during_pull)
-        self.assertEqual({'present_at': 1003.5, 'image_size': 4096,
+        self.assertEqual({'pull_queued_at': 1000.0}, self.row_during_pull)
+        self.assertEqual({'pull_queued_at': 1000.0, 'present_at': 1003.5,
+                          'image_size': 4096,
                           'created_at': 1003.5}, self._record())
 
     def test_an_image_the_tenant_does_not_have(self):
@@ -163,8 +166,10 @@ class LifecycleRecordTest(base.TestCase):
             self.now = 1000.0
             self._with_cache(False, policy)
             self._create()
-            self.assertEqual({'pulling_at': 1000.0}, self.row_during_pull)
-            self.assertEqual({'pulling_at': 1000.0, 'pulled_at': 1003.5,
+            self.assertEqual({'pull_queued_at': 1000.0,
+             'pulling_at': 1000.0}, self.row_during_pull)
+            self.assertEqual({'pull_queued_at': 1000.0,
+             'pulling_at': 1000.0, 'pulled_at': 1003.5,
                               'image_size': 4096, 'created_at': 1003.5},
                              self._record())
 
@@ -186,10 +191,12 @@ class LifecycleRecordTest(base.TestCase):
             failures, pulling_at=1.0, pulled_at=2.0, image_size=1,
             created_at=3.0)}
         self._create()
-        self.assertEqual(dict(failures, pulling_at=1000.0),
+        self.assertEqual(dict(failures, pull_queued_at=1000.0,
+                              pulling_at=1000.0),
                          self.row_during_pull)
         self.assertEqual(
-            dict(failures, pulling_at=1000.0, pulled_at=1002.5,
+            dict(failures, pull_queued_at=1000.0,
+                              pulling_at=1000.0, pulled_at=1002.5,
                  image_size=4096, created_at=1002.5), self._record())
 
     def test_a_pull_that_ran_out_of_time_is_an_image_not_pulled(self):
@@ -214,7 +221,8 @@ class LifecycleRecordTest(base.TestCase):
             grpc.StatusCode.UNAVAILABLE, 'gone')
         self._create()
         self.assertEqual('new', self.member.container_id)
-        self.assertEqual({'pulling_at': 1000.0, 'pulled_at': 1002.5,
+        self.assertEqual({'pull_queued_at': 1000.0,
+             'pulling_at': 1000.0, 'pulled_at': 1002.5,
                           'created_at': 1002.5}, self._record())
 
     def test_a_container_of_its_own_records_nothing(self):

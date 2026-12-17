@@ -482,12 +482,12 @@ class ImagePullRefused(ZunException):
 
 class ImageTooLarge(ImagePullRefused):
     message = _("The image could not be pulled: it is %(size)s GiB "
-                "compressed, and the quota of the project allows %(limit)s")
+                "compressed, and the quota allows %(limit)s GiB")
 
 
 class ImagePullsExceeded(ImagePullRefused):
-    message = _("The image could not be pulled: the project had as many "
-                "pulls under way as its quota allows for too long")
+    message = _("The image could not be pulled: as many pulls as the quota "
+                "allows were under way for too long")
 
 
 class NoRoomForImage(ImagePullRefused):

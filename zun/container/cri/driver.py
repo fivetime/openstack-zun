@@ -1935,6 +1935,9 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
         def on_found(was_present):
             nonlocal present
             present = was_present
+            # Said of every image: one the tenant has waits for its turn
+            # too, and who reads this has to see the node at work.
+            _note_lifecycle(member, pull_queued_at=started)
             if not present:
                 _note_lifecycle(member, pulling_at=started)
             # Before the pull: one that takes minutes is what an owner
