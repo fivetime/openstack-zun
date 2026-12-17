@@ -110,6 +110,42 @@ class CreateCleanupTest(base.TestCase):
         self.assertEqual('sb-1', self.capsule.container_id)
 
 
+class ContainerCreateCleanupTest(CreateCleanupTest):
+    """The same for a container of the Container API, in a sandbox of its own.
+
+    Measured on the testbed (2026-12-17): three creates whose image was
+    refused left three Neutron ports behind. The orphan sweep took the
+    sandboxes 14 minutes later, but not the ports.
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.capsule = mock.Mock(uuid='c-1', container_id=None,
+                                 addresses=None)
+        self._patch('_sandbox_of', return_value='sb-1')
+        patcher = mock.patch.object(cri_driver,
+                                    '_refuse_what_cri_cannot_carry')
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def _create(self):
+        return self.driver.create(self.context, self.capsule, {},
+                                  [{'network': 'net-1'}], {})
+
+    def test_a_container_made_before_it_failed_is_found_by_its_sandbox(self):
+        def made_then_boom(context, sandbox, container, volumes, start):
+            container.container_id = 'ctr-1'
+            raise RuntimeError('cannot mount')
+
+        self.create_container.side_effect = made_then_boom
+
+        self.assertRaisesRegex(RuntimeError, 'cannot mount', self._create)
+
+        self.delete_sandbox.assert_called_once_with(self.context, self.capsule,
+                                                    'sb-1')
+        self.delete_ports.assert_called_once_with(self.context, self.capsule)
+
+
 class PodCgroupOfASandboxThatNeverCameUpTest(base.TestCase):
     """The capsule's cgroup goes even when its sandbox never existed.
 

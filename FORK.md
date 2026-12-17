@@ -719,6 +719,11 @@ owner 标签。清扫:在 node-04 埋一个带标签、无记录的诱饵沙箱,
 0 failed`),同一轮对 6 个有记录的 capsule 沙箱一个没碰。
 存量 19 个沙箱(9 活 + 10 死壳)与 9 个端口已手工清理。
 
+**2026-12-17 补:Container API 建在 CRI 节点上的容器漏了同一处。** 上面只改了 `create_capsule`,`CriDriver.create`(Container API 容器,
+每个一个沙箱)建好沙箱后拉镜像失败，照样把沙箱和端口留下：记录被删时 host 已清空，节点不知道;孤儿清扫约 14 分钟后收走沙箱，但不碰
+Neutron 端口。测试床实测 3 个镜像被拒的创建留下 3 个端口(注销 DaaS 租户时网络删不掉才发现)。现在同样走 `_undo_create`;容器已建出来
+再失败时，按 owner 标签找回沙箱 ID。生产当时没有 Zun 端口，无存量。
+
 ⚠️ 顺手记两条判据教训:① `crictl pods` 的 CREATED 列是多词("8 days ago"),按列号
 切分必错,用 `-o json`;② `crictl rmp` 默认 2 秒超时对 kata 沙箱不够,报
 `DeadlineExceeded` 不是删不掉,加 `--timeout 120s`。

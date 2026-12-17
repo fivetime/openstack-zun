@@ -4255,14 +4255,28 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
         # Before anything is made: a refusal after the sandbox exists would
         # leave a VM behind under kata.
         _refuse_what_cri_cannot_carry(container)
-        self._create_pod_sandbox(context, container, requested_networks,
-                                 labels={self.OWNER_LABEL: container.uuid})
-        # The sandbox id lands in container_id; _create_container reads it as
-        # the sandbox to place into and then overwrites it with the container
-        # id it gets back. Both are needed for a moment and only one field
-        # holds them, which is why the sandbox is labelled.
-        self._create_container(context, container, container,
-                               requested_volumes, start=False)
+        try:
+            self._create_pod_sandbox(
+                context, container, requested_networks,
+                labels={self.OWNER_LABEL: container.uuid})
+            # The sandbox id lands in container_id; _create_container reads
+            # it as the sandbox to place into and then overwrites it with the
+            # container id it gets back. Both are needed for a moment and
+            # only one field holds them, which is why the sandbox is
+            # labelled.
+            self._create_container(context, container, container,
+                                   requested_volumes, start=False)
+        except Exception:
+            # ⚠️ As for a capsule: the manager unsets the host and the API
+            # then drops the row without telling this node, so the sandbox
+            # and its port are left to nobody. The orphan sweep takes the
+            # sandbox, never the port (measured 2026-12-17: an image that
+            # was refused left three ports).
+            with excutils.save_and_reraise_exception():
+                if container.container_id:
+                    container.container_id = (self._sandbox_of(container) or
+                                              container.container_id)
+                self._undo_create(context, container)
         container.status = consts.CREATED
         container.status_reason = None
         return container

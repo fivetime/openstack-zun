@@ -1,0 +1,8 @@
+---
+fixes:
+  - |
+    A container of the Container API created on a CRI node whose create
+    failed after its sandbox was made, for instance because its image could
+    not be pulled, left its sandbox and its Neutron port behind. The orphan
+    sweep removed the sandbox later but never the port. Both are now removed
+    when the create fails, as was already done for capsules.
