@@ -1898,7 +1898,7 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
         """
         on_found = on_found or (lambda present: None)
         try:
-            images = image_cache.get()
+            images = image_cache.for_container(container)
             if images is None:
                 ref, auth = container.image, self._pull_auth(container)
                 on_found(False)

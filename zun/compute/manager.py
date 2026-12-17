@@ -747,10 +747,10 @@ class Manager(periodic_task.PeriodicTasks):
     def _pull_image(context, container, builder, repo, tag, policy):
         """Have a driver pull a container's image, from the cache if any."""
         driver_name = container.image_driver
-        images = image_cache.get()
-        name = utils.image_reference(repo, tag)
         # The image of a capsule itself is the operator's.
         operators = isinstance(container, objects.Capsule)
+        images = None if operators else image_cache.for_container(container)
+        name = utils.image_reference(repo, tag)
         if images is None or driver_name != 'docker' or operators:
             # With Never nothing is pulled.
             with (contextlib.nullcontext() if operators or policy == 'never'

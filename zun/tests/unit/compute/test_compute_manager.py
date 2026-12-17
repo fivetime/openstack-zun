@@ -382,6 +382,8 @@ class TestManager(base.TestCase):
         images = mock.MagicMock()
         images.locate.return_value.__enter__.return_value = image_cache.Found(
             ref + '@' + DIGEST, 'harbor.example.com', 'robot$zun', 'pw')
+        # Of the Container API: one of a capsule has its capsule_id.
+        fields.setdefault('capsule_id', None)
         container = Container(self.context, **utils.get_test_container(
             image='ghcr.io/org/app:v1', image_driver='docker', **fields))
         with mock.patch.object(image_cache, 'get', return_value=images), \
@@ -414,6 +416,17 @@ class TestManager(base.TestCase):
         self.pulling.assert_called_once_with(
             self.compute_manager.driver, container.project_id, found.ref,
             found.size)
+
+    def test_containers_can_be_left_out_of_the_cache(self):
+        # Capsules moved first; those of the Container API wait for theirs.
+        self.config(containers=False, group='image_cache')
+        create_it = contextlib.contextmanager(self._through_the_cache)
+        with create_it() as (container, images, pull, create):
+            pass
+        images.locate.assert_not_called()
+        self.assertEqual((self.context, 'ghcr.io/org/app', 'v1'),
+                         pull.call_args[0][:3])
+        self.assertEqual('ghcr.io/org/app', create.call_args[0][2]['repo'])
 
     def test_a_failed_pull_does_not_name_the_cache(self):
         create_it = contextlib.contextmanager(self._through_the_cache)

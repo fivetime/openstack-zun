@@ -1,0 +1,9 @@
+---
+features:
+  - |
+    Adds ``[image_cache]containers``, true by default. Set to false, only
+    capsules pull through the image cache; containers created through the
+    Container API pull from the registry their names say, and the API keeps
+    checking ``container:create:image_pull_policy`` for them. It lets capsules
+    move to the cache before the images that containers are named by have
+    been moved to the tenants' own Harbor projects.

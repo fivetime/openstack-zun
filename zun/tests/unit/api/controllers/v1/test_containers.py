@@ -251,6 +251,9 @@ class TestContainerController(api_base.FunctionalTest):
                          mock_create.call_args[0][1].image_pull_policy)
         # The images of this one do not go through the cache.
         self.assertEqual(403, create('glance').status_int)
+        # Nor do those of any container while capsules go first.
+        zun.conf.CONF.set_override('containers', False, group='image_cache')
+        self.assertEqual(403, create('docker').status_int)
 
     @patch('zun.common.context.RequestContext.can')
     @patch('zun.network.neutron.NeutronAPI.get_available_network')

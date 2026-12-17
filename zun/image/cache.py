@@ -351,6 +351,17 @@ _cache = None
 _lock = threading.Lock()
 
 
+def for_container(container):
+    """The ImageCache for a container's image, or None to pull it as named.
+
+    A capsule's members always go through the cache when there is one; a
+    container of the Container API only while ``containers`` is on.
+    """
+    if not container.capsule_id and not CONF.image_cache.containers:
+        return None
+    return get()
+
+
 def get():
     """The process's ImageCache, or None when there is no controller."""
     global _cache

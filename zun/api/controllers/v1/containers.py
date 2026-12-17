@@ -659,6 +659,7 @@ class ContainersController(base.Controller):
         # another driver do not go through it.
         if (container_dict.get('image_pull_policy') and not (
                 CONF.image_cache.controller_url and
+                CONF.image_cache.containers and
                 container_dict['image_driver'] == 'docker')):
             policy.enforce(context, "container:create:image_pull_policy",
                            action="container:create:image_pull_policy")

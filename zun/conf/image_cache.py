@@ -35,6 +35,17 @@ choose the pull policy of a container, which is safe only where every node has
 this option, and those that run capsules use the ``cri`` capsule driver:
 anything else judges the policy by the images on the node, which tenants share.
 """),
+    cfg.BoolOpt('containers',
+                default=True,
+                help="""
+Whether containers created through the Container API pull through the cache
+as well. Capsules do whenever ``controller_url`` is set.
+
+Turn it off to move capsules first, while what the containers' images are
+named by still has to be moved to the tenants' own Harbor projects: with it
+off they pull from the registry their names say, as without a controller, and
+the API keeps their pull policy for those the policy rule allows.
+"""),
     cfg.DictOpt('former_cache_projects',
                 default={},
                 help="""

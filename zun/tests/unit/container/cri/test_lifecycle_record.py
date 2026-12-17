@@ -225,6 +225,26 @@ class LifecycleRecordTest(base.TestCase):
                           'pulling_at': 1000.0, 'pulled_at': 1002.5,
                           'created_at': 1002.5}, self._record())
 
+    def test_a_container_of_its_own_can_be_left_out_of_the_cache(self):
+        self._with_cache(True, 'ifnotpresent')
+        self.capsule.healthcheck = {}
+        self.capsule.image = 'nginx:1'
+        self.capsule.registry_id = None
+        self.capsule.capsule_id = None
+        self.member.capsule_id = 1
+        for containers, pulled in ((True, 'h/p/nginx@sha256:1'),
+                                   (False, 'nginx:1')):
+            self.config(containers=containers, group='image_cache')
+            self.driver.image_stub.PullImage.reset_mock()
+            self.driver._create_container(self.context, self.capsule,
+                                          self.capsule, {}, start=False)
+            request = self.driver.image_stub.PullImage.call_args[0][0]
+            self.assertEqual(pulled, request.image.image)
+        # A capsule's own still goes through it.
+        self._create()
+        request = self.driver.image_stub.PullImage.call_args[0][0]
+        self.assertEqual('h/p/nginx@sha256:1', request.image.image)
+
     def test_a_container_of_its_own_records_nothing(self):
         # Its healthcheck is what its owner asked for, and shown as such.
         self.capsule.healthcheck = {}
