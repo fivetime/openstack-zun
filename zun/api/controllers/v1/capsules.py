@@ -20,6 +20,7 @@ import shlex
 from neutronclient.common import exceptions as n_exc
 from oslo_log import log as logging
 from oslo_serialization import jsonutils
+from oslo_utils import excutils
 from oslo_utils import strutils
 from oslo_utils import units
 from oslo_utils import uuidutils
@@ -383,6 +384,31 @@ class CapsuleController(base.Controller):
                             'kind': kinds[item['name']]})
 
     def _do_post(self, legacy_api_version=False, **capsule_dict):
+        # The record is made early, for its id, and much is checked after
+        # it. What is answered with an error is not a capsule: no host has
+        # it, so nothing would ever take the record out of Creating.
+        made = []
+        try:
+            return self._create(made, legacy_api_version, **capsule_dict)
+        except Exception:
+            with excutils.save_and_reraise_exception():
+                self._discard(pecan.request.context, made)
+
+    @staticmethod
+    def _discard(context, made):
+        for capsule in made:
+            try:
+                for kind in (objects.CapsuleContainer,
+                             objects.CapsuleInitContainer):
+                    for container in kind.list_by_capsule_id(context,
+                                                             capsule.id):
+                        container.destroy(context)
+                capsule.destroy(context)
+            except Exception:
+                LOG.exception('The record of capsule %s, whose create was '
+                              'refused, could not be removed', capsule.uuid)
+
+    def _create(self, made, legacy_api_version, **capsule_dict):
         context = pecan.request.context
         compute_api = pecan.request.compute_api
         policy.enforce(context, "capsule:create",
@@ -430,6 +456,7 @@ class CapsuleController(base.Controller):
         new_capsule.user_id = context.user_id
         new_capsule.status = consts.CREATING
         new_capsule.create(context)
+        made.append(new_capsule)
         new_capsule.volumes = []
         capsule_need_cpu = 0
         capsule_need_memory = 0

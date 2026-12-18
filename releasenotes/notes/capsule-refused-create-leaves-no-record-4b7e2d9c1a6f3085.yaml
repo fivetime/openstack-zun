@@ -1,0 +1,8 @@
+---
+fixes:
+  - |
+    A capsule create that the API answered with an error after it had made
+    the record, for instance because the network was not found, left the
+    capsule in ``Creating`` for good: no host had it, so nothing took it
+    away. The record and those of its containers are now removed before the
+    error is returned.

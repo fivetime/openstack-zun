@@ -22,6 +22,7 @@ from zun.common import consts
 from zun.common import exception
 from zun.common import policies
 import zun.conf
+from zun.db import api as db_api
 from zun import objects
 from zun.tests.unit.api import base as api_base
 from zun.tests.unit.db import utils
@@ -1190,3 +1191,64 @@ class TestFindContainer(api_base.FunctionalTest):
                 % (capsule.uuid, self.main.uuid), expect_errors=True)
         self.assertEqual(409, response.status_int)
         call.assert_not_called()
+
+
+class TestRefusedCapsuleLeavesNothing(api_base.FunctionalTest):
+    """A create that is answered with an error leaves no record.
+
+    The record is made first, for its id; what is checked after it used to
+    leave it in Creating for good, with no host to take it away.
+    """
+
+    PARAMS = json.dumps({'template': {
+        'kind': 'capsule',
+        'metadata': {'name': 'refused'},
+        'spec': {
+            'initContainers': [{'image': 'init', 'resources': {
+                'requests': {'cpu': 1, 'memory': 64}}}],
+            'containers': [{'image': 'main', 'resources': {
+                'requests': {'cpu': 1, 'memory': 64}}}]}}})
+
+    def _left(self):
+        found = list(objects.Capsule.list(self.context))
+        for kind in (consts.TYPE_CAPSULE_CONTAINER,
+                     consts.TYPE_CAPSULE_INIT_CONTAINER):
+            found += self.dbapi.list_containers(self.context, kind)
+        return found
+
+    def setUp(self):
+        super(TestRefusedCapsuleLeavesNothing, self).setUp()
+        self.dbapi = db_api._get_dbdriver_instance()
+
+    @patch('zun.compute.api.API.container_create')
+    @patch('zun.network.neutron.NeutronAPI.get_available_network')
+    def test_a_network_that_is_not_there(self, network, create):
+        network.side_effect = exception.NetworkNotFound(network='gone')
+        response = self.post('/v1/capsules/', params=self.PARAMS,
+                             content_type='application/json',
+                             expect_errors=True)
+        self.assertEqual(404, response.status_int)
+        create.assert_not_called()
+        self.assertEqual([], self._left())
+
+    @patch('zun.compute.api.API.container_create')
+    @patch('zun.network.neutron.NeutronAPI.get_available_network')
+    def test_what_fails_after_its_containers_were_recorded(self, network,
+                                                           create):
+        with patch.object(capsules.CapsuleController,
+                          '_build_requested_volumes',
+                          side_effect=exception.Invalid('no')):
+            response = self.post('/v1/capsules/', params=self.PARAMS,
+                                 content_type='application/json',
+                                 expect_errors=True)
+        self.assertEqual(400, response.status_int)
+        create.assert_not_called()
+        self.assertEqual([], self._left())
+
+    @patch('zun.compute.api.API.container_create')
+    @patch('zun.network.neutron.NeutronAPI.get_available_network')
+    def test_one_that_was_taken_stays(self, network, create):
+        response = self.post('/v1/capsules/', params=self.PARAMS,
+                             content_type='application/json')
+        self.assertEqual(202, response.status_int)
+        self.assertEqual(3, len(self._left()))

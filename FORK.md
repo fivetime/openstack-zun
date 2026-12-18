@@ -724,6 +724,11 @@ owner 标签。清扫:在 node-04 埋一个带标签、无记录的诱饵沙箱,
 Neutron 端口。测试床实测 3 个镜像被拒的创建留下 3 个端口(注销 DaaS 租户时网络删不掉才发现)。现在同样走 `_undo_create`;容器已建出来
 再失败时，按 owner 标签找回沙箱 ID。生产当时没有 Zun 端口，无存量。
 
+**2026-12-18 补:API 拒绝的 capsule 创建留下 Creating 记录。** `POST /capsules` 为了拿到 id 先写记录，再查网络、镜像、卷、
+规格;后面任何一步报错(网络不存在回 404、模板非法回 400),记录都留在 Creating:没有 host,没有节点会处理它，只能手工删。
+测试床上有一条从 11-04 留到 12-18(kubezun-dev 发现)。现在这些检查失败时把刚写的 capsule 和它的容器记录一起删掉再报错。
+Container API 的 `POST /containers` 原本就会删，没有这个问题。上游同样有这个缺陷。
+
 ⚠️ 顺手记两条判据教训:① `crictl pods` 的 CREATED 列是多词("8 days ago"),按列号
 切分必错,用 `-o json`;② `crictl rmp` 默认 2 秒超时对 kata 沙箱不够,报
 `DeadlineExceeded` 不是删不掉,加 `--timeout 120s`。
