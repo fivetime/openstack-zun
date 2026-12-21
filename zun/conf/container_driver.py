@@ -194,6 +194,15 @@ waits for it).
                 help='Reach the registry over plain HTTP when pushing a '
                      'committed image. For a development registry only: it '
                      'puts the credential on the wire in the clear.'),
+    cfg.StrOpt('cri_registry_hosts_dir',
+               default='',
+               help='The directory of per-registry settings on the node, '
+                    'in containerd\'s certs.d layout, for pushing a '
+                    'committed image: the one the runtime\'s own pulls '
+                    'are configured with (config_path). It is where a '
+                    'registry\'s own certificate authority is named. '
+                    'Read by containerd, so a path on the node. Empty '
+                    'pushes with the system\'s authorities only.'),
     cfg.IntOpt('cri_archive_timeout',
                default=120,
                help='Seconds a `docker cp` into or out of a container may '

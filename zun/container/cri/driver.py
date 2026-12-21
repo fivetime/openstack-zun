@@ -4838,14 +4838,66 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
                 cri_commit.apply_changes({}, changes)
             except ValueError as exc:
                 raise exception.Invalid(_('Cannot commit: %s') % exc)
+        layer_image = workdir = None
+        try:
+            source, size = self._writable_layer_of(container.container_id)
+        except Exception as e:
+            # Not known: the diff service is asked, as before.
+            LOG.debug('Could not look at the writable layer of %(id)s: '
+                      '%(err)s', {'id': container.uuid, 'err': e})
+            source = size = None
+        if isinstance(source, str) and isinstance(size, int):
+            # A filesystem in a file, which containerd's diff service is
+            # refused: the layer is made from a copy of it (and see
+            # settle_for_commit).
+            layer_image = source
+            workdir = os.path.join(os.path.dirname(os.path.dirname(
+                os.path.dirname(source))), 'zun-commit')
         self._run_commit_cli({
             'message': message, 'author': author,
             'changes': list(changes or []),
+            'layer_image': layer_image, 'workdir': workdir,
             'action': 'commit', 'name': name, 'uuid': container.uuid,
             'container_id': container.container_id,
-            'image': container.image,
+            'image': self._image_it_runs(container),
             'source': self._source_repository(container.image)})
         return name
+
+    def settle_for_commit(self, context, container):
+        """Have a running container put what it wrote on its disk.
+
+        Before it is paused, and before its writable layer is copied
+        from under the machine it runs in: what the guest's kernel still
+        holds is not in the file. An image without a `sync` is committed
+        as a machine switched off would have left it.
+        """
+        try:
+            self._exec_in_container(container.container_id, ['sync'],
+                                    CONF.cri_exec_timeout)
+        except Exception as e:
+            LOG.debug('Could not sync %(id)s before its commit: %(err)s',
+                      {'id': container.uuid, 'err': e})
+
+    def _image_it_runs(self, container):
+        """The image the container was made from, as containerd has it.
+
+        By its id, where the runtime says it: the name on the record is
+        the one the tenant gave, and an image pulled through a mirror or
+        a cache is in the store under that one's name and by its id, not
+        under the tenant's -- so a commit could not find what to build on.
+        """
+        try:
+            status = self.runtime_stub.ContainerStatus(
+                api_pb2.ContainerStatusRequest(
+                    container_id=container.container_id)).status
+            image_id = status.image_id or ''
+        except Exception as e:
+            LOG.debug('Could not read the image of %(id)s: %(err)s',
+                      {'id': container.uuid, 'err': e})
+            image_id = ''
+        if not isinstance(image_id, str) or not image_id:
+            return container.image
+        return image_id if ':' in image_id else 'sha256:' + image_id
 
     def push_image(self, context, repo, tag, registry, image_driver):
         """Send a committed image where its name says it belongs.
@@ -4866,6 +4918,7 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
             'username': getattr(registry, 'username', None),
             'password': getattr(registry, 'password', None),
             'insecure': CONF.cri_registry_insecure,
+            'hosts_dir': CONF.cri_registry_hosts_dir,
             'timeout': CONF.cri_push_timeout})
         LOG.info('Pushed %s', answer['name'])
 

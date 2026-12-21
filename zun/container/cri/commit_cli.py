@@ -72,7 +72,9 @@ def do_commit(request):
     digest = _committer(request).commit(
         _Container(request), request['name'],
         source=request.get('source'), message=request.get('message'),
-        author=request.get('author'), changes=request.get('changes'))
+        author=request.get('author'), changes=request.get('changes'),
+        layer_image=request.get('layer_image'),
+        workdir=request.get('workdir'))
     return {'digest': digest, 'name': request['name']}
 
 
@@ -116,6 +118,8 @@ def do_push(request):
             credential.encode()).decode()
     resolver = ctrd_transfer_types_pb2.RegistryResolver(
         headers=headers,
+        # Where the node names a registry's own certificate authority.
+        host_dir=request.get('hosts_dir') or '',
         default_scheme='http' if request.get('insecure') else 'https')
     destination = _packed(ctrd_transfer_types_pb2.OCIRegistry(
         reference=request['name'], resolver=resolver))

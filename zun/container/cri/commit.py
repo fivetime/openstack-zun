@@ -23,11 +23,25 @@ computes that layer, which is the part worth delegating -- a deletion
 inside a container is a whiteout in the layer, and hand-rolling that
 from an overlay upper directory is how a committed image quietly comes
 back with files the tenant deleted.
+
+It cannot always be delegated. A snapshotter that bounds the writable
+layer keeps it as a filesystem in a file, which only its mount manager
+can mount and only while the container's own mount is live; the diff
+service is refused it. That layer is made here, from the file's upper
+directory, whiteouts and all: see layer_from_directory.
 """
 
+import collections
+import gzip
 import hashlib
 import json
+import os
 import shlex
+import shutil
+import stat
+import subprocess
+import tarfile
+import tempfile
 import zlib
 
 import grpc
@@ -63,6 +77,156 @@ _INDEX_TYPES = ('application/vnd.oci.image.index.v1+json',
 
 def digest_of(data):
     return 'sha256:' + hashlib.sha256(data).hexdigest()
+
+
+#: The attributes an overlay keeps its own notes in, on its upper
+#: directory. `user.` is what a mount made without privileges uses.
+_OVERLAY = ('trusted.overlay.', 'user.overlay.')
+
+
+def _overlay_note(path, name):
+    for prefix in _OVERLAY:
+        try:
+            return os.getxattr(path, prefix + name, follow_symlinks=False)
+        except OSError:
+            continue
+    return None
+
+
+_Layer = collections.namedtuple(
+    '_Layer', ('media_type', 'digest', 'size', 'annotations'))
+
+
+class _Counted(object):
+    """A file being written, its bytes digested and counted on the way."""
+
+    def __init__(self, out=None):
+        self.out = out
+        self.digest = hashlib.sha256()
+        self.size = 0
+
+    def write(self, data):
+        self.digest.update(data)
+        self.size += len(data)
+        if self.out is not None:
+            self.out.write(data)
+        return len(data)
+
+    def flush(self):
+        if self.out is not None:
+            self.out.flush()
+
+    def named(self):
+        return 'sha256:' + self.digest.hexdigest()
+
+
+class _Uncompressed(object):
+    """What tarfile writes: digested as it is, and passed on compressed."""
+
+    def __init__(self, compressed):
+        self.plain = _Counted()
+        self.compressed = compressed
+
+    def write(self, data):
+        self.plain.write(data)
+        return self.compressed.write(data)
+
+
+def layer_from_directory(upper, target):
+    """Write an overlay's upper directory out as an image layer.
+
+    For the writable layer that is a filesystem in a file, which
+    containerd's diff service has no way to mount: the same answer, made
+    here. An overlay marks a file removed with a character device 0/0 and
+    a directory made anew with an attribute, and an image says the same
+    with `.wh.` names; everything else is the file as it is.
+
+    Raises ValueError for a directory the overlay renamed by reference
+    (redirect_dir): what it refers to is in the image, and a layer that
+    left it out would be an image with the directory empty.
+
+    Answers the layer's digest, size and diff_id. Streamed: a layer is
+    as large as whatever the container wrote.
+    """
+    with open(target, 'wb') as raw:
+        blob = _Counted(raw)
+        # mtime=0 and no name: the same directory is the same layer.
+        with gzip.GzipFile(filename='', mode='wb', fileobj=blob,
+                           mtime=0) as packed:
+            plain = _Uncompressed(packed)
+            with tarfile.open(fileobj=plain, mode='w|',
+                              format=tarfile.PAX_FORMAT) as archive:
+                _add_directory(archive, upper, '')
+    return {'digest': blob.named(), 'size': blob.size,
+            'diff_id': plain.plain.named()}
+
+
+#: What the runtime makes in a container's root for its own mounts to
+#: land on. They are in the upper directory because that is where a
+#: mount point has to be made, and are none of what the container wrote:
+#: committed, the image would hide its own /etc/hosts behind an empty one.
+_MOUNTED_OVER_DIRECTORIES = ('proc', 'sys', 'dev')
+_MOUNTED_OVER_FILES = ('etc/hosts', 'etc/hostname', 'etc/resolv.conf')
+
+
+def _mounted_over(inner, status):
+    if inner in _MOUNTED_OVER_DIRECTORIES:
+        return stat.S_ISDIR(status.st_mode)
+    if inner in _MOUNTED_OVER_FILES:
+        return stat.S_ISREG(status.st_mode) and status.st_size == 0
+    return False
+
+
+def _add_directory(archive, upper, relative):
+    directory = os.path.join(upper, relative)
+    for name in sorted(os.listdir(directory)):
+        inner = os.path.join(relative, name)
+        path = os.path.join(upper, inner)
+        status = os.lstat(path)
+        if _mounted_over(inner, status):
+            continue
+        if stat.S_ISCHR(status.st_mode) and status.st_rdev == 0:
+            # Removed from the image.
+            gone = tarfile.TarInfo(os.path.join(relative, '.wh.' + name))
+            gone.mode = 0o600
+            archive.addfile(gone)
+            continue
+        if stat.S_ISSOCK(status.st_mode):
+            continue
+        if _overlay_note(path, 'redirect') or _overlay_note(path,
+                                                            'metacopy'):
+            raise ValueError(
+                '%s was renamed in a way a layer cannot carry' % inner)
+        info = archive.gettarinfo(path, arcname=inner)
+        info.uname = info.gname = ''
+        attributes = {}
+        try:
+            names = os.listxattr(path, follow_symlinks=False)
+        except OSError:
+            names = []
+        for attribute in names:
+            if attribute.startswith(_OVERLAY):
+                continue
+            try:
+                value = os.getxattr(path, attribute, follow_symlinks=False)
+            except OSError:
+                continue
+            attributes['SCHILY.xattr.' + attribute] = value.decode(
+                'utf-8', 'surrogateescape')
+        if attributes:
+            info.pax_headers = attributes
+        if info.isreg():
+            with open(path, 'rb') as content:
+                archive.addfile(info, content)
+        else:
+            archive.addfile(info)
+        if stat.S_ISDIR(status.st_mode):
+            if _overlay_note(path, 'opaque') == b'y':
+                # Made anew: nothing the image had there shows through.
+                opaque = tarfile.TarInfo(os.path.join(inner, '.wh..wh..opq'))
+                opaque.mode = 0o600
+                archive.addfile(opaque)
+            _add_directory(archive, upper, inner)
 
 
 class Committer(object):
@@ -116,7 +280,81 @@ class Committer(object):
             LOG.debug('content %s was already in the store', digest)
         return {'mediaType': None, 'digest': digest, 'size': len(data)}
 
+    def write_blob_file(self, path, digest, size, labels=None):
+        """Put a file in the content store, a piece at a time."""
+        ref = 'zun-commit-%s' % uuidutils.generate_uuid()
+
+        def requests():
+            offset = 0
+            with open(path, 'rb') as content:
+                while True:
+                    piece = content.read(1 << 20)
+                    if not piece:
+                        break
+                    yield ctrd_content_pb2.WriteContentRequest(
+                        action=ctrd_content_pb2.WRITE, ref=ref, total=size,
+                        offset=offset, data=piece)
+                    offset += len(piece)
+            yield ctrd_content_pb2.WriteContentRequest(
+                action=ctrd_content_pb2.COMMIT, ref=ref, total=size,
+                expected=digest, offset=offset, labels=labels or {})
+
+        try:
+            for _response in self.driver.content_stub.Write(requests(),
+                                                            metadata=self.ns):
+                pass
+        except grpc.RpcError as exc:
+            if exc.code() != grpc.StatusCode.ALREADY_EXISTS:
+                raise
+
     # ------------------------------------------------------------- layer
+
+    def layer_of_image(self, image, workdir):
+        """The layer of a writable layer that is a filesystem in a file.
+
+        Read from a copy: the file is the disk of a machine that is
+        running, and mounting it here as well would be two kernels on
+        one filesystem. The copy is mounted so that its journal is
+        replayed -- what the guest had committed and not yet put in
+        place is in there -- and is sparse, so it costs what the
+        container wrote and not the size it is bounded to.
+        """
+        os.makedirs(workdir, mode=0o700, exist_ok=True)
+        scratch = tempfile.mkdtemp(dir=workdir, prefix='commit-')
+        copy = os.path.join(scratch, 'layer.img')
+        mounted = os.path.join(scratch, 'mnt')
+        packed = os.path.join(scratch, 'layer.tar.gz')
+        os.mkdir(mounted)
+        is_mounted = False
+        try:
+            subprocess.check_output(
+                ['cp', '--sparse=always', '--reflink=auto', image, copy],
+                stderr=subprocess.STDOUT)
+            subprocess.check_output(
+                # Not read-only: the journal could not be replayed.
+                ['mount', '-o', 'loop,nodev,nosuid,noexec', copy, mounted],
+                stderr=subprocess.STDOUT)
+            is_mounted = True
+            upper = os.path.join(mounted, 'upper')
+            if not os.path.isdir(upper):
+                raise exception.ZunException(_(
+                    'The writable layer has no upper directory'))
+            try:
+                made = layer_from_directory(upper, packed)
+            except ValueError as exc:
+                raise exception.ZunException(_('Cannot commit: %s') % exc)
+            self.write_blob_file(packed, made['digest'], made['size'],
+                                 labels={UNCOMPRESSED: made['diff_id']})
+        except subprocess.CalledProcessError as exc:
+            raise exception.ZunException(_(
+                'Could not read the writable layer: %s')
+                % (exc.output or b'').decode('utf-8', 'replace').strip())
+        finally:
+            if is_mounted:
+                subprocess.call(['umount', '-d', mounted])
+            shutil.rmtree(scratch, ignore_errors=True)
+        return _Layer(LAYER_MEDIA_TYPE, made['digest'], made['size'],
+                      {UNCOMPRESSED: made['diff_id']})
 
     def diff_layer(self, container_id):
         """The layer holding everything this container wrote.
@@ -207,14 +445,17 @@ class Committer(object):
         return 'sha256:' + digest.hexdigest()
 
     def commit(self, container, name, source=None, message=None,
-               author=None, changes=None):
+               author=None, changes=None, layer_image=None, workdir=None):
         """Build the image and record it, returning its manifest digest.
 
         message, author and changes are docker's commit options: the
         history entry's comment, the image's author, and Dockerfile
         instructions applied to the image's config.
         """
-        layer = self.diff_layer(container.container_id)
+        if layer_image:
+            layer = self.layer_of_image(layer_image, workdir)
+        else:
+            layer = self.diff_layer(container.container_id)
         diff_id = self.diff_id(layer)
 
         media_type, manifest = self.base_manifest(container.image)

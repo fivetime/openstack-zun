@@ -2408,6 +2408,11 @@ class Manager(periodic_task.PeriodicTasks):
         # so it is this service that skips it.
         pause = options.pop('pause', True)
         unpause = False
+        settle = getattr(self.driver, 'settle_for_commit', None)
+        if settle is not None and container.status == consts.RUNNING:
+            # While it can still be asked: a paused container runs
+            # nothing.
+            settle(context, container)
         if pause and container.status == consts.RUNNING:
             container = self.driver.pause(context, container)
             container.save(context)
