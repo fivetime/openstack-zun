@@ -1063,7 +1063,7 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
             self._release_shares(capsule)
 
     def _create_pod_sandbox(self, context, capsule, requested_networks,
-                            labels=None):
+                            labels=None, attempt=0):
         # On the record: a capsule that named none runs under this node's
         # default, and what it runs under is a fact about it, not a setting
         # a reader should have to know the node's configuration to resolve.
@@ -1092,7 +1092,8 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
             labels.setdefault(self.OWNER_LABEL, capsule.uuid)
             sandbox_config = self._get_sandbox_config(
                 capsule, servers, _dns_searches(capsule), labels=labels,
-                dns_options=list(_asked(capsule, 'dns_options') or []))
+                dns_options=list(_asked(capsule, 'dns_options') or []),
+                attempt=attempt)
             # Before the sandbox exists, the way kubelet orders it: runsc
             # reads the cgroup it boots into to size its sentry, so a ceiling
             # written after the boot enforces without informing.
@@ -1191,10 +1192,11 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
 
     def _get_sandbox_config(self, capsule, dns_servers=None,
                             dns_searches=None, labels=None,
-                            dns_options=None):
+                            dns_options=None, attempt=0):
         config = api_pb2.PodSandboxConfig(
             metadata=api_pb2.PodSandboxMetadata(
-                name=capsule.uuid, namespace="default", uid=capsule.uuid
+                name=capsule.uuid, namespace="default", uid=capsule.uuid,
+                attempt=attempt,
             ),
             # The name the workload calls itself by, which is not the name
             # anything else calls it: a container that asked for one and got
@@ -1559,14 +1561,13 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
         # in the order asked for. On the record as each port is made: what
         # releases the ports of a create that failed reads the addresses.
         ports = []
-        capsule.addresses = {}
         for requested_network in requested_networks:
             network_id = requested_network['network']
             addresses, port = neutron_api.create_or_update_port(
                 capsule, network_id, requested_network,
                 consts.DEVICE_OWNER_ZUN, security_group_ids,
                 set_binding_host=True)
-            capsule.addresses = dict(capsule.addresses,
+            capsule.addresses = dict(capsule.addresses or {},
                                      **{network_id: addresses})
             ports.append(port)
 
@@ -4354,24 +4355,7 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
             user_id=capsule.user_id, project_id=capsule.project_id,
             is_admin=True, overwrite=False)
         self._delete_sandbox(context, capsule, capsule.container_id)
-        requested_networks = []
-        for network_id, addrs in (capsule.addresses or {}).items():
-            addr = next((a for a in addrs if a.get('port')), None)
-            net = {
-                'network': network_id,
-                # Carried from the address record so a rebuild does not
-                # change who owns the port's lifetime: True marks a port the
-                # creator brought and Zun must never delete.
-                'preserve_on_delete': bool((addr or {}).get(
-                    'preserve_on_delete')),
-            }
-            if addr:
-                net['port'] = addr['port']
-            requested_networks.append(net)
-        if not requested_networks:
-            raise exception.ZunException(_(
-                'Capsule %s records no network to rebuild onto')
-                % capsule.uuid)
+        requested_networks = self._networks_on_record(capsule)
         self._create_pod_sandbox(context, capsule, requested_networks)
         capsule.save(context)
 
@@ -4401,6 +4385,29 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
         if not capsule.started_at:
             capsule.started_at = timeutils.utcnow()
         capsule.save(context)
+
+    @staticmethod
+    def _networks_on_record(capsule):
+        """What to ask for to have again the networks a capsule has."""
+        requested_networks = []
+        for network_id, addrs in (capsule.addresses or {}).items():
+            addr = next((a for a in addrs if a.get('port')), None)
+            net = {
+                'network': network_id,
+                # Carried from the address record so a rebuild does not
+                # change who owns the port's lifetime: True marks a port the
+                # creator brought and Zun must never delete.
+                'preserve_on_delete': bool((addr or {}).get(
+                    'preserve_on_delete')),
+            }
+            if addr:
+                net['port'] = addr['port']
+            requested_networks.append(net)
+        if not requested_networks:
+            raise exception.ZunException(_(
+                'Capsule %s records no network to rebuild onto')
+                % capsule.uuid)
+        return requested_networks
 
     def _stop_for_probe(self, context, container, kind, restarts):
         """Stop a container whose probe failed, and leave it down.
@@ -4687,6 +4694,10 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
             raise exception.ZunException(_(
                 'Container %s was never created on this host') % container.uuid)
         rebuilt = False
+        if self._sandbox_is_behind(container):
+            self._move_to_a_new_sandbox(context, container)
+            # Said when what it wrote could not be taken along.
+            rebuilt = container.status_reason == self.REBUILT_REASON
         if self._left_for_the_start(context, container):
             self._create_again_with_volumes(context, container)
         try:
@@ -5396,15 +5407,173 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
         """The same, for `docker run -it`: it sizes before it starts."""
         self.resize(context, container, height, width)
 
-    def network_attach(self, context, container, requested_network):
+    def _refuse_on_a_running_sandbox(self, container, verb):
+        """Refuse to change the networks of a container that is running.
+
+        A sandbox has its interfaces from when it was made, and the
+        runtime interface has no call that gives it another. In the words
+        the docker driver refuses a VM runtime with, which is what an
+        owner did before: stopped, the same request works.
+        """
+        if container.status in (consts.CREATED, consts.STOPPED):
+            return
         raise exception.Invalid(_(
-            'A sandbox is given its networks when it is created and this '
-            'runtime offers no way to change them afterwards'))
+            "Cannot %(verb)s a network on container %(container)s while it "
+            "is %(status)s: it runs under the %(runtime)s runtime, whose "
+            "interfaces are fixed when its sandbox boots. Stop the "
+            "container, %(verb)s the network, and start it again.")
+            % {'verb': verb, 'container': container.uuid,
+               'status': (container.status or 'busy').lower(),
+               'runtime': self._runtime_of(container)})
+
+    def network_attach(self, context, container, requested_network):
+        """Give a container that is not running another network.
+
+        Put on its record, with a port of its own. The sandbox it has was
+        made without it, and one with every network on the record is made
+        as the container starts (see _move_to_a_new_sandbox).
+        """
+        self._refuse_on_a_running_sandbox(container, 'attach')
+        network = requested_network['network']
+        if network in (container.addresses or {}):
+            raise exception.ZunException(_(
+                'Container %(container)s has already connected to the '
+                'network %(network)s.')
+                % {'container': container.uuid, 'network': network})
+        security_group_ids = utils.get_security_group_ids(
+            context, container.security_groups,
+            project_id=container.project_id)
+        addresses, _port = neutron.NeutronAPI(context).create_or_update_port(
+            container, network, requested_network, consts.DEVICE_OWNER_ZUN,
+            security_group_ids, set_binding_host=True)
+        container.addresses = dict(container.addresses or {},
+                                   **{network: addresses})
+        container.save(context)
 
     def network_detach(self, context, container, network):
-        raise exception.Invalid(_(
-            'A sandbox is given its networks when it is created and this '
-            'runtime offers no way to change them afterwards'))
+        """Take a network from a container that is not running."""
+        self._refuse_on_a_running_sandbox(container, 'detach')
+        addresses = dict(container.addresses or {})
+        if network not in addresses:
+            raise exception.ZunException(_(
+                'Container %(container)s is not connected to the network '
+                '%(network)s.')
+                % {'container': container.uuid, 'network': network})
+        if len(addresses) == 1:
+            raise exception.Invalid(_(
+                'Container %s has no other network: a sandbox cannot be '
+                'made with none') % container.uuid)
+        ports = {a['port'] for a in addresses[network]}
+        ours = {a['port'] for a in addresses[network]
+                if not a.get('preserve_on_delete')}
+        neutron.NeutronAPI(context).delete_or_unbind_ports(ports, ours)
+        del addresses[network]
+        container.addresses = addresses
+        container.save(context)
+
+    @staticmethod
+    def _sandbox_is_behind(container):
+        """Whether the record has networks the sandbox was made without.
+
+        Or the other way round. Told from what the sandbox was given, kept
+        with the container, against the ports on its record. The storage
+        interface is no network of the tenant and is on no record of it.
+        """
+        state = (container.cni_metadata or {}).get(consts.CNI_METADATA_VIF)
+        if not isinstance(state, dict):
+            return False
+        try:
+            data = state['versioned_object.data']
+            given = {data['default_vif']['versioned_object.data']['id']}
+            for name, vif in (data.get('additional_vifs') or {}).items():
+                if name != storage_network.IFNAME:
+                    given.add(vif['versioned_object.data']['id'])
+        except (KeyError, TypeError):
+            return False
+        recorded = {a['port'] for addrs in (container.addresses or {}).values()
+                    for a in addrs if a.get('port')}
+        return bool(recorded) and recorded != given
+
+    def _sandbox_attempt(self, sandbox):
+        try:
+            response = self.runtime_stub.ListPodSandbox(
+                api_pb2.ListPodSandboxRequest(
+                    filter=api_pb2.PodSandboxFilter(id=sandbox)))
+            if response.items:
+                return response.items[0].metadata.attempt
+        except grpc.RpcError as e:
+            LOG.debug('Could not read the attempt number of sandbox '
+                      '%(id)s: %(err)s', {'id': sandbox, 'err': e})
+        return 0
+
+    def _move_to_a_new_sandbox(self, context, container):
+        """Make a container again, in a sandbox with the networks it has now.
+
+        The one it is in is stopped first, which is what lets go of its
+        interfaces: the ports are the same ones, and cannot be plugged
+        twice. It is removed last. A stopped sandbox still holds what its
+        container wrote, and that is copied into the new one before it
+        goes. Both exist for that long, which the runtime allows of two
+        attempts of one sandbox.
+
+        Failing part way, the container keeps the id it had and its record
+        is still ahead of any sandbox, so the next start does this again.
+        """
+        old = container.container_id
+        old_sandbox = self._sandbox_of(container)
+        attempt = self._attempt_of(old) + 1
+        if old_sandbox is not None:
+            try:
+                self.runtime_stub.StopPodSandbox(
+                    api_pb2.StopPodSandboxRequest(
+                        pod_sandbox_id=old_sandbox))
+            except grpc.RpcError as e:
+                if e.code() != grpc.StatusCode.NOT_FOUND:
+                    raise
+        volmaps = objects.VolumeMapping.list_by_container(context,
+                                                          container.uuid)
+        new_sandbox = None
+        try:
+            self._create_pod_sandbox(
+                context, container, self._networks_on_record(container),
+                labels={self.OWNER_LABEL: container.uuid},
+                attempt=(self._sandbox_attempt(old_sandbox) + 1
+                         if old_sandbox else 0))
+            new_sandbox = container.container_id
+            self._create_container(
+                context, container, container,
+                {container.uuid: volmaps} if volmaps else {},
+                start=False, attempt=attempt)
+        except Exception:
+            with excutils.save_and_reraise_exception():
+                if new_sandbox is not None:
+                    try:
+                        self._remove_sandbox(new_sandbox)
+                    except Exception as e:
+                        LOG.warning('Could not remove sandbox %(id)s, made '
+                                    'for container %(uuid)s and left without '
+                                    'it: %(err)s',
+                                    {'id': new_sandbox,
+                                     'uuid': container.uuid, 'err': e})
+                container.container_id = old
+        carried = self._carry_writable_layer(old, container.container_id)
+        if old_sandbox is not None:
+            # Not _delete_sandbox: that also lets go of the cgroup the new
+            # sandbox is in, which is named for the container and not for
+            # either sandbox.
+            try:
+                self._remove_sandbox(old_sandbox)
+            except Exception as e:
+                LOG.warning('Could not remove sandbox %(id)s, which '
+                            'container %(uuid)s has left: %(err)s',
+                            {'id': old_sandbox, 'uuid': container.uuid,
+                             'err': e})
+        LOG.info('Container %(uuid)s was moved to sandbox %(new)s for the '
+                 'networks it has now; its writable layer was %(carried)s',
+                 {'uuid': container.uuid, 'new': new_sandbox,
+                  'carried': 'carried over' if carried else 'not carried'})
+        container.status_reason = None if carried else self.REBUILT_REASON
+        container.save(context)
 
     def _task_status(self, container_id):
         """What containerd says the task is doing, or None if it cannot say."""
