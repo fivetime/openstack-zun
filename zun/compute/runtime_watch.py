@@ -65,9 +65,12 @@ LINES = 32
 
 class RuntimeWatch(object):
 
-    def __init__(self, driver, host):
+    def __init__(self, driver, host, ended=None):
         self.driver = driver
         self.host = host
+        # Called with the context and the uuid of a container that was
+        # found stopped after it ended by itself.
+        self._ended = ended
         self._thread = None
         self._stopped = threading.Event()
         #: The time of the last thing heard, to ask again from.
@@ -200,6 +203,16 @@ class RuntimeWatch(object):
             if self._look(context, event) is not False:
                 return
 
+    def _tell_ended(self, context, container):
+        if self._ended is None or container.status != consts.STOPPED:
+            return
+        try:
+            self._ended(context, container.uuid)
+        except Exception as exc:                            # noqa: BLE001
+            LOG.warning('Could not see to what %(uuid)s left when it '
+                        'ended: %(err)s',
+                        {'uuid': container.uuid, 'err': exc})
+
     def _look(self, context, event):
         try:
             container = objects.Container.get_by_uuid(context,
@@ -239,4 +252,7 @@ class RuntimeWatch(object):
             # when that run ended does.
             container.exit_code = code
         if container.obj_what_changed():
-            return container.save(context, if_unmoved=True)
+            saved = container.save(context, if_unmoved=True)
+            if saved is not False and died:
+                self._tell_ended(context, container)
+            return saved

@@ -331,8 +331,8 @@ class Manager(periodic_task.PeriodicTasks):
         if not isinstance(self.driver, driver_module.ContainerDriver):
             return
         try:
-            self._runtime_watch = runtime_watch.RuntimeWatch(self.driver,
-                                                             self.host)
+            self._runtime_watch = runtime_watch.RuntimeWatch(
+                self.driver, self.host, ended=self._release_after_exit)
             self._runtime_watch.start()
         except Exception as exc:                            # noqa: BLE001
             LOG.warning('Not listening to the runtime: %s', exc)
@@ -1130,6 +1130,85 @@ class Manager(periodic_task.PeriodicTasks):
                     volmap.connection_info = None
                     volmap.save(context)
 
+    def _release_volumes_of_stopped(self, context, container):
+        """Let go of what a start attached, until the next start.
+
+        Never raises: the container has stopped whether or not its volume
+        could be let go, and one that could not is held as it was -- the
+        next start finds it attached, the next stop tries again.
+        """
+        if not isinstance(container, objects.Container):
+            return
+        if container.status != consts.STOPPED:
+            return
+        driver = self._get_driver(container)
+        if not driver.releases_volumes_of_stopped:
+            return
+        try:
+            volmaps = at_start.attached_of(context, container)
+        except Exception as e:
+            LOG.warning('Could not read the volumes of stopped container '
+                        '%(uuid)s: %(err)s',
+                        {'uuid': container.uuid, 'err': e})
+            return
+        for volmap in volmaps:
+            try:
+                self._release_volume(context, driver, container, volmap)
+            except Exception as e:
+                LOG.warning('Volume %(volume)s stays attached to stopped '
+                            'container %(uuid)s: %(err)s',
+                            {'volume': volmap.cinder_volume_id,
+                             'uuid': container.uuid, 'err': e})
+
+    def _release_volume(self, context, driver, container, volmap):
+        # ⚠️ Only one handed to the VM as a device. One the node mounted is
+        # bound into the container from a directory dockerd makes again when
+        # it is missing: unmounted, the next start that did not mount it
+        # first would have the workload write to the node. A device's bind
+        # source is refused by dockerd when it is gone.
+        if not driver.uses_block_passthrough(container, volmap):
+            return
+        if objects.VolumeMapping.count(
+                context, volume_id=volmap.volume_id) != 1:
+            return
+        LOG.info('Detaching volume %(volume)s from %(host)s: %(uuid)s has '
+                 'stopped, and attaches it when it starts',
+                 {'volume': volmap.cinder_volume_id, 'host': CONF.host,
+                  'uuid': container.uuid})
+        driver.detach_volume(context.elevated(), volmap)
+        # Without a connection it waits for a start, as before its first.
+        volmap.connection_info = None
+        volmap.save(context)
+
+    def _release_after_exit(self, context, uuid):
+        """The same for a container the runtime says ended by itself."""
+        @utils.synchronized(uuid)
+        def release():
+            container = self._fresh_record(
+                objects.Container(context, uuid=uuid))
+            if container is None or container.task_state:
+                return
+            if container.auto_remove:
+                return
+            if (container.status != consts.STOPPED or
+                    self._may_be_started_by_the_runtime(container)):
+                return
+            self._release_volumes_of_stopped(context, container)
+
+        release()
+
+    @staticmethod
+    def _may_be_started_by_the_runtime(container):
+        """Whether a restart policy can bring the container back unasked.
+
+        The runtime does that without a word to this service, which then
+        could not attach the volume first. Any policy counts, whatever the
+        exit code was: `on-failure` after a clean exit would not restart,
+        and holding the volume then is the lesser mistake.
+        """
+        policy = container.restart_policy or {}
+        return (policy.get('Name') or 'no') != 'no'
+
     def _detach_volume(self, context, container, volmap, reraise=True):
         if at_start.waiting(volmap):
             # Never attached. The volume may be another container's, whose
@@ -1460,7 +1539,10 @@ class Manager(periodic_task.PeriodicTasks):
                                              signal=signal)
             else:
                 container = self.driver.stop(context, container, timeout)
-            return container
+        # After the stop is told: letting go waits for the VM to close the
+        # device, and whoever asked for the stop is not waiting for that.
+        self._release_volumes_of_stopped(context, container)
+        return container
 
     def container_stop(self, context, container, timeout, signal=None):
         @utils.synchronized(container.uuid)

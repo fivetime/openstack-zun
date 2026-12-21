@@ -232,6 +232,12 @@ class BaseDriver(object):
         else:
             volume_driver.attach(context, volume_mapping)
 
+    #: Whether a volume attached at the start can be detached once its
+    #: container has stopped (see zun.volume.at_start). Not where the
+    #: machine a stopped container ran in goes on running with the volume
+    #: plugged into it.
+    releases_volumes_of_stopped = False
+
     def uses_block_passthrough(self, container, volume_mapping):
         """Whether this volume goes to this container as a block device.
 

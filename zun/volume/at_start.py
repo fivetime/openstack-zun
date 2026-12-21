@@ -21,6 +21,16 @@ attached at the start. Until then it is a mapping with no connection, and the
 volume may be anybody's -- nothing here may touch it on this mapping's
 account.
 
+The other end of it (2026-12-21): once such a container has stopped, the
+volume is let go again and waits for the next start, as docker unmounts a
+volume when its container exits and mounts it when it starts (moby,
+daemon/start.go, Cleanup). A client that replaces a container by stopping
+the old one, starting the new one and only then removing the old one --
+Portainer's recreate -- was refused the start otherwise: the stopped one
+held the volume. The mapping stays, so the container still has its volume;
+whether that keeps the volume from being deleted meanwhile is for whoever
+made the container to see to, as it is before the first start.
+
 What was asked is kept in the volume record's contents, where a Cinder
 volume's other options are: a field of its own would change the version of an
 object that nodes not upgraded yet read.
@@ -55,6 +65,13 @@ def asked(volmap):
 def waiting(volmap):
     """Whether it is to be attached by a start that has not come yet."""
     return asked(volmap) and not volmap.connection_info
+
+
+def attached_of(context, container):
+    """Those of `container` a start attached, which a stop may let go."""
+    return [volmap for volmap in objects.VolumeMapping.list_by_container(
+        context, container.uuid)
+        if asked(volmap) and volmap.connection_info]
 
 
 def waiting_of(context, container):

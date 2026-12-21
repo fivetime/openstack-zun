@@ -339,6 +339,9 @@ class DockerDriver(driver.BaseDriver, driver.ContainerDriver,
 
     # TODO(hongbin): define a list of capabilities of this driver.
     capabilities = {}
+    # The VM of a stopped container is gone, and its volumes' devices
+    # with it.
+    releases_volumes_of_stopped = True
 
     def __init__(self):
         super(DockerDriver, self).__init__()
