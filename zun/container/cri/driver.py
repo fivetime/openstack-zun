@@ -4791,12 +4791,14 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
         says which part failed rather than leaving a half-written
         archive behind.
         """
-        if copy_uidgid or no_overwrite_dir_non_dir:
+        if copy_uidgid:
             raise exception.Invalid(_(
                 'This host copies an archive in with tar inside the '
-                'container, which can neither chown the files to the '
-                'container\'s user nor refuse to replace a directory with a '
-                'file; copy without those options'))
+                'container, which cannot chown the files to the '
+                'container\'s user; copy without that option'))
+        # no_overwrite_dir_non_dir is what `docker cp` always asks, so
+        # refusing it refused every copy. tar keeps the half of it that
+        # loses data: it will not put a file where a directory is.
         staged = '/tmp/.zun-put-%s.tar' % uuidutils.generate_uuid()
         self._run_or_raise(container, ['rm', '-f', staged], path)
         try:
