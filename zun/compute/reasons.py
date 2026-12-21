@@ -52,6 +52,10 @@ IMAGE_NOT_FOUND = _('The image could not be pulled: it was not found')
 IMAGE_DENIED = _('The image could not be pulled: access was denied')
 REGISTRY_UNREACHABLE = _('The image could not be pulled: its registry could '
                          'not be reached')
+# Worth trying again: the node had the image and lost it before the
+# container was made of it, which the next attempt pulls anew.
+IMAGE_GONE = _('The image was removed from the node before the container '
+               'could be created from it; create the container again')
 COMMAND_NOT_FOUND = _("The container's command was not found in its image")
 COMMAND_DENIED = _("The container's command could not be run: permission "
                    "denied")
@@ -67,6 +71,7 @@ _WRITTEN_FOR_THE_TENANT = (exception.VolumeNotPrepared,
                            exception.ImagePullRefused)
 
 _NO_RUNTIME = re.compile(r'no runtime for')
+_IMAGE_GONE = re.compile(r'no such image', re.I)
 # What the Kata agent of this fork says of a share it could not mount as the
 # VM started. Read before _SANDBOX, whose words it comes wrapped in.
 _EXPORT = re.compile(r'could not mount the NFS export')
@@ -116,6 +121,8 @@ def for_tenant(error, fallback):
         return SANDBOX_NOT_STARTED
     if _PULL.search(text):
         return _of_a_pull(text)
+    if _IMAGE_GONE.search(text):
+        return IMAGE_GONE
     if _COMMAND_MISSING.search(text):
         return COMMAND_NOT_FOUND
     if _COMMAND_DENIED.search(text):

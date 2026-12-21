@@ -271,3 +271,19 @@ class ManagerReasonsTest(base.DbTestCase):
 
         self.assertEqual(reasons.REGISTRY_UNREACHABLE,
                          self.capsule.status_reason)
+
+
+class TestImageGoneFromTheNode(test_base.TestCase):
+    """Told apart from a create nothing can be said about: it can be redone."""
+
+    def test_it_is_said_and_that_trying_again_helps(self):
+        error = exception.DockerError(
+            'Docker internal error: 404 Client Error for http+docker://'
+            'localhost/v1.44/containers/create?name=zun-x: Not Found ("No '
+            'such image: registry.internal/cache-1/library/busybox@sha256:6")')
+
+        said = reasons.for_tenant(error, reasons.NOT_CREATED)
+
+        self.assertEqual(reasons.IMAGE_GONE, said)
+        self.assertIn('again', said)
+        self.assertNotIn('registry.internal', said)
