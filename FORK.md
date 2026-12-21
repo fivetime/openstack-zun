@@ -77,6 +77,11 @@ Zun 容器),§4.11 以后大部分 container 侧的改动是为它做的。
   这是**宿主机挂载**的路径。`[volume] guest_volume_runtimes` 列出的运行时下由胶囊自己的
   VM 挂载,按项目授权,开 `storage_tls` 后按证书身份授权,见 §七 2026-12-13、12-14 两条
   (测试床已通过,⚠️ 未上生产)。
+- **新接口通告自己的地址**(`cni/announce.py`,2026-12-21):CNI 配完地址后从沙箱的网络命名空间
+  用接口自己的 MAC 发免费 ARP(IPv6 发 unsolicited NA),在 0/1/3 秒各发一次,后台线程,失败只记日志。
+  Neutron 会把刚释放的地址马上分给下一个端口,邻居还记着旧 MAC,新沙箱头 5~15 秒被对端"找不到"
+  (kubezun 测试床:连起 20 个胶囊,最多 10 个首批 DNS 查询超时;修后三轮 0/60)。真 k8s 的 CNI
+  (ovn-kubernetes)也这么做。privsep 的 `zun.cni` 上下文为此加了 `CAP_NET_RAW`。IPv6 未实测。
 - **普通容器挂共享**(Container API 1.77,2026-12-21):`mounts` 新增
   `{"type": "share", "source": <Manila 共享 ID>, "destination": ..., "read_only": ...}`。
   请求里只取共享 ID,导出路径由 API 用调用者的 token 向 Manila 查(取 preferred,没有就取

@@ -20,6 +20,7 @@ import pyroute2
 from pyroute2 import netns as pyroute_netns
 from stevedore import driver as stv_driver
 
+from zun.cni import announce
 from zun.cni import utils
 from zun.common import consts
 from zun.common import privileged
@@ -97,14 +98,24 @@ def _route(ifname, ipdb, route):
 
 @privileged.cni.entrypoint
 def _configure_l3(vif_dict, ifname, netns, is_default_gateway):
+    _configure(vif_dict, ifname, netns, is_default_gateway)
+
+
+def _configure(vif_dict, ifname, netns, is_default_gateway):
     with get_ipdb(netns) as ipdb:
+        ips = []
         with ipdb.interfaces[ifname] as iface:
+            mac = iface['address']
             for subnet in vif_dict['network']['subnets']:
                 if subnet['cidr']['version'] == 6:
                     _enable_ipv6(netns)
                 for fip in subnet['ips']:
                     iface.add_ip('%s/%s' % (fip['address'],
                                             subnet['cidr']['prefixlen']))
+                    ips.append(str(fip['address']))
+        # Whoever had these addresses before is still remembered by
+        # their neighbours (zun.cni.announce).
+        announce.addresses(netns, ifname, mac, ips)
 
         routes = ipdb.routes
         for subnet in vif_dict['network']['subnets']:

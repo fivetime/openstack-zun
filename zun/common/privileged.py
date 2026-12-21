@@ -26,6 +26,8 @@ cni = priv_context.PrivContext(
     'zun.cni',
     cfg_section='privsep',
     pypath=__name__ + '.cni',
+    # CAP_NET_RAW: a new interface's addresses are announced with a
+    # packet socket (zun.cni.announce).
     capabilities=[c.CAP_SYS_ADMIN, c.CAP_NET_ADMIN,
-                  c.CAP_SYS_PTRACE],
+                  c.CAP_SYS_PTRACE, c.CAP_NET_RAW],
 )
