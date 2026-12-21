@@ -13,6 +13,7 @@
 #    under the License.
 
 import contextlib
+import copy
 import functools
 import itertools
 import math
@@ -856,9 +857,12 @@ class Manager(periodic_task.PeriodicTasks):
                         container.started_at = timeutils.utcnow()
                 elif isinstance(container, objects.Container):
                     try:
+                        # Copies: the driver takes from what it is given as
+                        # it goes, and may be asked a second time below.
                         container = self.driver.create(
-                            context, container, image, requested_networks,
-                            requested_volumes)
+                            context, container, image,
+                            copy.copy(requested_networks),
+                            copy.copy(requested_volumes))
                     except exception.DockerError as e:
                         if (builder.pulls_own_images or
                                 not self._image_is_gone(e)):

@@ -74,6 +74,25 @@ class TestImageGone(base.TestCase):
         self.assertEqual(2, self.create.call_count)
         self.fail_container.assert_not_called()
 
+    def test_the_second_is_asked_for_what_the_first_was(self):
+        # The driver takes the networks off the list it is given as it
+        # goes: handed the same list twice, the second found it empty.
+        seen = []
+
+        def create(context, container, image, networks, volumes):
+            seen.append((list(networks), dict(volumes)))
+            networks.pop()
+            volumes.clear()
+            if len(seen) == 1:
+                raise _GONE
+            return container
+        self.create.side_effect = create
+
+        self.manager._do_container_create_base(
+            self.context, self.container, [{'network': 'n'}], {'v': 1})
+
+        self.assertEqual(([{'network': 'n'}], {'v': 1}), seen[1])
+
     def test_once(self):
         self.create.side_effect = [_GONE, _GONE]
 
