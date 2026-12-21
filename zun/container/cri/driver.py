@@ -3058,16 +3058,59 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
         when the proxy connects to it, not before. The runtime names no exec
         id; the URL is single use and is the exec.
         """
-        asked = sorted(k for k, v in session.items() if v)
-        if asked:
-            # The runtime's exec takes a command and nothing else, and
-            # the proxy's framing for it has no terminal.
+        if session.get('user'):
+            # Nothing in every image changes the user, and a command run
+            # as somebody else than was asked is worse than one refused.
             raise exception.Invalid(_(
                 'a streamed command in this container cannot be given '
-                '%s') % ', '.join(asked))
+                'user'))
+        tty = bool(session.get('tty'))
+        command = self._in_its_setting(command, session.get('environment'),
+                                       session.get('workdir'))
         url = self._streaming_exec_url(container, command, stdin=stdin,
-                                       tty=False)
+                                       tty=tty)
         return {'kind': 'cri', 'url': url, 'exec_id': None}
+
+    #: What a command given an environment or a directory is run by. The
+    #: runtime's exec takes a command and nothing else, so a shell sets
+    #: the two and becomes the command; an image without one cannot be
+    #: asked for them, and the runtime says the shell is not there.
+    _SHELL = '/bin/sh'
+
+    def _in_its_setting(self, command, environment, workdir):
+        """The command, or a shell that sets its environment and directory.
+
+        The words of the command are handed to the shell as arguments and
+        never as text, so nothing in them is read as shell.
+        """
+        argv = self._as_argv(command)
+        if not environment and not workdir:
+            return argv
+        script = ''.join('export %s=%s; ' % (name, shlex.quote(str(value)))
+                         for name, value in sorted(environment.items())
+                         ) if environment else ''
+        if workdir:
+            script += 'cd %s && ' % shlex.quote(workdir)
+        return [self._SHELL, '-c', script + 'exec "$@"', 'sh'] + argv
+
+    #: Seconds a command left running is given to be started.
+    _DETACH_TIMEOUT = 10
+
+    def execute_left_running(self, context, container, command):
+        """docker's `exec -d`: start the command and do not wait for it.
+
+        The runtime runs an exec to its end and waits for its output to be
+        closed, so a shell starts the command with no output and no input
+        of the exec's, and is the one that ends.
+        """
+        argv = [self._SHELL, '-c',
+                '"$@" </dev/null >/dev/null 2>&1 &', 'sh'
+                ] + self._as_argv(command)
+        code, _out, err = self._exec_in_container(
+            container.container_id, argv, self._DETACH_TIMEOUT)
+        if code != 0:
+            raise exception.Invalid(_(
+                'the command could not be started: %s') % (err or code))
 
     def exec_stream_url(self, exec_id):
         """Where an interactive session made by execute_create is served.

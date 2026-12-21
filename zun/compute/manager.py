@@ -1692,6 +1692,15 @@ class Manager(periodic_task.PeriodicTasks):
             # capsule driver even on a host whose container driver is
             # something else, and reaching the wrong one execs into nothing.
             driver = self._get_driver(container)
+            left_running = getattr(driver, 'execute_left_running', None)
+            if run and detach and left_running is not None:
+                # A runtime with no exec to make first and start after:
+                # the command is started in one go, and has no id.
+                left_running(context, container, command)
+                return {"output": None,
+                        "exit_code": None,
+                        "exec_id": None,
+                        "token": None}
             exec_id = driver.execute_create(context, container, command,
                                             interactive)
             if run and detach:
