@@ -47,6 +47,7 @@ from zun.container import driver
 from zun.container import exec_output
 from zun.container import orphan
 from zun.container.cri import commit as cri_commit
+from zun.container.cri import healthcheck
 from zun.container.cri import hostio
 from zun.container.cri import hostsfile
 from zun.container.cri import logfiles
@@ -671,6 +672,11 @@ def _signal_number(signal_name):
     except AttributeError:
         raise exception.Invalid(_('%s is not a signal this host knows')
                                 % signal_name)
+
+
+def _health_time():
+    """Now, as docker writes the times of a healthcheck."""
+    return timeutils.utcnow().strftime('%Y-%m-%dT%H:%M:%S.%fZ')
 
 
 def _restart_count(container):
@@ -3528,6 +3534,93 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
                                 "%(err)s",
                                 {'id': container.container_id, 'err': e})
 
+    def check_healthchecks(self, context, containers):
+        """Run the healthcheck of each container of its own that is due.
+
+        Docker's HEALTHCHECK, which the runtime here does not have: the
+        record carried the check and nothing ran it, so `docker inspect`
+        had no State.Health and a compose service waiting on
+        `condition: service_healthy` waited for good.
+        """
+        watches = self.__dict__.setdefault('_health_watches', {})
+        now = time.monotonic()
+        seen = set()
+        for container in containers:
+            spec = container.healthcheck or {}
+            argv = healthcheck.command(spec)
+            if argv is None:
+                continue
+            seen.add(container.uuid)
+            if (container.status != consts.RUNNING
+                    or not container.container_id):
+                # What it last was is what it stays, as with docker.
+                continue
+            watch = watches.get(container.uuid)
+            if watch is None or watch['instance'] != container.container_id:
+                # Started, or started again: every start here is a new
+                # container to the runtime. One this service merely has
+                # not seen yet -- it was restarted itself -- keeps the
+                # verdict it has and is checked at once.
+                new = watch is not None or not container.health
+                watch = watches[container.uuid] = {
+                    'instance': container.container_id,
+                    'started': now if new else None,
+                    'due': now + (healthcheck.interval(spec) if new else 0),
+                    'busy': False}
+                if new and container.health != healthcheck.STARTING:
+                    container.health = healthcheck.STARTING
+                    container.failing_streak = 0
+                    container.health_log = []
+                    container.save(context)
+            if watch['busy'] or now < watch['due']:
+                continue
+            watch['busy'] = True
+            watch['due'] = now + healthcheck.interval(spec)
+            # Not in line: one check may take its whole timeout, and the
+            # others are due meanwhile.
+            utils.spawn_n(self._run_healthcheck, context, container.uuid,
+                          argv, spec, watch)
+        for uuid in set(watches) - seen:
+            del watches[uuid]
+
+    def _run_healthcheck(self, context, uuid, argv, spec, watch):
+        start = _health_time()
+        try:
+            try:
+                code, out, err = self._exec_in_container(
+                    watch['instance'], argv, healthcheck.timeout(spec))
+                output = (out or b'') + (err or b'')
+            except Exception as e:
+                # Docker's -1: the check did not finish, or could not be
+                # run at all.
+                code, output = -1, str(e)
+            fresh = objects.Container.get_by_uuid(context, uuid)
+            if (fresh.container_id != watch['instance']
+                    or fresh.status != consts.RUNNING):
+                # Stopped or replaced while the check ran: this result is
+                # about a container that is no longer there.
+                return
+            since = (time.monotonic() - watch['started']
+                     if watch['started'] is not None else float('inf'))
+            health, streak = healthcheck.verdict(
+                spec, fresh.health, fresh.failing_streak, code, since)
+            if health != fresh.health:
+                LOG.info('Container %(id)s is %(health)s by its '
+                         'healthcheck (exit code %(code)s)',
+                         {'id': uuid, 'health': health, 'code': code})
+            fresh.health = health
+            fresh.failing_streak = streak
+            fresh.health_log = healthcheck.logged(
+                fresh.health_log, start, _health_time(), code, output)
+            fresh.save(context)
+        except exception.ContainerNotFound:
+            pass
+        except Exception as e:
+            LOG.warning('The healthcheck of container %(id)s could not be '
+                        'recorded: %(err)s', {'id': uuid, 'err': e})
+        finally:
+            watch['busy'] = False
+
     def _check_probes(self, context, capsule, container):
         """Run a running container's probes and act on the result.
 
@@ -3933,6 +4026,10 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
                 state.pop('last_restart_probe', None)
                 healthcheck['k8s_probe_state'] = state
                 container.healthcheck = healthcheck
+                # What `docker inspect` shows as RestartCount: the tally
+                # was kept and never said, so a container that had come
+                # back ten times read as one that never had.
+                container.restart_count = state['restarts']
             elif not self._sandbox_alive(capsule.container_id):
                 # The sandbox itself died -- the pod ceiling OOM-killed a
                 # gVisor sentry whose containers overran it, or a VMM

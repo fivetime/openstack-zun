@@ -2710,6 +2710,15 @@ class Manager(periodic_task.PeriodicTasks):
         its author asked for, and sharing the sync interval made every probe
         run at that interval however short a period was declared.
         """
+        # A container of its own has docker's healthcheck instead of
+        # probes, and a runtime that does not run it leaves it to the
+        # driver.
+        checks = getattr(self.driver, 'check_healthchecks', None)
+        if checks is not None:
+            try:
+                checks(ctx, objects.Container.list_by_host(ctx, self.host))
+            except Exception as e:
+                LOG.warning('Could not run the healthchecks: %s', e)
         if not hasattr(self.capsule_driver, 'check_probes'):
             return
         # Only this node's capsules. Every compute node runs this task, and an
