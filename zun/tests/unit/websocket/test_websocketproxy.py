@@ -121,3 +121,54 @@ class TestHubPerConnection(base.TestCase):
 
     def test_native_threads_leave_eventlet_alone(self):
         self._connect(threading=True).assert_not_called()
+
+
+class TestPlainSessionOfARuntimeThatFrames(base.TestCase):
+    """`docker attach` to a container of its own on a CRI node.
+
+    The session is docker's: bytes, either way. The runtime's stream has a
+    channel before each message, and was passed on as it was -- what was
+    typed went to a channel named by its first letter and was dropped,
+    and what was printed came with a byte in front.
+    """
+
+    def test_what_is_typed_goes_to_stdin(self):
+        unframed = websocketproxy.Unframed('k', '/nowhere')
+        self.assertEqual(b'\x00ls\n', unframed.to_runtime(b'ls\n'))
+        self.assertIsNone(unframed.to_runtime(b''))
+
+    def test_what_is_printed_comes_bare_and_the_rest_not_at_all(self):
+        unframed = websocketproxy.Unframed('k', '/nowhere')
+        self.assertEqual(b'out', unframed.from_runtime(b'\x01out'))
+        self.assertEqual(b'err', unframed.from_runtime(b'\x02err'))
+        self.assertIsNone(unframed.from_runtime(b'\x01'))
+        self.assertIsNone(unframed.from_runtime(b'\x03{"status":"x"}'))
+        self.assertIsNone(unframed.from_runtime(b''))
+
+    def test_a_size_set_from_outside_is_passed_on_once(self):
+        import shutil
+        import tempfile
+
+        from zun.websocket import sizes
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root, True)
+        key = '6f1e2d3c-0000-4000-8000-aabbccddeeff'
+        unframed = websocketproxy.Unframed(key, root)
+        self.assertIsNone(unframed.sized())
+        sizes.tell(sizes.root(root), key, 41, 133)
+        self.assertEqual(sizes.frame(41, 133), unframed.sized())
+        self.assertIsNone(unframed.sized())
+
+    def test_only_a_container_of_its_own_on_such_a_runtime(self):
+        from zun.common import consts
+        own = mock.Mock(container_type=consts.TYPE_CONTAINER, uuid='u')
+        member = mock.Mock(container_type=consts.TYPE_CAPSULE_CONTAINER,
+                           uuid='u')
+        self.assertIsNotNone(
+            websocketproxy.unframed_for(own, 'http://127.0.0.1:1/attach/x'))
+        # A capsule's client speaks the channels itself, as it always has.
+        self.assertIsNone(
+            websocketproxy.unframed_for(member, 'http://127.0.0.1:1/a/x'))
+        # A docker daemon's session is bytes already.
+        self.assertIsNone(
+            websocketproxy.unframed_for(own, 'ws://127.0.0.1:2375/x'))

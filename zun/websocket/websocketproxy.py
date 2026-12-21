@@ -43,6 +43,7 @@ from zun.websocket import console_token
 from zun.websocket import exec_stream
 from zun.websocket import exec_token
 from zun.websocket import log_follow
+from zun.websocket import sizes
 from zun.websocket.websocketclient import WebSocketClient
 
 LOG = logging.getLogger(__name__)
@@ -95,6 +96,51 @@ def _as_websocket_url(url):
     if url.startswith('http'):
         return 'ws' + url[len('http'):]
     return url
+
+
+class Unframed(object):
+    """A session of bytes with a runtime whose stream has channels.
+
+    What `docker attach` to a container of its own is on a CRI node: the
+    client types and reads bytes, as it does against a docker daemon,
+    and the runtime wants each message on a channel. The terminal's size
+    is set by a call of its own and found where that left it: see sizes.
+    """
+
+    def __init__(self, key, log_root):
+        self.key = key
+        self.root = sizes.root(log_root)
+        self.sent = None
+
+    @staticmethod
+    def to_runtime(data):
+        return channel.frame(channel.STDIN, data) if data else None
+
+    @staticmethod
+    def from_runtime(data):
+        if len(data) > 1 and data[0] in (channel.STDOUT, channel.STDERR):
+            return data[1:]
+        return None
+
+    def sized(self):
+        """The size as a frame for the runtime, if it is news."""
+        now = sizes.read(self.root, self.key)
+        if not now or now == self.sent:
+            return None
+        self.sent = now
+        return sizes.frame(*now)
+
+
+def unframed_for(container, url):
+    """An Unframed for a container of its own on such a runtime, or None.
+
+    A capsule's member is attached to by clients that speak the channels
+    themselves, and a docker daemon's session is bytes already.
+    """
+    if (url.startswith('http')
+            and container.container_type == consts.TYPE_CONTAINER):
+        return Unframed(container.uuid, CONF.cri_log_root)
+    return None
 
 
 class ExecStreamWebSocket(websockifyserver.CompatibleWebSocket):
@@ -186,6 +232,10 @@ class ZunProxyRequestHandlerBase(object):
         if self.request in ins:
             # Receive client data, decode it, and queue for target
             bufs, closed = self.recv_frames()
+            unframed = getattr(self, 'unframed', None)
+            if unframed is not None:
+                bufs = [framed for framed in map(unframed.to_runtime, bufs)
+                        if framed is not None]
             self.tqueue.extend(bufs)
             if closed:
                 self.msg(_("Client closed connection:"
@@ -214,6 +264,11 @@ class ZunProxyRequestHandlerBase(object):
                 raise self.CClose(1000, "Target closed")
             if isinstance(buf, str):
                 buf = buf.encode()
+            unframed = getattr(self, 'unframed', None)
+            if unframed is not None:
+                buf = unframed.from_runtime(buf)
+                if buf is None:
+                    return
             self.cqueue.append(buf)
 
     def do_websocket_proxy(self, target):
@@ -234,6 +289,12 @@ class ZunProxyRequestHandlerBase(object):
 
         while True:
             wlist = []
+
+            unframed = getattr(self, 'unframed', None)
+            if unframed is not None:
+                size = unframed.sized()
+                if size is not None:
+                    self.tqueue.append(size)
 
             if self.heartbeat is not None:
                 now = time.time()
@@ -419,6 +480,7 @@ class ZunProxyRequestHandlerBase(object):
                                 close_wait=0.5, **_target_options(raw_url))
         wscls.connect()
         self.target = wscls
+        self.unframed = unframed_for(container, raw_url)
 
         # Start proxying
         try:
