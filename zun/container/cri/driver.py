@@ -68,6 +68,7 @@ from zun import monkey_patch
 from zun.network import neutron
 from zun.network import os_vif_util
 from zun import objects
+from zun.volume import at_start
 from zun.volume import guest_volume
 from zun.volume import storage_link
 from zun.volume import storage_network
@@ -1645,7 +1646,12 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
                     for k, v in container.environment.items()]
         mounts = []
         if container.uuid in requested_volumes:
-            req_volume = requested_volumes[container.uuid]
+            # One that is attached at the start has no connection yet and
+            # may be another container's until then. It is left out here and
+            # the container is made again with it as it starts (see
+            # _left_for_the_start).
+            req_volume = [v for v in requested_volumes[container.uuid]
+                          if not at_start.waiting(v)]
             mounts = self._get_mounts(
                 context, req_volume,
                 container.runtime or capsule.runtime or CONF.container_runtime)
@@ -4356,6 +4362,8 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
             raise exception.ZunException(_(
                 'Container %s was never created on this host') % container.uuid)
         rebuilt = False
+        if self._left_for_the_start(context, container):
+            self._create_again_with_volumes(context, container)
         try:
             self.runtime_stub.StartContainer(
                 api_pb2.StartContainerRequest(
@@ -4379,6 +4387,61 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
             # describes the container that is running now.
             container.status_reason = None
         return container
+
+    def _left_for_the_start(self, context, container):
+        """Whether a volume attached since the create is not in what was made.
+
+        A mount may ask to be attached at the start (API 1.72). The runtime
+        fixes a container's mounts when it is created, so the container was
+        made without that one. Only one that has never run is looked at: one
+        that exited is made again by the start in any case, with every
+        volume it has by then.
+        """
+        late = [v for v in objects.VolumeMapping.list_by_container(
+            context, container.uuid)
+            if at_start.asked(v) and v.connection_info]
+        if not late:
+            return False
+        try:
+            status = self.runtime_stub.ContainerStatus(
+                api_pb2.ContainerStatusRequest(
+                    container_id=container.container_id)).status
+        except grpc.RpcError:
+            return False
+        if status.state != api_pb2.ContainerState.CONTAINER_CREATED:
+            return False
+        mounted = {m.container_path for m in status.mounts}
+        return any(v.container_path not in mounted for v in late)
+
+    def _create_again_with_volumes(self, context, container):
+        """Replace a container that never ran with one that has its volumes.
+
+        In the same sandbox, so the address is kept. Nothing was written in
+        the one replaced: it never ran. Made before the other is removed, for
+        the reason given in _restart_exited.
+        """
+        sandbox = self._sandbox_of(container)
+        if sandbox is None:
+            raise exception.ZunException(_(
+                'The sandbox that held container %s is gone, so it cannot be '
+                'started') % container.uuid)
+        unstarted = container.container_id
+        volmaps = objects.VolumeMapping.list_by_container(context,
+                                                          container.uuid)
+        attempt = self._attempt_of(unstarted) + 1
+        container.container_id = sandbox
+        try:
+            self._create_container(context, container, container,
+                                   {container.uuid: volmaps},
+                                   start=False, attempt=attempt)
+        except Exception:
+            with excutils.save_and_reraise_exception():
+                container.container_id = unstarted
+        self._remove_container(unstarted)
+        LOG.info('Container %(uuid)s was made again as %(new)s in place of '
+                 '%(old)s, with the volumes attached as it starts',
+                 {'uuid': container.uuid, 'new': container.container_id,
+                  'old': unstarted})
 
     #: Said to whoever starts a container the runtime would not restart,
     #: when carrying the writable layer over also failed. Not an error --

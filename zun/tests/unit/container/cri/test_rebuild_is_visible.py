@@ -45,6 +45,11 @@ class RebuildIsVisibleTest(base.TestCase):
         self.driver.runtime_stub = mock.Mock()
         self.container = mock.Mock(uuid='u-1', container_id='old-id',
                                    status_reason='an older failure')
+        # The start looks for volumes attached since the create.
+        patcher = mock.patch('zun.objects.VolumeMapping.list_by_container',
+                             return_value=[])
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def _start(self, exited):
         if exited:
