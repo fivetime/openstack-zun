@@ -3611,15 +3611,26 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
         a caller still waiting on it reads those from the record, which
         the manager deletes, with the runtime's container, at its turn.
         """
+        restarting = self.RESTARTING_POLICIES
         wanted = [c for c in containers
-                  if c.auto_remove and c.task_state is None
-                  and c.container_id
-                  and c.status in (consts.RUNNING, consts.STOPPED)]
+                  if c.task_state is None and c.container_id
+                  and c.status in (consts.RUNNING, consts.STOPPED)
+                  and (c.auto_remove
+                       or (c.restart_policy or {}).get('Name') in restarting)]
         if not wanted:
             return
         exited = self._exited_containers()
         for container in wanted:
             if container.container_id not in exited:
+                continue
+            if not container.auto_remove:
+                try:
+                    self._start_again_soon(context, container)
+                except Exception as e:
+                    # The state sync still comes by.
+                    LOG.warning('Could not restart %(id)s under its '
+                                'policy: %(err)s',
+                                {'id': container.uuid, 'err': e})
                 continue
             with lockutils.lock(container.uuid,
                                 lock_file_prefix=consts.NAME_PREFIX):
@@ -3644,6 +3655,56 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
                 fresh.status = consts.DELETED
                 fresh.save(context)
             manager.release_volumes_of_removed(context, fresh)
+
+    #: Docker's own: a restart is put off by twice as long each time, up
+    #: to a minute, and a container that ran this long starts over.
+    _RESTART_WAIT_MAX = 60
+    _RESTART_RAN_WELL = 10
+
+    def _start_again_soon(self, context, container):
+        """Restart under its policy a container of its own that ended.
+
+        Left to the state sync, `--restart always` took up to a minute to
+        bring a container back, and docker does it at once. Not in a
+        loop either: one that ends as soon as it starts is put off as
+        docker puts it off.
+        """
+        waits = self.__dict__.setdefault('_restart_waits', {})
+        wait = waits.get(container.uuid)
+        now = time.monotonic()
+        if wait and wait['instance'] != container.container_id:
+            # Came back, and ended again: how long did it last?
+            ran = now - wait['restarted']
+            delay = (0 if ran >= self._RESTART_RAN_WELL + wait['delay']
+                     else min(self._RESTART_WAIT_MAX,
+                              max(1, wait['delay'] * 2)))
+            wait = waits[container.uuid] = {
+                'instance': container.container_id, 'delay': delay,
+                'due': now + delay, 'restarted': now}
+        elif not wait:
+            wait = waits[container.uuid] = {
+                'instance': container.container_id, 'delay': 0,
+                'due': now, 'restarted': now}
+        if now < wait['due']:
+            return
+        fresh = objects.Container.get_by_uuid(context, container.uuid)
+        if (fresh.task_state is not None
+                or fresh.container_id != container.container_id):
+            return
+        if fresh.status == consts.RUNNING:
+            # Not noticed yet that it ended: read it, as the sync would.
+            self._show_container(context, fresh)
+            if fresh.status == consts.RUNNING:
+                return
+            fresh.save(context)
+        if not (fresh.status_detail or '').startswith('exit:'):
+            # Stopped by its owner, who is the one to start it.
+            return
+        wait['restarted'] = time.monotonic()
+        if self._restart_on_exit(context, fresh, fresh):
+            fresh.save(context)
+        if len(waits) > 4096:
+            waits.clear()
 
     def _run_healthcheck(self, context, uuid, argv, spec, watch):
         start = _health_time()
