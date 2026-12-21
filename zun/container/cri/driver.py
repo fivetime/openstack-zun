@@ -1693,6 +1693,14 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
             command=entrypoint,
             tty=container.tty,
             stdin=container.interactive,
+            # A container of its own that takes input without a terminal
+            # reads it to its end: `tar cf - . | docker run -i image tar
+            # xf -`. The runtime ends the container's input when its first
+            # client's ends only when told so here; without it `cat` never
+            # saw the end of what was piped in. A capsule's member says
+            # this for itself (stdinOnce) and is left as it was.
+            stdin_once=bool(capsule is container and container.interactive
+                            and not container.tty),
             args=args,
             envs=envs,
             working_dir=working_dir,
@@ -5568,6 +5576,21 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
         path = logfiles.current(CONF.cri_log_root, container.uuid)
         return log_follow.url(container.uuid, log_follow.size(path),
                               stdout=stdout, stderr=stderr)
+
+    def attach_stream_target(self, context, container, logs=False):
+        """What zun-wsproxy attaches to a container by (1.67).
+
+        Not a url: the runtime has one only while the container runs, and
+        this is asked before the start as well (1.70). The proxy, on this
+        node, joins the runtime's stream once there is one and reads the
+        log until then, from its beginning when what was written so far
+        is asked for and from where it ends now otherwise.
+        """
+        path = logfiles.current(CONF.cri_log_root, container.uuid)
+        return {'kind': 'cri-attach',
+                'uuid': container.uuid,
+                'tty': bool(container.tty),
+                'offset': 0 if logs else log_follow.size(path)}
 
     def pull_image(self, context, repo, tag, image_pull_policy='always',
                    driver_name=None, registry=None):

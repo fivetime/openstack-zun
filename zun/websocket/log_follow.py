@@ -104,6 +104,10 @@ class Follower(object):
 
         A list of byte strings, one for each record.
         """
+        return [text for _stream, text in self.read_records()]
+
+    def read_records(self):
+        """As read, each with the stream it was written to before it."""
         if self._fd is None and not self._open():
             return []
         data = self._fd.read()
@@ -119,17 +123,19 @@ class Follower(object):
             return []
         lines = (self._rest + data).split(b'\n')
         self._rest = lines.pop()
-        return [text for text in map(self._text_of, lines)
-                if text is not None]
+        return [found for found in map(self._record_of, lines)
+                if found is not None]
 
-    def _text_of(self, record):
+    def _record_of(self, record):
         parts = record.split(b' ', 3)
         if len(parts) < 3 or parts[1] not in self.wanted:
             return None
         text = parts[3] if len(parts) == 4 else b''
         # A record that is part of a line ends where the runtime cut it,
         # not where the container ended a line.
-        return text if parts[2].startswith(b'P') else text + b'\n'
+        if not parts[2].startswith(b'P'):
+            text += b'\n'
+        return parts[1], text
 
     def close(self):
         if self._fd is not None:

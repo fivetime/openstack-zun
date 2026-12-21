@@ -42,6 +42,7 @@ import struct
 import threading
 import time
 
+import grpc
 from oslo_log import log as logging
 import websocket
 
@@ -49,8 +50,13 @@ from zun.common import context as zun_context
 from zun.common import exception
 from zun.compute import rpcapi
 import zun.conf
+from zun.container.cri import logfiles
 from zun.container.docker import utils as docker_utils
+from zun.criapi import api_pb2
+from zun.criapi import api_pb2_grpc
+from zun import objects
 from zun.websocket import channel
+from zun.websocket import log_follow
 
 CONF = zun.conf.CONF
 LOG = logging.getLogger(__name__)
@@ -95,6 +101,8 @@ def open_stream(payload):
         stream = DockerExecStream(payload)
     elif kind == 'docker-attach':
         stream = DockerAttachStream(payload)
+    elif kind == 'cri-attach':
+        stream = CriAttachStream(payload)
     else:
         raise StreamRefused(400, 'unknown exec target')
     stream.connect()
@@ -252,7 +260,8 @@ class CriExecStream(ExecStream):
     def end_command(self):
         # The runtime ends the command when its stream ends.
         try:
-            self.backend.abort()
+            if self.backend is not None:
+                self.backend.abort()
         except OSError:
             pass
 
@@ -355,15 +364,18 @@ class CriExecStream(ExecStream):
                     if self.timed_out:
                         self._end_with(channel.timeout(self.timeout))
                     elif not status_seen:
-                        self._end_with(channel.failure(
-                            'the container runtime ended the stream '
-                            'without saying how the command ended'))
+                        self._ended_unsaid()
                     return
                 if isinstance(data, str):
                     data = data.encode()
                 if channel.is_status(data):
                     status_seen = True
                 self._to_client([data])
+
+    def _ended_unsaid(self):
+        self._end_with(channel.failure(
+            'the container runtime ended the stream '
+            'without saying how the command ended'))
 
     def _from_client(self, message):
         if not message:
@@ -388,7 +400,8 @@ class CriExecStream(ExecStream):
         if self._writer and not self._stdin.full():
             self._stdin.put_nowait(None)
         try:
-            self.backend.close(timeout=1)
+            if self.backend is not None:
+                self.backend.close(timeout=1)
         except Exception:
             pass
         room, self._room = self._room, None
@@ -397,6 +410,245 @@ class CriExecStream(ExecStream):
                 end.close()
             except OSError:
                 pass
+
+
+class CriAttachStream(CriExecStream):
+    """A CRI container's own process, attached to before or while it runs.
+
+    The runtime has a stream for it only while the container runs, and
+    docker's clients attach first and start next: `run -i`, `run -it`,
+    `start -ai`. So the session is taken at once and the runtime's stream
+    joined as soon as there is one. What the container writes before that
+    is read from its log (see zun.websocket.log_follow), and what the
+    client sends before that is kept for it.
+
+    ⚠️ A line the container has not ended is not in the log yet, so a
+    shell's first prompt can be missing; everything of a command that was
+    over before the stream could be joined is there.
+    """
+
+    NO_CODE = ('the session ended and the container did not: it can be '
+               'attached to again')
+    #: Seconds between looks at whether the container runs yet.
+    LOOK_INTERVAL = 0.3
+    #: Seconds a container attached to before its start is waited for.
+    START_WAIT = 300
+
+    def connect(self):
+        self.backend = None
+        self.uuid = self.target['uuid']
+        self._follower = log_follow.Follower(
+            logfiles.current(CONF.cri_log_root, self.uuid),
+            self.target.get('offset', 0))
+        self._runtime = api_pb2_grpc.RuntimeServiceStub(
+            grpc.insecure_channel(CONF.cri_containerd_address))
+        found = self._look()
+        if found is None:
+            raise StreamRefused(502, 'the container runtime could not be '
+                                     'reached, or no longer has this '
+                                     'container')
+        self._first = (found[0], found[1].state)
+        if (found[1].state != api_pb2.ContainerState.CONTAINER_RUNNING and
+                not self.target.get('before_start')):
+            raise StreamRefused(409, 'the container is not running')
+
+    def _container(self):
+        return objects.Container.get_by_uuid(
+            zun_context.get_admin_context(all_projects=True), self.uuid)
+
+    def _look(self):
+        """The runtime's id for the container and what it says of it."""
+        try:
+            container_id = self._container().container_id
+            return container_id, self._runtime.ContainerStatus(
+                api_pb2.ContainerStatusRequest(container_id=container_id),
+                timeout=10).status
+        except (grpc.RpcError, exception.ZunException) as e:
+            LOG.info('No state for container %(uuid)s: %(err)s',
+                     {'uuid': self.uuid, 'err': e})
+            return None
+
+    def _send_log(self):
+        frames = [channel.frame(
+            channel.STDERR if stream == b'stderr' and
+            not self.target.get('tty') else channel.STDOUT, text)
+            for stream, text in self._follower.read_records()]
+        if frames:
+            self._to_client(frames)
+
+    def _join(self, container_id):
+        tty = bool(self.target.get('tty'))
+        try:
+            url = self._runtime.Attach(api_pb2.AttachRequest(
+                container_id=container_id, tty=tty,
+                stdin=bool(self._container().interactive), stdout=True,
+                # A terminal merges the two, and asking for both is
+                # refused.
+                stderr=not tty), timeout=10).url
+        except grpc.RpcError as e:
+            LOG.info('Could not attach to container %(uuid)s: %(err)s',
+                     {'uuid': self.uuid, 'err': e})
+            return False
+        self.target['url'] = url
+        super(CriAttachStream, self).connect()
+        return True
+
+    def _until_it_runs(self):
+        """Join the runtime's stream once the container runs.
+
+        False when there is nothing to join: the client left, or the
+        container was over first, in which case the client has been sent
+        all it wrote and how it ended.
+        """
+        deadline = time.time() + self.START_WAIT
+        exited = api_pb2.ContainerState.CONTAINER_EXITED
+        looked = 0
+        while True:
+            wlist = [self.handler.request] if self.handler.send_parts else []
+            ins, outs, _x = select.select([self.handler.request], wlist, [],
+                                          self.LOOK_INTERVAL)
+            if outs:
+                self.handler.send_frames()
+            if ins:
+                messages, closed = self.handler.recv_frames()
+                for message in messages:
+                    if not self._from_client(message):
+                        return False
+                if closed:
+                    LOG.debug('Client left an attach before the start')
+                    return False
+            if time.time() - looked < self.LOOK_INTERVAL:
+                continue
+            looked = time.time()
+            found = self._look()
+            if found is None:
+                self._end_with(channel.failure(
+                    'the container is gone', reason='NotFound'))
+                return False
+            container_id, status = found
+            if status.state == api_pb2.ContainerState.CONTAINER_RUNNING:
+                # Read up to here first: what comes over the stream
+                # begins where it is joined.
+                self._send_log()
+                if self._join(container_id):
+                    return True
+            elif status.state == exited and self._first != (container_id,
+                                                            exited):
+                # Ran and was over before it could be joined. A container
+                # that had exited before this began is another matter: it
+                # is about to be started, as another one.
+                time.sleep(self.LOOK_INTERVAL)
+                self._send_log()
+                self._end_with(channel.exit_code(status.exit_code))
+                return False
+            else:
+                self._send_log()
+            if time.time() >= deadline:
+                self._end_with(channel.failure(
+                    'the container was not started within %d seconds'
+                    % self.START_WAIT, reason='Timeout'))
+                return False
+
+    def relay(self):
+        if not self._until_it_runs():
+            return
+        if self.target.get('tty'):
+            # A terminal's output is not lines, and the log has it only
+            # line by line: read from the stream, as it is written.
+            super(CriAttachStream, self).relay()
+        else:
+            self._relay_from_the_log()
+
+    def _relay_from_the_log(self):
+        """Carry the input over the stream and read the output in the log.
+
+        ⚠️ The runtime's stream cannot be read for it: when the input
+        ends the runtime lets go of the output as well, so what `cat`
+        answered to a file piped into it was never sent -- and ending the
+        input is what this session is for. The log has all of it, and has
+        it after the stream is gone, until the container has stopped.
+        """
+        self._room = socket.socketpair()
+        for end in self._room:
+            end.setblocking(False)
+        self._writer = threading.Thread(target=self._write_stdin,
+                                        daemon=True)
+        self._writer.start()
+        backend = self.backend.sock
+        exited = api_pb2.ContainerState.CONTAINER_EXITED
+        looked = time.time()
+        while True:
+            rlist = [self._room[0]] if self._waiting else [
+                self.handler.request]
+            if backend is not None:
+                rlist.append(backend)
+            wlist = [self.handler.request] if self.handler.send_parts else []
+            ins, outs, _x = select.select(rlist, wlist, [],
+                                          self.LOOK_INTERVAL)
+            if outs:
+                self.handler.send_frames()
+            self._keep_alive()
+            if self._room[0] in ins:
+                try:
+                    self._room[0].recv(4096)
+                except OSError:
+                    pass
+            self._hand_on()
+            if self.handler.request in ins:
+                messages, closed = self.handler.recv_frames()
+                for message in messages:
+                    if not self._from_client(message):
+                        return
+                if closed:
+                    LOG.debug('Client left an attach')
+                    return
+            if backend is not None and backend in ins:
+                try:
+                    opcode, _data = self.backend.recv_data()
+                except (OSError, websocket.WebSocketException):
+                    opcode = websocket.ABNF.OPCODE_CLOSE
+                if opcode == websocket.ABNF.OPCODE_CLOSE:
+                    # The input ended, or the container did.
+                    backend = None
+            self._send_log()
+            if time.time() - looked < self.LOOK_INTERVAL:
+                continue
+            looked = time.time()
+            found = self._look()
+            if found is None:
+                self._end_with(channel.failure(
+                    'the container is gone', reason='NotFound'))
+                return
+            if found[1].state == exited:
+                # What it wrote last may reach the log after it is said
+                # to have stopped.
+                time.sleep(self.LOOK_INTERVAL)
+                self._send_log()
+                self._end_with(channel.exit_code(found[1].exit_code))
+                return
+
+    def end_command(self):
+        # A client that leaves an attach has not asked the container to
+        # stop; and before the start there is nothing to end.
+        pass
+
+    def _ended_unsaid(self):
+        """The runtime ends an attach without a word: say how it ended."""
+        deadline = time.time() + EXIT_CODE_WAIT
+        exited = api_pb2.ContainerState.CONTAINER_EXITED
+        while True:
+            found = self._look()
+            if found is not None and found[1].state == exited:
+                self._end_with(channel.exit_code(found[1].exit_code))
+                return
+            if time.time() >= deadline:
+                self._end_with(channel.failure(self.NO_CODE))
+                return
+            time.sleep(0.1)
+
+    def close(self):
+        self._follower.close()
+        super(CriAttachStream, self).close()
 
 
 class _DockerFrames(object):
