@@ -2714,11 +2714,18 @@ class Manager(periodic_task.PeriodicTasks):
         # probes, and a runtime that does not run it leaves it to the
         # driver.
         checks = getattr(self.driver, 'check_healthchecks', None)
-        if checks is not None:
+        ended = getattr(self.driver, 'remove_the_ended', None)
+        if checks is not None or ended is not None:
             try:
-                checks(ctx, objects.Container.list_by_host(ctx, self.host))
+                mine = objects.Container.list_by_host(ctx, self.host)
+                if ended is not None:
+                    # `--rm`, which such a runtime does not do either.
+                    ended(ctx, mine, self)
+                if checks is not None:
+                    checks(ctx, mine)
             except Exception as e:
-                LOG.warning('Could not run the healthchecks: %s', e)
+                LOG.warning('Could not look after the containers of this '
+                            'host: %s', e)
         if not hasattr(self.capsule_driver, 'check_probes'):
             return
         # Only this node's capsules. Every compute node runs this task, and an

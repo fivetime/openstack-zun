@@ -129,14 +129,49 @@ class TestCriActionOptions(base.TestCase):
     def test_exec_detached_is_refused(self):
         self.assertRaises(exception.Invalid, self.drv.execute_detached, 'e')
 
-    def test_put_archive_options_are_refused_before_anything_runs(self):
+    def test_put_archive_refuses_to_chown_before_anything_runs(self):
         with mock.patch.object(self.drv, '_run_or_raise') as run:
-            for options in ({'copy_uidgid': True},
-                            {'no_overwrite_dir_non_dir': True}):
-                self.assertRaises(exception.Invalid, self.drv.put_archive,
-                                  mock.Mock(), self.container, '/x', b't',
-                                  **options)
+            self.assertRaises(exception.Invalid, self.drv.put_archive,
+                              mock.Mock(), self.container, '/x', b't',
+                              copy_uidgid=True)
         run.assert_not_called()
+
+    @staticmethod
+    def _archive(*members):
+        import io
+        import tarfile
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode='w') as archive:
+            for name, is_dir in members:
+                info = tarfile.TarInfo(name)
+                info.type = tarfile.DIRTYPE if is_dir else tarfile.REGTYPE
+                archive.addfile(info)
+        return buf.getvalue()
+
+    def test_put_archive_takes_what_docker_cp_always_asks(self):
+        # `docker cp` sends noOverwriteDirNonDir with every copy.
+        data = self._archive(('a', True), ('a/b', False))
+        with mock.patch.object(self.drv, '_run_or_raise') as run, \
+                mock.patch.object(self.drv, '_exec_in_container',
+                                  return_value=(0, b'', b'')) as look:
+            self.drv.put_archive(mock.Mock(), self.container, '/x', data,
+                                 no_overwrite_dir_non_dir=True)
+        self.assertIn(['tar', '-xf'],
+                      [c[0][1][:2] for c in run.call_args_list])
+        script = look.call_args_list[0][0][1]
+        self.assertEqual(self.drv._DIR_FOR_NON_DIR, script[2])
+        self.assertEqual('/x', script[4])
+
+    def test_put_archive_puts_no_file_where_a_directory_is(self):
+        data = self._archive(('a', False))
+        with mock.patch.object(self.drv, '_run_or_raise') as run, \
+                mock.patch.object(self.drv, '_exec_in_container',
+                                  return_value=(3, b'a\n', b'')):
+            self.assertRaises(exception.Invalid, self.drv.put_archive,
+                              mock.Mock(), self.container, '/x', data,
+                              no_overwrite_dir_non_dir=True)
+        self.assertNotIn(['tar', '-xf'],
+                         [c[0][1][:2] for c in run.call_args_list])
 
     def test_commit_passes_its_options_to_the_helper(self):
         with mock.patch.object(self.drv, '_run_commit_cli') as cli:

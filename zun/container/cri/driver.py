@@ -13,6 +13,7 @@
 
 import datetime
 import functools
+import io
 import os
 import threading
 import time
@@ -28,6 +29,7 @@ import posixpath
 import shlex
 import signal
 import sys
+import tarfile
 from oslo_concurrency import lockutils
 from oslo_log import log as logging
 from oslo_utils import excutils
@@ -3583,6 +3585,53 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
         for uuid in set(watches) - seen:
             del watches[uuid]
 
+    def remove_the_ended(self, context, containers, manager):
+        """Mark for removal the `--rm` containers that have ended.
+
+        Docker removes an auto-remove container itself when it ends, and
+        the docker driver notices it gone. The runtime here removes
+        nothing, so the driver is the one to notice: the record had the
+        flag and nobody read it, and every `docker run --rm` left an
+        exited container, and its name, behind.
+
+        Only marked here, with its last state and exit code read first:
+        a caller still waiting on it reads those from the record, which
+        the manager deletes, with the runtime's container, at its turn.
+        """
+        wanted = [c for c in containers
+                  if c.auto_remove and c.task_state is None
+                  and c.container_id
+                  and c.status in (consts.RUNNING, consts.STOPPED)]
+        if not wanted:
+            return
+        exited = self._exited_containers()
+        for container in wanted:
+            if container.container_id not in exited:
+                continue
+            with lockutils.lock(container.uuid,
+                                lock_file_prefix=consts.NAME_PREFIX):
+                try:
+                    fresh = objects.Container.get_by_uuid(context,
+                                                          container.uuid)
+                except exception.ContainerNotFound:
+                    continue
+                if (fresh.task_state is not None
+                        or fresh.container_id != container.container_id
+                        or fresh.status not in (consts.RUNNING,
+                                                consts.STOPPED)):
+                    # Started again, or being deleted by its owner.
+                    continue
+                try:
+                    self._show_container(context, fresh)
+                except Exception as e:
+                    LOG.debug('Could not read the last state of %(id)s: '
+                              '%(err)s', {'id': fresh.uuid, 'err': e})
+                LOG.info('Container %s was to be removed when it ended, '
+                         'and has ended', fresh.uuid)
+                fresh.status = consts.DELETED
+                fresh.save(context)
+            manager.release_volumes_of_removed(context, fresh)
+
     def _run_healthcheck(self, context, uuid, argv, spec, watch):
         start = _health_time()
         try:
@@ -4893,30 +4942,78 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
                 'This host copies an archive in with tar inside the '
                 'container, which cannot chown the files to the '
                 'container\'s user; copy without that option'))
-        # no_overwrite_dir_non_dir is what `docker cp` always asks, so
-        # refusing it refused every copy. tar keeps the half of it that
-        # loses data: it will not put a file where a directory is.
-        staged = '/tmp/.zun-put-%s.tar' % uuidutils.generate_uuid()
-        self._run_or_raise(container, ['rm', '-f', staged], path)
+        staged = '/tmp/.zun-put-%s' % uuidutils.generate_uuid()
         try:
-            for start in range(0, len(data), self._PUT_CHUNK):
-                chunk = base64.b64encode(
-                    data[start:start + self._PUT_CHUNK]).decode()
-                self._run_or_raise(container, [
-                    'sh', '-c', 'printf %%s %s | base64 -d >> %s'
-                    % (shlex.quote(chunk), shlex.quote(staged))], path)
+            if no_overwrite_dir_non_dir:
+                # What `docker cp` always asks, so refusing it refused
+                # every copy. tar does not keep to it by itself -- it
+                # puts a directory where a file was -- so it is looked
+                # for before anything is written.
+                self._refuse_dir_for_non_dir(container, path, data,
+                                             staged + '.lst')
+            self._stage(container, staged, data, path)
             self._run_or_raise(container, [
                 'tar', '-xf', staged, '-C', path], path)
         finally:
             try:
                 self._exec_in_container(container.container_id,
-                                        ['rm', '-f', staged],
+                                        ['rm', '-f', staged,
+                                         staged + '.lst'],
                                         CONF.cri_exec_timeout)
             except Exception as exc:                        # noqa: BLE001
                 LOG.warning('Could not remove %(file)s from container '
                             '%(container)s: %(err)s',
                             {'file': staged, 'container': container.uuid,
                              'err': exc})
+
+    def _stage(self, container, staged, data, path):
+        """Write bytes to a file in the container, a piece at a time."""
+        self._run_or_raise(container, ['rm', '-f', staged], path)
+        for start in range(0, len(data), self._PUT_CHUNK):
+            chunk = base64.b64encode(
+                data[start:start + self._PUT_CHUNK]).decode()
+            self._run_or_raise(container, [
+                'sh', '-c', 'printf %%s %s | base64 -d >> %s'
+                % (shlex.quote(chunk), shlex.quote(staged))], path)
+
+    #: Reads "d name" and "f name" lines and names the first that would
+    #: put a directory where something else is, or the other way round.
+    _DIR_FOR_NON_DIR = (
+        'cd "$1" 2>/dev/null || exit 0; '
+        'while IFS= read -r l; do t=${l%% *}; p=${l#* }; '
+        'if [ "$t" = d ]; then '
+        'if [ -e "$p" ] && [ ! -d "$p" ]; then echo "$p"; exit 3; fi; '
+        'elif [ -d "$p" ] && [ ! -L "$p" ]; then echo "$p"; exit 3; fi; '
+        'done < "$2"; exit 0')
+
+    def _refuse_dir_for_non_dir(self, container, path, data, listing):
+        try:
+            with tarfile.open(fileobj=io.BytesIO(data)) as archive:
+                members = archive.getmembers()
+        except tarfile.TarError as e:
+            raise exception.Invalid(_('Not a tar archive: %s') % e)
+        lines = []
+        for member in members:
+            name = posixpath.normpath(member.name).lstrip('/')
+            if name in ('', '.'):
+                continue
+            if '\n' in name:
+                raise exception.Invalid(_(
+                    'A name in the archive has a line break in it'))
+            lines.append(('d ' if member.isdir() else 'f ') + name)
+        if not lines:
+            return
+        names = ('\n'.join(lines) + '\n').encode('utf-8', 'surrogateescape')
+        self._stage(container, listing, names, path)
+        code, out, _err = self._exec_in_container(
+            container.container_id,
+            ['sh', '-c', self._DIR_FOR_NON_DIR, 'sh', path, listing],
+            CONF.cri_archive_timeout)
+        if code == 3:
+            raise exception.Invalid(_(
+                'Cannot overwrite a directory with a non-directory, or the '
+                'other way round: %s') % (out or b'').decode(
+                    'utf-8', 'replace').strip()[:200])
 
     def _run_or_raise(self, container, argv, path):
         exit_code, out, err = self._exec_in_container(
