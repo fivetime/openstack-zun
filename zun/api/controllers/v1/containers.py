@@ -20,6 +20,7 @@ import shlex
 import jsonschema
 from neutronclient.common import exceptions as n_exc
 from oslo_log import log as logging
+from oslo_serialization import jsonutils
 from oslo_utils import excutils
 from oslo_utils import strutils
 from oslo_utils import timeutils
@@ -53,6 +54,7 @@ from zun import objects
 from zun.pci import request as pci_request
 from zun.volume import at_start as at_start_volumes
 from zun.volume import cinder_api as cinder
+from zun.volume import manila
 
 CONF = zun.conf.CONF
 LOG = logging.getLogger(__name__)
@@ -199,6 +201,39 @@ def _raw_stats(context, container, interval):
         (previous.get('cpu') or {}).get('system_ns'))
     current['reported_at'] = current.get('timestamp')
     return current
+
+
+def _share_to_mount(context, mount):
+    """What a mount of a share is recorded as, for the host to mount it by.
+
+    The share is named by its ID and nothing else is taken from the
+    request: where it is exported is Manila's word, asked with the
+    caller's own token, and the host asks again before it mounts.
+    """
+    share_id = mount.get('source')
+    if not share_id:
+        raise exception.InvalidValue(_(
+            'a share is mounted by its ID, given as source'))
+    refused = [key for key in ('size', 'read_bps', 'write_bps', 'read_iops',
+                               'write_iops')
+               if mount.get(key) is not None]
+    if refused:
+        raise exception.InvalidValue(_(
+            '%s does not apply to a share') % ', '.join(refused))
+    try:
+        owner = manila.share_project(context, share_id)
+        export = manila.preferred_export(context, share_id)
+    except exception.ZunException as e:
+        raise exception.InvalidValue(_(
+            'share %(share)s could not be read: %(err)s')
+            % {'share': share_id, 'err': e})
+    if owner != context.project_id:
+        raise exception.InvalidValue(_(
+            'share %s is not one of this project') % share_id)
+    if not export:
+        raise exception.InvalidValue(_(
+            'share %s is exported nowhere yet') % share_id)
+    return jsonutils.dumps({'shareID': share_id, 'export': export})
 
 
 def _check_contents_size(contents, destination):
@@ -697,6 +732,10 @@ class ContainersController(base.Controller):
         extra_spec['availability_zone'] = container_dict.get(
             'availability_zone')
         extra_spec['requested_host'] = requested_host
+        # Only a host whose containers have a virtual machine that mounts
+        # a share itself can run one that has one (ShareVolumeFilter).
+        extra_spec['share_volumes'] = any(
+            mount.get('type') == 'share' for mount in mounts or [])
         new_container = objects.Container(context, **container_dict)
         new_container.create_within(
             context, self._quota_limits(context, context.project_id))
@@ -916,6 +955,10 @@ class ContainersController(base.Controller):
                     volume_dict['cinder_volume_id'] = volume.id
                     volume_dict['volume_provider'] = 'cinder'
                     volume_dict['auto_remove'] = True
+            elif volume_type == 'share':
+                api_utils.version_check('share', '1.77')
+                volume_dict['contents'] = _share_to_mount(context, mount)
+                volume_dict['volume_provider'] = 'nfs'
             elif volume_type == 'bind':
                 volume_dict['contents'] = mount.pop('source', '')
                 volume_dict['volume_provider'] = 'local'

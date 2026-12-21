@@ -2965,6 +2965,20 @@ class DockerDriver(driver.BaseDriver, driver.ContainerDriver,
         return self.get_host_info()['runtimes']
 
     @wrap_docker_error
+    def attach_volume(self, context, volume_mapping, container=None):
+        if (volume_mapping.volume_provider == 'nfs' and
+                getattr(container, 'container_type', None) ==
+                consts.TYPE_CONTAINER):
+            # The scheduler keeps such a container from a host like this
+            # (ShareVolumeFilter). Said here as well, for one that was
+            # sent to a host by name.
+            raise exception.VolumeNotPrepared(_(
+                'A share is mounted by the virtual machine of its '
+                'container, which the containers of this host do not have '
+                'under this driver'))
+        super(DockerDriver, self).attach_volume(context, volume_mapping,
+                                                container=container)
+
     def _refuse_hotplug_on_a_vm(self, container, verb):
         """Refuse to change a running sandbox's interfaces, and say why.
 

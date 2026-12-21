@@ -111,6 +111,25 @@ def access_rules(context, share_id):
 
 def export_paths(context, share_id):
     """The paths the share is exported under."""
+    return [location.get('path')
+            for location in export_locations(context, share_id)]
+
+
+def preferred_export(context, share_id):
+    """The path to mount the share by, or None when it is exported nowhere.
+
+    The one Manila marks as preferred, and the first it lists without one.
+    """
+    locations = [location for location in export_locations(context, share_id)
+                 if location.get('path')]
+    for location in locations:
+        if location.get('preferred'):
+            return location['path']
+    return locations[0]['path'] if locations else None
+
+
+def export_locations(context, share_id):
+    """Where the share is exported, each {'path', 'preferred', ...}."""
     resp = _session(context).get(
         '%s/shares/%s/export_locations' % (_endpoint(context), share_id),
         headers={'X-OpenStack-Manila-API-Version': _API_VERSION},
@@ -121,8 +140,7 @@ def export_paths(context, share_id):
             '%(status)s %(text)s')
             % {'share': share_id, 'status': resp.status_code,
                'text': resp.text[:300]})
-    return [location.get('path')
-            for location in resp.json().get('export_locations', [])]
+    return resp.json().get('export_locations', [])
 
 
 def grant(context, share_id, client_ip, timeout=60, access_level='rw'):

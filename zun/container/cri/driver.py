@@ -71,6 +71,7 @@ from zun import monkey_patch
 from zun.network import neutron
 from zun.network import os_vif_util
 from zun import objects
+from zun.scheduler.filters import share_volume_filter
 from zun.volume import at_start
 from zun.volume import guest_volume
 from zun.volume import storage_link
@@ -2238,6 +2239,16 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
             self._get_volume_driver(volume_mapping).attach(
                 context, volume_mapping, in_guest=True)
             return
+        if (volume_mapping.volume_provider == 'nfs' and
+                getattr(container, 'container_type', None) ==
+                consts.TYPE_CONTAINER):
+            # A capsule's can be mounted on the node, where the node is
+            # the tenant's own. A container of its own has no such node.
+            raise exception.VolumeNotPrepared(_(
+                'A share is mounted by the virtual machine of its '
+                'container: the %s runtime has none, or this host has no '
+                'network for one to reach the file server by')
+                % (container.runtime or CONF.container_runtime))
         super(CriDriver, self).attach_volume(context, volume_mapping,
                                              container=container)
 
@@ -2760,7 +2771,24 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
     def get_available_resources(self):
         data = super(CriDriver, self).get_available_resources()
         data['runtimes'] = self._available_runtimes()
+        data['labels'] = self._share_volume_labels(data['runtimes'])
         return data
+
+    @staticmethod
+    def _share_volume_labels(runtimes):
+        """Under which runtimes a container of this host can mount a share.
+
+        Told to the scheduler (ShareVolumeFilter): the container's virtual
+        machine mounts it, so the runtime has to be one that has one and
+        the host has to have a network for it to reach the file server by.
+        """
+        able = [name for name in runtimes or []
+                if storage_network.enabled(name)]
+        return {
+            share_volume_filter.RUNTIMES: ','.join(able),
+            share_volume_filter.DEFAULT: str(
+                storage_network.enabled(CONF.container_runtime)).lower(),
+        }
 
     def capsule_runtimes(self):
         """The handlers a capsule can name, or None if CRI did not answer.

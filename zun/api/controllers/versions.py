@@ -189,6 +189,8 @@ REST_API_VERSION_HISTORY = """REST API Version History:
              image is pulled with.
     * 1.76 - Add image_size and image_pulls to the quotas: how large an
              image may be, and how many a host pulls at once.
+    * 1.77 - Add the share to a container's mounts: a Manila share of the
+             project, mounted in the container by its ID.
 
     ⚠️ The fields this fork adds are served to every caller rather than
     gated on the requested version: a client asking for 1.40 still receives
@@ -201,7 +203,7 @@ REST_API_VERSION_HISTORY = """REST API Version History:
 """
 
 BASE_VER = '1.1'
-CURRENT_MAX_VER = '1.76'
+CURRENT_MAX_VER = '1.77'
 
 
 class Version(object):

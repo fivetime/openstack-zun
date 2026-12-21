@@ -77,6 +77,19 @@ Zun 容器),§4.11 以后大部分 container 侧的改动是为它做的。
   这是**宿主机挂载**的路径。`[volume] guest_volume_runtimes` 列出的运行时下由胶囊自己的
   VM 挂载,按项目授权,开 `storage_tls` 后按证书身份授权,见 §七 2026-12-13、12-14 两条
   (测试床已通过,⚠️ 未上生产)。
+- **普通容器挂共享**(Container API 1.77,2026-12-21):`mounts` 新增
+  `{"type": "share", "source": <Manila 共享 ID>, "destination": ..., "read_only": ...}`。
+  请求里只取共享 ID,导出路径由 API 用调用者的 token 向 Manila 查(取 preferred,没有就取
+  第一条),节点挂载前再核对一次;共享必须属于本项目。**只走 VM 内挂载**:CRI 驱动 +
+  `guest_volume_runtimes` 里的运行时 + 节点配了存储网络,否则拒绝——普通容器没有"租户自己
+  的节点",不走宿主机挂载。Docker 驱动保留可选,遇到共享直接拒绝。调度靠
+  `ShareVolumeFilter`(默认启用):CRI 驱动把 `share_volume_runtimes` /
+  `share_volume_default` 两个标签报在主机 labels 里,不报的主机(Docker 驱动、旧版本)
+  不接带共享的容器;不带共享的请求(含全部胶囊)直接放行。`size`、`volume_type`、
+  `attach_at_start`、IO 限速、`mode/uid/gid` 对共享一律拒绝。共享不随容器删除。
+  ⚠️ API 与节点必须指向同一个 Manila(`[manila_client]`),否则节点核对导出时 404。
+  ⚠️ API 选的导出若不在节点的 `storage_tls_export_hosts` 里,节点会拒绝(未做成 API 侧筛选)。
+  测试床 node-04(kata-iso、证书身份)已实测;按地址授权(非 TLS)路径未实测;⚠️ 未上生产。
 - **fsGroup,两半缺一不可**:挂载后 chown 到组 + setgid,**并且** fsGroup 要进
   CRI 的 `supplemental_groups`。少任何一半症状完全一样——卷挂上了、属主看着对、
   每次写都 Permission denied,从 pod 里看和坏卷无法区分。

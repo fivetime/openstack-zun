@@ -811,6 +811,82 @@ class TestContainerController(api_base.FunctionalTest):
         self.assertEqual(202, response.status_int)
         made.assert_called_once_with('5', volume_type=None)
 
+    def _create_with_a_share(self, mount, version='1.77', owner=None,
+                             exports=None):
+        params = jsonutils.dumps({
+            'name': 'MyDocker', 'image': 'ubuntu', 'command': ['env'],
+            'memory': '512', 'mounts': [dict(mount, destination='/data')]})
+        if exports is None:
+            exports = [{'path': '10.0.0.9:/volumes/a', 'preferred': False},
+                       {'path': '10.0.0.8:/volumes/a', 'preferred': True}]
+        with patch('zun.volume.manila.share_project',
+                   return_value=owner or self.context.project_id), \
+                patch('zun.volume.manila.export_locations',
+                      return_value=exports), \
+                patch('zun.compute.api.API.image_search'), \
+                patch('zun.common.context.RequestContext.can'), \
+                patch('zun.compute.api.API.container_create') as made, \
+                patch('zun.network.neutron.NeutronAPI.'
+                      'get_available_network', return_value={'id': 'foo'}):
+            response = self.post(
+                '/v1/containers/', params=params,
+                content_type='application/json', expect_errors=True,
+                headers={'OpenStack-API-Version': 'container %s' % version})
+        return response, made
+
+    def test_a_share_is_mounted_by_its_id(self):
+        response, made = self._create_with_a_share(
+            {'type': 'share', 'source': 'share-1', 'read_only': True})
+
+        self.assertEqual(202, response.status_int)
+        volmap, = list(made.call_args[1]['requested_volumes'].values())[0]
+        self.assertEqual('nfs', volmap.volume_provider)
+        self.assertEqual('/data', volmap.container_path)
+        self.assertTrue(volmap.read_only)
+        # The export is Manila's word, and the one it prefers.
+        self.assertEqual({'shareID': 'share-1',
+                          'export': '10.0.0.8:/volumes/a'},
+                         jsonutils.loads(volmap.volume.contents))
+        self.assertTrue(made.call_args[1]['extra_spec']['share_volumes'])
+
+    def test_a_share_is_not_known_before_1_77(self):
+        response, _made = self._create_with_a_share(
+            {'type': 'share', 'source': 'share-1'}, version='1.76')
+
+        self.assertEqual(400, response.status_int)
+
+    def test_a_share_of_another_project_is_refused(self):
+        response, _made = self._create_with_a_share(
+            {'type': 'share', 'source': 'share-1'}, owner='someone-else')
+
+        self.assertEqual(400, response.status_int)
+
+    def test_a_share_with_no_export_is_refused(self):
+        response, _made = self._create_with_a_share(
+            {'type': 'share', 'source': 'share-1'}, exports=[])
+
+        self.assertEqual(400, response.status_int)
+
+    def test_a_share_takes_only_what_applies_to_one(self):
+        for mount in ({'type': 'share'},
+                      {'type': 'share', 'source': 's', 'size': '5'},
+                      {'type': 'share', 'source': 's', 'read_bps': 1000},
+                      {'type': 'share', 'source': 's', 'mode': '0600'},
+                      {'type': 'share', 'source': 's',
+                       'attach_at_start': True},
+                      {'type': 'share', 'source': 's',
+                       'volume_type': 'fast'}):
+            response, _made = self._create_with_a_share(mount)
+            self.assertEqual(400, response.status_int, mount)
+
+    def test_a_container_without_a_share_asks_for_no_such_host(self):
+        response, made = self._create_with_a_share(
+            {'type': 'bind', 'source': 'aGk='})
+
+        self.assertEqual(202, response.status_int)
+        self.assertFalse(
+            made.call_args[1]['extra_spec'].get('share_volumes'))
+
     def test_a_volume_attached_at_the_start_may_be_held_at_the_create(self):
         held = mock.Mock(id='given', attachments=[{'server_id': 'other'}],
                          multiattach=False,

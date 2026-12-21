@@ -66,6 +66,7 @@ Related options:
                     "AvailabilityZoneFilter",
                     "ComputeFilter",
                     "RuntimeFilter",
+                    "ShareVolumeFilter",
                     ],
                 help="""
 Filters that the scheduler will use.

@@ -669,3 +669,19 @@ user documentation.
   project. A pull over it waits for another on the host to end. The hosts
   count for themselves, so its ``in_use`` is always 0 as well. A change of
   either takes up to 30 seconds to reach a host.
+
+1.77
+----
+
+  A mount of a container can be a share: ``{"type": "share", "source":
+  <the ID of a Manila share>, "destination": <path>}``, with ``read_only``
+  if it is to be. The share has to be one of the project, and is mounted
+  from where Manila says it is exported. It is the same files in every
+  container that mounts it, on whichever hosts they run.
+
+  The container's own virtual machine mounts the share, so it has to run
+  under a runtime that has one, on a host that is set up for it. A request
+  that no host can serve is refused as one with no valid host is. ``size``,
+  ``volume_type``, ``attach_at_start``, the I/O limits and the ``mode``,
+  ``uid`` and ``gid`` of a file do not apply to a share and are refused
+  with one. A share is not deleted with its container.
