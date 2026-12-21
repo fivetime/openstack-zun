@@ -89,8 +89,7 @@ class TestCarried(base.TestCase):
 class TestRefused(base.TestCase):
 
     def test_each_option_without_a_cri_field_is_refused_by_name(self):
-        for field, value in (('extra_hosts', ['db:10.0.0.5']),
-                             ('ulimits', [{'name': 'nofile', 'soft': 1,
+        for field, value in (('ulimits', [{'name': 'nofile', 'soft': 1,
                                            'hard': 2}]),
                              ('shm_size', 64),
                              ('init', True),
@@ -99,6 +98,11 @@ class TestRefused(base.TestCase):
                 exception.Invalid, cri_driver._refuse_what_cri_cannot_carry,
                 _container(**{field: value}))
             self.assertIn(field, str(error))
+
+    def test_extra_hosts_are_not_refused(self):
+        # They are written into the hosts file made for the sandbox.
+        cri_driver._refuse_what_cri_cannot_carry(
+            _container(extra_hosts=['db:10.0.0.5']))
 
     def test_a_named_group_is_refused_rather_than_dropped(self):
         error = self.assertRaises(

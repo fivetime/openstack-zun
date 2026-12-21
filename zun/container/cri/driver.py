@@ -445,11 +445,10 @@ def _apply_user(container, kwargs):
 
 #: API 1.53 create options the runtime interface has no field for, with
 #: why. Refused at create rather than dropped: a container that asked for
-#: an /etc/hosts entry, a limit or an init and quietly ran without it has
-#: nothing to tell it so.
+#: a limit or an init and quietly ran without it has nothing to tell it
+#: so. (extra_hosts has none either, and is written into the hosts file
+#: the driver makes for the sandbox.)
 _NO_CRI_FIELD = (
-    ('extra_hosts', 'the runtime interface has no hosts entries; the '
-                    'kubelet writes /etc/hosts itself'),
     ('ulimits', 'the runtime interface has no resource limits of this '
                 'kind'),
     ('shm_size', 'the runtime interface has no /dev/shm size'),
@@ -2156,9 +2155,13 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
             return
         # A failure is raised rather than passed over: going on would give
         # this container the node's own file.
-        path = hostsfile.write(
-            CONF.cri_hosts_root, subject.uuid, _sandbox_hostname(subject),
-            hostsfile.own_addresses(subject.addresses))
+        try:
+            path = hostsfile.write(
+                CONF.cri_hosts_root, subject.uuid, _sandbox_hostname(subject),
+                hostsfile.own_addresses(subject.addresses),
+                _asked(subject, 'extra_hosts'))
+        except ValueError as e:
+            raise exception.Invalid(_('--add-host: %s') % e)
         mounts.append(api_pb2.Mount(container_path=hostsfile.CONTAINER_PATH,
                                     host_path=path, readonly=readonly))
 

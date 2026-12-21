@@ -20,6 +20,7 @@ It does not mount that copy over a mount the container already has for the path
 gives each pod.
 """
 
+import ipaddress
 import os
 import re
 import tempfile
@@ -57,15 +58,39 @@ def own_addresses(addresses):
     return found
 
 
-def render(hostname, addresses):
+def extra(entries):
+    """`--add-host` entries as (address, name) pairs.
+
+    Raises ValueError for one that is not a name and an address: what is
+    written here is a file every program in the container trusts, and a
+    line break in an entry would be a line of somebody else's choosing.
+    `host-gateway` is docker's word for its own host, and there is no
+    such address to give a container in a machine of its own.
+    """
+    pairs = []
+    for entry in entries or []:
+        name, sep, address = str(entry).partition(':')
+        try:
+            if not sep or not _NAME.match(name):
+                raise ValueError(entry)
+            address = str(ipaddress.ip_address(address.strip('[]')))
+        except ValueError:
+            raise ValueError(
+                '"%s" is not a host name and an address' % entry)
+        pairs.append((address, name))
+    return pairs
+
+
+def render(hostname, addresses, extra_hosts=None):
     """The file's text. A name that could not be a host name is left out."""
     lines = [_BASE]
     if isinstance(hostname, str) and _NAME.match(hostname):
         lines += ['%s\t%s\n' % (addr, hostname) for addr in addresses]
+    lines += ['%s\t%s\n' % pair for pair in extra(extra_hosts)]
     return ''.join(lines)
 
 
-def write(root, uuid, hostname, addresses):
+def write(root, uuid, hostname, addresses, extra_hosts=None):
     """Make the sandbox's file, and return the path to mount.
 
     Left alone if it already says this: a rebuild makes the containers again
@@ -73,7 +98,7 @@ def write(root, uuid, hostname, addresses):
     leave them with a different file from the ones made after it.
     """
     path = _path(root, uuid)
-    content = render(hostname, addresses)
+    content = render(hostname, addresses, extra_hosts)
     try:
         with open(path) as fd:
             if fd.read() == content:

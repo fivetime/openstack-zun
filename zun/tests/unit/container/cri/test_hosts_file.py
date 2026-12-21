@@ -158,3 +158,25 @@ class ContainerConfigTest(base.TestCase):
 
         self.assertEqual(['/etc/hosts'],
                          [m.container_path for m in config.mounts])
+
+
+class TestExtraHosts(base.BaseTestCase):
+    """`docker run --add-host name:address`."""
+
+    def test_each_is_a_line_of_the_file(self):
+        text = hostsfile.render('web', ['10.0.0.5'],
+                                ['db:10.0.0.9', 'v6:fd00::1'])
+        self.assertIn('10.0.0.5\tweb\n', text)
+        self.assertIn('10.0.0.9\tdb\n', text)
+        self.assertIn('fd00::1\tv6\n', text)
+
+    def test_what_is_not_a_name_and_an_address_is_refused(self):
+        for entry in ('db', 'db:', ':10.0.0.9', 'db:not-an-address',
+                      'd b:10.0.0.9', 'db:10.0.0.9\n1.2.3.4 evil',
+                      'db:host-gateway'):
+            self.assertRaises(ValueError, hostsfile.extra, [entry])
+
+    def test_none_asked_is_none(self):
+        self.assertEqual([], hostsfile.extra(None))
+        self.assertEqual(hostsfile.render('web', ['10.0.0.5']),
+                         hostsfile.render('web', ['10.0.0.5'], []))
