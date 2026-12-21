@@ -855,9 +855,29 @@ class Manager(periodic_task.PeriodicTasks):
                     if container.status == consts.RUNNING:
                         container.started_at = timeutils.utcnow()
                 elif isinstance(container, objects.Container):
-                    container = self.driver.create(context, container, image,
-                                                   requested_networks,
-                                                   requested_volumes)
+                    try:
+                        container = self.driver.create(
+                            context, container, image, requested_networks,
+                            requested_volumes)
+                    except exception.DockerError as e:
+                        if (builder.pulls_own_images or
+                                not self._image_is_gone(e)):
+                            raise
+                        # ⚠️ Between its pull and this, the image is on the
+                        # node with no container to its name, and whatever
+                        # collects unused images there may take it. Once:
+                        # a second time is not that.
+                        LOG.warning('The image of container %(uuid)s was '
+                                    'gone from the node by the time it was '
+                                    'to be created; pulling it again: '
+                                    '%(err)s',
+                                    {'uuid': container.uuid, 'err': e})
+                        image, _loaded = self._pull_image(
+                            context, container, builder, repo, tag,
+                            image_pull_policy)
+                        container = self.driver.create(
+                            context, container, image, requested_networks,
+                            requested_volumes)
                 return container
             except exception.DockerError as e:
                 with excutils.save_and_reraise_exception():
@@ -875,6 +895,11 @@ class Manager(periodic_task.PeriodicTasks):
                         context, container,
                         reasons.for_tenant(e, reasons.NOT_CREATED),
                         unset_host=True)
+
+    @staticmethod
+    def _image_is_gone(error):
+        """Whether the runtime refused a create for want of the image."""
+        return 'no such image' in str(error).lower()
 
     @wrap_container_event(prefix='compute')
     def _do_container_create(self, context, container, requested_networks,
