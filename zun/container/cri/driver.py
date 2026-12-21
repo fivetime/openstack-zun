@@ -1550,17 +1550,35 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
         neutron_api = neutron.NeutronAPI(context)
         security_group_ids = utils.get_security_group_ids(
             context, capsule.security_groups, project_id=capsule.project_id)
-        # TODO(hongbin): handle multiple nics
-        requested_network = requested_networks[0]
-        network_id = requested_network['network']
-        addresses, port = neutron_api.create_or_update_port(
-            capsule, network_id, requested_network, consts.DEVICE_OWNER_ZUN,
-            security_group_ids, set_binding_host=True)
-        capsule.addresses = {network_id: addresses}
+        names = [requested['network'] for requested in requested_networks]
+        if len(set(names)) != len(names):
+            raise exception.Invalid(_(
+                'A network can be given to a container only once'))
+        # The first is the default interface, with the default route and
+        # the resolver. Each one after it is an interface of its own, named
+        # in the order asked for. On the record as each port is made: what
+        # releases the ports of a create that failed reads the addresses.
+        ports = []
+        capsule.addresses = {}
+        for requested_network in requested_networks:
+            network_id = requested_network['network']
+            addresses, port = neutron_api.create_or_update_port(
+                capsule, network_id, requested_network,
+                consts.DEVICE_OWNER_ZUN, security_group_ids,
+                set_binding_host=True)
+            capsule.addresses = dict(capsule.addresses,
+                                     **{network_id: addresses})
+            ports.append(port)
 
         neutron_api = neutron.NeutronAPI(zun_context.get_admin_context())
-        vif_obj, subnets = self._vif_of_port(neutron_api, port)
+        vif_obj, subnets = self._vif_of_port(neutron_api, ports[0])
         state = objects.vif.VIFState(default_vif=vif_obj)
+        further = {}
+        for index, port in enumerate(ports[1:], 1):
+            further['eth%d' % index], _subnets = self._vif_of_port(
+                neutron_api, port)
+        if further:
+            state.additional_vifs = further
         if storage_port:
             # Not in the capsule's addresses: those are the tenant's, and
             # this is neither theirs nor theirs to see.
@@ -1569,7 +1587,8 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
                                                           storage_port)
             else:
                 storage_vif = storage_port
-            state.additional_vifs = {storage_network.IFNAME: storage_vif}
+            state.additional_vifs = dict(
+                further, **{storage_network.IFNAME: storage_vif})
         state_dict = state.obj_to_primitive()
         capsule.cni_metadata = {consts.CNI_METADATA_VIF: state_dict}
         capsule.save(context)
