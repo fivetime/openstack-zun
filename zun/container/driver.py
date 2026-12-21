@@ -238,6 +238,13 @@ class BaseDriver(object):
     #: plugged into it.
     releases_volumes_of_stopped = False
 
+    def part_from_volumes(self, context, container):
+        """Take a stopped container's volumes out of whatever still has them.
+
+        Before they are let go. Nothing has them once the container has
+        stopped, unless a driver says otherwise.
+        """
+
     def uses_block_passthrough(self, container, volume_mapping):
         """Whether this volume goes to this container as a block device.
 

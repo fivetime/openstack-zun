@@ -4722,7 +4722,8 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
             raise exception.ZunException(_(
                 'Container %s was never created on this host') % container.uuid)
         rebuilt = False
-        if self._sandbox_is_behind(container):
+        if (self._sandbox_is_behind(container) or
+                self._sandbox_was_put_away(container)):
             self._move_to_a_new_sandbox(context, container)
             # Said when what it wrote could not be taken along.
             rebuilt = container.status_reason == self.REBUILT_REASON
@@ -4751,6 +4752,41 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
             # describes the container that is running now.
             container.status_reason = None
         return container
+
+    #: The sandbox of a stopped container is a machine that goes on
+    #: running with the container's volumes plugged in, so it is put away
+    #: before they are let go (part_from_volumes) and the start makes
+    #: another.
+    releases_volumes_of_stopped = True
+
+    def part_from_volumes(self, context, container):
+        """Stop the sandbox of a stopped container, which unplugs them.
+
+        Stopped and not removed: it holds what the container wrote, which
+        the next start carries into the sandbox it makes
+        (_move_to_a_new_sandbox). Its ports stay the container's, so the
+        addresses do.
+        """
+        sandbox = self._sandbox_of(container)
+        if sandbox is None:
+            return
+        try:
+            self.runtime_stub.StopPodSandbox(
+                api_pb2.StopPodSandboxRequest(pod_sandbox_id=sandbox))
+        except grpc.RpcError as e:
+            if e.code() != grpc.StatusCode.NOT_FOUND:
+                raise
+        LOG.info('Sandbox %(id)s of stopped container %(uuid)s was stopped '
+                 'for its volumes to be let go; the start makes another',
+                 {'id': sandbox, 'uuid': container.uuid})
+
+    def _sandbox_was_put_away(self, container):
+        """Whether the container has a sandbox that no longer runs.
+
+        One with no sandbox at all is not for the start to make whole.
+        """
+        sandbox = self._sandbox_of(container)
+        return sandbox is not None and not self._sandbox_alive(sandbox)
 
     def _left_for_the_start(self, context, container):
         """Whether a volume attached since the create is not in what was made.

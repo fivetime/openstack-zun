@@ -43,6 +43,11 @@ class RebuildIsVisibleTest(base.TestCase):
         super(RebuildIsVisibleTest, self).setUp()
         self.driver = cri_driver.CriDriver.__new__(cri_driver.CriDriver)
         self.driver.runtime_stub = mock.Mock()
+        # Its sandbox runs: one that was put away is made again by the start.
+        patcher = mock.patch.object(self.driver, '_sandbox_was_put_away',
+                                    return_value=False)
+        patcher.start()
+        self.addCleanup(patcher.stop)
         self.container = mock.Mock(uuid='u-1', container_id='old-id',
                                    status_reason='an older failure')
         # The start looks for volumes attached since the create.

@@ -77,7 +77,7 @@ Zun 容器),§4.11 以后大部分 container 侧的改动是为它做的。
   这是**宿主机挂载**的路径。`[volume] guest_volume_runtimes` 列出的运行时下由胶囊自己的
   VM 挂载,按项目授权,开 `storage_tls` 后按证书身份授权,见 §七 2026-12-13、12-14 两条
   (测试床已通过,⚠️ 未上生产)。
-- **容器停下后放开"启动时才挂"的卷**(2026-12-21,只有 Docker 驱动):mounts 带 `attach_at_start`(API 1.72)的 Cinder 卷,
+- **容器停下后放开"启动时才挂"的卷**(2026-12-21,Docker 和 CRI 驱动):mounts 带 `attach_at_start`(API 1.72)的 Cinder 卷,
   容器 stop 之后(或没有重启策略的容器自己退出、节点事件监听发现它停了之后)节点把卷卸掉、从 Cinder 解除、清空映射的
   `connection_info`,映射保留——回到"等下一次启动"的状态,下次 start 走原有的 `_attach_volumes_at_start`。和 docker 一致
   (moby `daemon/start.go` Cleanup:容器每次退出都 Unmount 卷,启动再 Mount;卷的"引用"到容器删除才释放)。
@@ -88,8 +88,17 @@ Zun 容器),§4.11 以后大部分 container 侧的改动是为它做的。
   - 放不开(设备还被 VMM 开着超时等)只记 WARNING,停止照常成功,卷保持挂着,下次停止再试。
   - 没带 `attach_at_start` 的卷(API 直接创建的容器、胶囊)行为不变。停止期间卷在 Cinder 里是 available,
     调用方要自己防止它被删(DaaS 网关按自己的记录拒绝 `docker volume rm`)。
-  - ⚠️ **CRI 驱动没做**(`releases_volumes_of_stopped = False`):普通容器停止后沙箱 VM 还在跑,卷还插在 VM 里,
-    而且退出的容器要留着给下次启动搬可写层。要做得先解决"VM 运行中拔卷"或"停止时把可写层另存后删掉旧容器"。
+  - **CRI 驱动**(同日补上):普通容器停止后沙箱(Kata VM)还在跑,卷还插在 VM 里。所以放卷之前驱动先
+    `StopPodSandbox`(`part_from_volumes`;只停不删——停着的沙箱还留着容器写过的东西),卷随 VM 关掉而拔出,再解除。
+    下次 start 发现沙箱不在运行,走已有的 `_move_to_a_new_sandbox`:用原来的 Neutron 端口建新沙箱(地址不变)、
+    带卷建容器、把旧容器的可写层搬过去、删旧沙箱。代价:这种容器停止后再启动要多等一次 VM 启动;停止期间不占 VM。
+    没有带 `attach_at_start` 直通卷的容器不变(停止后沙箱照旧留着)。
+  - CRI 没有运行时事件可听,容器自己退出是周期同步(`sync_container_state`,默认 60 秒)发现的:每个停着的容器在
+    它停着期间被看一次(`_release_those_found_stopped`),不靠"状态变化"判断——查询请求也会把记录更新成 Stopped,
+    变化常常不是同步看到的。Docker 驱动下这一遍是空操作(事件已经处理过)。
+  - 测试床实测(node-04,kata-iso,经 DaaS 网关用 docker 客户端):停止→卷给新容器用→删新容器→原容器再启动,
+    卷里的文件、可写层、地址都在;写 300MB 不 sync 立即停止再启动两轮 sha256 一致;停止状态下 `docker volume rm` 被拒;
+    自己退出的容器约一分钟内放开,再启动后卷和可写层都在。没测:多网卡容器、带重启策略的容器、胶囊(不走这段代码)。
 - **新接口通告自己的地址**(`cni/announce.py`,2026-12-21):CNI 配完地址后从沙箱的网络命名空间
   用接口自己的 MAC 发免费 ARP(IPv6 发 unsolicited NA),在 0/1/3 秒各发一次,后台线程,失败只记日志。
   Neutron 会把刚释放的地址马上分给下一个端口,邻居还记着旧 MAC,新沙箱头 5~15 秒被对端"找不到"

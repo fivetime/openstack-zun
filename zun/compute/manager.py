@@ -1151,6 +1151,17 @@ class Manager(periodic_task.PeriodicTasks):
                         '%(uuid)s: %(err)s',
                         {'uuid': container.uuid, 'err': e})
             return
+        volmaps = [v for v in volmaps
+                   if self._to_release(context, driver, container, v)]
+        if not volmaps:
+            return
+        try:
+            driver.part_from_volumes(context, container)
+        except Exception as e:
+            LOG.warning('The volumes of stopped container %(uuid)s stay '
+                        'attached to it: %(err)s',
+                        {'uuid': container.uuid, 'err': e})
+            return
         for volmap in volmaps:
             try:
                 self._release_volume(context, driver, container, volmap)
@@ -1160,17 +1171,18 @@ class Manager(periodic_task.PeriodicTasks):
                             {'volume': volmap.cinder_volume_id,
                              'uuid': container.uuid, 'err': e})
 
-    def _release_volume(self, context, driver, container, volmap):
+    @staticmethod
+    def _to_release(context, driver, container, volmap):
         # ⚠️ Only one handed to the VM as a device. One the node mounted is
         # bound into the container from a directory dockerd makes again when
         # it is missing: unmounted, the next start that did not mount it
         # first would have the workload write to the node. A device's bind
         # source is refused by dockerd when it is gone.
-        if not driver.uses_block_passthrough(container, volmap):
-            return
-        if objects.VolumeMapping.count(
-                context, volume_id=volmap.volume_id) != 1:
-            return
+        return (driver.uses_block_passthrough(container, volmap) and
+                objects.VolumeMapping.count(
+                    context, volume_id=volmap.volume_id) == 1)
+
+    def _release_volume(self, context, driver, container, volmap):
         LOG.info('Detaching volume %(volume)s from %(host)s: %(uuid)s has '
                  'stopped, and attaches it when it starts',
                  {'volume': volmap.cinder_volume_id, 'host': CONF.host,
@@ -1196,6 +1208,27 @@ class Manager(periodic_task.PeriodicTasks):
             self._release_volumes_of_stopped(context, container)
 
         release()
+
+    def _release_those_found_stopped(self, context, containers):
+        """The same for those a look at the runtime finds stopped.
+
+        Which is how the end of a container is learnt under a driver with
+        no events to listen to. Each is looked at once for as long as it
+        stays stopped, and not by its change of status: whoever asks after
+        a container has its record brought up to date, so the change is as
+        often seen there as here.
+        """
+        seen = getattr(self, '_seen_stopped', set())
+        stopped = {c.uuid for c in containers
+                   if getattr(c, 'status', None) == consts.STOPPED}
+        self._seen_stopped = stopped
+        for uuid in stopped - seen:
+            try:
+                self._release_after_exit(context, uuid)
+            except Exception as e:
+                LOG.warning('Could not look at the volumes of container '
+                            '%(uuid)s, found stopped: %(err)s',
+                            {'uuid': uuid, 'err': e})
 
     @staticmethod
     def _may_be_started_by_the_runtime(container):
@@ -3234,6 +3267,7 @@ class Manager(periodic_task.PeriodicTasks):
         if isinstance(self.driver, driver_module.ContainerDriver):
             containers = objects.Container.list_by_host(ctx, self.host)
             self.driver.update_containers_states(ctx, containers, self)
+            self._release_those_found_stopped(ctx, containers)
         # By the capsule driver. ⚠️ Given to the container driver, as they
         # were, on a host where the two differ: docker knows nothing of a CRI
         # capsule, finds none of its ids and does nothing, so no exit was

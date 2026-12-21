@@ -49,7 +49,7 @@ class TestReleased(base.TestCase):
         self.container = objects.Container(
             self.context, **utils.get_test_container(status='Running'))
         for name in ('detach_volume', 'stop', 'uses_block_passthrough',
-                     'show'):
+                     'show', 'part_from_volumes'):
             p = mock.patch.object(FakeDriver, name, create=True)
             setattr(self, name, p.start())
             self.addCleanup(p.stop)
@@ -97,6 +97,37 @@ class TestReleased(base.TestCase):
         volmap.save.assert_called_once()
         volmap.destroy.assert_not_called()
         self.assertTrue(at_start.waiting(volmap))
+
+    def test_the_driver_parts_the_container_from_them_first(self):
+        # Where the machine outlives the container, the device is still
+        # plugged into it until the driver has put the machine away.
+        order = []
+        self.part_from_volumes.side_effect = (
+            lambda *a: order.append('part'))
+        self.detach_volume.side_effect = (
+            lambda *a: order.append('detach'))
+
+        self._stop(_volmap(), _volmap())
+
+        self.assertEqual(['part', 'detach', 'detach'], order)
+        self.part_from_volumes.assert_called_once_with(
+            mock.ANY, self.container)
+
+    def test_a_container_with_none_to_let_go_is_left_as_it_stopped(self):
+        self._stop(_volmap(waits=False), _volmap(connected=False))
+
+        self.part_from_volumes.assert_not_called()
+
+    def test_one_the_driver_could_not_part_from_keeps_them(self):
+        self.part_from_volumes.side_effect = Exception('sandbox would not')
+        volmap = _volmap()
+
+        self._stop(volmap)
+
+        self.detach_volume.assert_not_called()
+        self.assertIsNotNone(volmap.connection_info)
+        self.assertEqual(consts.STOPPED, self.container.status)
+        self.assertFalse(hasattr(self, 'failed'))
 
     def test_only_one_that_was_attached_at_a_start(self):
         self._stop(_volmap(waits=False), _volmap(connected=False))
@@ -213,3 +244,64 @@ class TestTheWatchSaysSo(base.TestCase):
         self.ended.side_effect = Exception('boom')
 
         self._die(consts.STOPPED)
+
+
+class TestFoundStoppedByTheSweep(base.TestCase):
+    """A driver with no events to listen to learns of an exit by looking."""
+
+    def setUp(self):
+        super(TestFoundStoppedByTheSweep, self).setUp()
+        zun.conf.CONF.set_override('container_driver', 'fake')
+        zun.conf.CONF.set_override('capsule_driver', 'fake')
+        p = mock.patch('zun.scheduler.client.report.SchedulerReportClient')
+        p.start()
+        self.addCleanup(p.stop)
+        self.manager = manager.Manager()
+        self.ran = mock.Mock(uuid='ran', status=consts.RUNNING)
+        self.was = mock.Mock(uuid='was', status=consts.STOPPED)
+        self.runs = mock.Mock(uuid='runs', status=consts.RUNNING)
+
+    def _sweep(self, look=None, failing=None):
+        with mock.patch.object(objects.Capsule, 'list_by_host',
+                               return_value=[]), \
+                mock.patch.object(objects.Container, 'list_by_host',
+                                  return_value=[self.ran, self.was,
+                                                self.runs]), \
+                mock.patch.object(FakeDriver, 'update_containers_states',
+                                  create=True, side_effect=look), \
+                mock.patch.object(self.manager, '_release_after_exit',
+                                  side_effect=failing) as m:
+            self.manager.sync_container_state(self.context)
+        return sorted(c[0][1] for c in m.call_args_list)
+
+    def _exits(self, context, containers, manager):
+        self.ran.status = consts.STOPPED
+
+    def test_one_it_finds_stopped_is_looked_at_for_its_volumes(self):
+        self.assertEqual(['was'], self._sweep())
+        self.assertEqual(['ran'], self._sweep(self._exits))
+
+    def test_once_for_as_long_as_it_stays_stopped(self):
+        self._sweep(self._exits)
+
+        self.assertEqual([], self._sweep())
+
+    def test_and_again_when_it_has_run_since(self):
+        self._sweep(self._exits)
+        self.ran.status = consts.RUNNING
+        self._sweep()
+
+        self.assertEqual(['ran'], self._sweep(self._exits))
+
+    def test_not_by_the_change_which_another_may_have_recorded(self):
+        # Asking after a container brings its record up to date.
+        self._sweep()
+        self.ran.status = consts.STOPPED
+
+        self.assertEqual(['ran'], self._sweep())
+
+    def test_one_whose_release_failed_does_not_end_the_sweep(self):
+        with mock.patch.object(manager.LOG, 'warning'):
+            looked = self._sweep(self._exits, failing=Exception('x'))
+
+        self.assertEqual(['ran', 'was'], looked)
