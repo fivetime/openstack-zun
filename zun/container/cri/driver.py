@@ -1596,10 +1596,13 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
         # A container of its own keeps no record: its healthcheck is what its
         # owner asked for, and is shown as such.
         is_member = container is not capsule
+        runtime = (container.runtime or capsule.runtime or
+                   CONF.container_runtime)
         if is_member:
-            image = self._pull_member_image(context, container)
+            image = self._pull_member_image(context, container,
+                                            runtime=runtime)
         else:
-            image = self._pull_image(context, container)
+            image = self._pull_image(context, container, runtime=runtime)
         # A pull cannot be interrupted, and can be what a delete came in
         # during. Starting the container now would run what nobody wants any
         # more, on a capsule about to be billed for having started.
@@ -1912,12 +1915,13 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
             raise exception.InvalidValue(
                 _('since must be an epoch second or an ISO 8601 time'))
 
-    def _pull_image(self, context, container, on_found=None):
+    def _pull_image(self, context, container, on_found=None, runtime=None):
         """Pull a container's image. Returns what the node knows it by.
 
         Through the tenant's project in Harbor, when there is one.
         on_found: called before the pull, with whether the tenant has the
         image already.
+        runtime: the one the container is to run under (see _pull_handler).
         """
         on_found = on_found or (lambda present: None)
         try:
@@ -1926,7 +1930,7 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
                 ref, auth = container.image, self._pull_auth(container)
                 on_found(False)
                 with image_guard.pulling(self, container.project_id, ref):
-                    self._pull_image_ref(ref, auth)
+                    self._pull_image_ref(ref, auth, runtime)
                 return ref
             with images.locate(
                     container, image_cache.registry_of(container)) as found:
@@ -1935,7 +1939,7 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
                                          found.ref, found.size):
                     self._pull_image_ref(found.ref, api_pb2.AuthConfig(
                         username=found.username, password=found.password,
-                        server_address='https://' + found.host))
+                        server_address='https://' + found.host), runtime)
             return found.ref
         except (exception.ImageNotFound, exception.ImagePullRefused):
             raise
@@ -1947,7 +1951,7 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
                 _('failed to pull image %(ref)s: %(err)s')
                 % {'ref': container.image, 'err': e}) from e
 
-    def _pull_member_image(self, context, member):
+    def _pull_member_image(self, context, member, runtime=None):
         """Pull a capsule member's image, and record how that went.
 
         Returns what the node knows the image by.
@@ -1970,7 +1974,7 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
         _note_lifecycle(member, restart=True)
         try:
             ref = self._pull_image(context, member,
-                                   on_found=on_found)
+                                   on_found=on_found, runtime=runtime)
         except Exception as e:
             if present is None and (
                     member.image_pull_policy or '').lower() != 'never':
@@ -2098,10 +2102,39 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
             # of a bare name. It keeps the credential from a mirror.
             server_address='https://' + utils.registry_host(registry.domain))
 
-    def _pull_image_ref(self, ref, auth=None):
+    def _pull_handler(self, runtime=None):
+        """The runtime handler to name in a pull, or '' to name none.
+
+        ⚠️ A runtime can have a snapshotter of its own, and a pull that
+        does not say which runtime the image is for unpacks it into the
+        default one. The runtime then unpacks it again as the container is
+        made, and on that path containerd can lose what a layer deletes:
+        measured with the erofs snapshotter and the walking differ, where
+        a file a later layer removed was back in the container, and
+        nothing said so.
+
+        Named only when the runtime reports it. containerd refuses a pull
+        that names a handler it does not have, and one that reports none
+        is left to do what it always did.
+        """
+        name = runtime or CONF.container_runtime
+        if not name:
+            return ''
+        try:
+            status = self.runtime_stub.Status(api_pb2.StatusRequest())
+        except grpc.RpcError as e:
+            LOG.debug('Could not ask for the runtime handlers before a '
+                      'pull: %s', e)
+            return ''
+        reported = {h.name for h in status.runtime_handlers}
+        return name if name in reported else ''
+
+    def _pull_image_ref(self, ref, auth=None, runtime=None):
         response = self.image_stub.PullImage(
-            api_pb2.PullImageRequest(image=api_pb2.ImageSpec(image=ref),
-                                     auth=auth))
+            api_pb2.PullImageRequest(
+                image=api_pb2.ImageSpec(
+                    image=ref, runtime_handler=self._pull_handler(runtime)),
+                auth=auth))
         LOG.debug("image is pulled: %s", response)
 
     def _probe_helper_mount(self, container):

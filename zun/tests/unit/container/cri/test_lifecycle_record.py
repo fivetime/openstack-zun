@@ -49,6 +49,8 @@ class LifecycleRecordTest(base.TestCase):
         self.addCleanup(p.stop)
         self.driver = cri_driver.CriDriver.__new__(cri_driver.CriDriver)
         self.driver.runtime_stub = mock.Mock()
+        self.driver.runtime_stub.Status.return_value = (
+            api_pb2.StatusResponse())
         self.driver.runtime_stub.CreateContainer.return_value = (
             api_pb2.CreateContainerResponse(container_id='new'))
         self.driver.image_stub = mock.Mock()
