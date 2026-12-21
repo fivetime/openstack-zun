@@ -77,6 +77,7 @@ from zun.volume import storage_link
 from zun.volume import storage_network
 from zun.volume import storage_tls
 from zun.websocket import log_follow
+from zun.websocket import sizes
 
 
 CONF = zun.conf.CONF
@@ -3080,7 +3081,15 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
                                        session.get('workdir'))
         url = self._streaming_exec_url(container, command, stdin=stdin,
                                        tty=tty)
-        return {'kind': 'cri', 'url': url, 'exec_id': None}
+        if not tty:
+            return {'kind': 'cri', 'url': url, 'exec_id': None}
+        # The runtime names no exec; one is named here for the size of
+        # its terminal to be left under: see execute_resize.
+        # Shaped as docker's are: the API takes no other.
+        exec_id = (uuidutils.generate_uuid(dashed=False)
+                   + uuidutils.generate_uuid(dashed=False))
+        return {'kind': 'cri', 'url': url, 'exec_id': exec_id,
+                'size_key': exec_id}
 
     #: What a command given an environment or a directory is run by. The
     #: runtime's exec takes a command and nothing else, so a shell sets
@@ -3132,16 +3141,17 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
         return exec_id
 
     def execute_resize(self, exec_id, height, width):
-        """Not a call here: see _create_streaming_exec.
+        """Leave the size for the exec's session to pass on.
 
-        A terminal resize travels on the exec stream itself, which the runtime
-        reads and applies. Answering with an error rather than silently doing
-        nothing, because a caller reaching this has a resize that would
-        otherwise be lost with no sign of it.
+        A terminal's size travels on the exec's stream, which a
+        zun-wsproxy process on this node holds; docker's clients set it
+        with a call of their own, which comes here: see sizes.
         """
-        raise exception.OperationNotSupported(message=_(
-            'a terminal resize travels on the exec stream and needs no '
-            'separate call'))
+        try:
+            sizes.tell(sizes.root(CONF.cri_log_root), exec_id,
+                       height, width)
+        except ValueError as e:
+            raise exception.Invalid(_('Cannot size that terminal: %s') % e)
 
     def execute_detached(self, exec_id):
         """docker's `exec -d`: not something this runtime can do.
@@ -4557,6 +4567,7 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
         self._delete_neutron_ports(context, container)
         logfiles.remove(CONF.cri_log_root, container.uuid)
         hostsfile.remove(CONF.cri_hosts_root, container.uuid)
+        sizes.forget(sizes.root(CONF.cri_log_root), container.uuid)
 
     def start(self, context, container):
         if not container.container_id:
@@ -5201,17 +5212,23 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
         return container
 
     def resize(self, context, container, height, weight):
-        """Not available here, and not a gap that can be filled.
+        """Leave the size for the container's session to pass on.
 
-        A tty's size travels inside the stream -- the fifth channel of the
-        protocol the runtime's streaming server speaks -- and an interactive
-        session resizes that way today. What has no equivalent is resizing
-        from outside the stream: this is a separate request that cannot reach
-        an already-open one, and the runtime offers no call for it.
+        As for an exec: the size travels inside the session, and is set
+        from outside one by docker's clients. A terminal nobody is
+        attached to has nobody to draw for, and is sized when somebody
+        is.
         """
-        raise exception.Invalid(_(
-            'This runtime carries the terminal size inside the session, so it '
-            'cannot be set from outside one'))
+        try:
+            sizes.tell(sizes.root(CONF.cri_log_root), container.uuid,
+                       height, weight)
+        except ValueError as e:
+            raise exception.Invalid(_('Cannot size that terminal: %s') % e)
+        return container
+
+    def resize_at_start(self, context, container, height, width):
+        """The same, for `docker run -it`: it sizes before it starts."""
+        self.resize(context, container, height, width)
 
     def network_attach(self, context, container, requested_network):
         raise exception.Invalid(_(
@@ -5832,7 +5849,8 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
         return {'kind': 'cri-attach',
                 'uuid': container.uuid,
                 'tty': bool(container.tty),
-                'offset': 0 if logs else log_follow.size(path)}
+                'offset': 0 if logs else log_follow.size(path),
+                'size_key': container.uuid if container.tty else None}
 
     def pull_image(self, context, repo, tag, image_pull_policy='always',
                    driver_name=None, registry=None):

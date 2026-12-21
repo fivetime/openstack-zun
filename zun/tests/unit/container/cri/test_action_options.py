@@ -129,6 +129,67 @@ class TestCriActionOptions(base.TestCase):
     def test_exec_detached_is_refused(self):
         self.assertRaises(exception.Invalid, self.drv.execute_detached, 'e')
 
+    def test_a_streamed_exec_takes_a_terminal_and_its_setting(self):
+        self.drv.runtime_stub.Exec.return_value = mock.Mock(url='http://u')
+
+        target = self.drv.execute_create_stream(
+            mock.Mock(), self.container, ['env'], True, tty=True,
+            environment={'A': 'b c;$x'}, workdir='/srv')
+
+        request = self.drv.runtime_stub.Exec.call_args[0][0]
+        self.assertTrue(request.tty)
+        self.assertFalse(request.stderr)
+        self.assertEqual(
+            ['/bin/sh', '-c',
+             "export A='b c;$x'; cd /srv && exec \"$@\"", 'sh', 'env'],
+            list(request.cmd))
+        # Named, for its terminal's size to be left under.
+        self.assertEqual(target['exec_id'], target['size_key'])
+        self.assertTrue(target['exec_id'])
+
+    def test_a_streamed_exec_without_options_is_the_command_alone(self):
+        self.drv.runtime_stub.Exec.return_value = mock.Mock(url='http://u')
+
+        target = self.drv.execute_create_stream(
+            mock.Mock(), self.container, ['id'], False)
+
+        self.assertEqual(['id'], list(
+            self.drv.runtime_stub.Exec.call_args[0][0].cmd))
+        self.assertIsNone(target['exec_id'])
+
+    def test_a_streamed_exec_as_another_user_is_still_refused(self):
+        self.assertRaises(exception.Invalid, self.drv.execute_create_stream,
+                          mock.Mock(), self.container, ['id'], False,
+                          user='1000')
+        self.drv.runtime_stub.Exec.assert_not_called()
+
+    def test_a_command_left_running_holds_none_of_the_execs_output(self):
+        with mock.patch.object(self.drv, '_exec_in_container',
+                               return_value=(0, b'', b'')) as run:
+            self.drv.execute_left_running(mock.Mock(), self.container,
+                                          ['sleep', '300'])
+        self.assertEqual(
+            ['/bin/sh', '-c', '"$@" </dev/null >/dev/null 2>&1 &', 'sh',
+             'sleep', '300'], run.call_args[0][1])
+
+    def test_a_size_set_from_outside_is_left_for_the_session(self):
+        import tempfile
+
+        from zun.websocket import sizes
+        root = tempfile.mkdtemp()
+        self.addCleanup(__import__('shutil').rmtree, root, True)
+        cri_driver.CONF.set_override('cri_log_root', root)
+        self.addCleanup(cri_driver.CONF.clear_override, 'cri_log_root')
+        key = '6f1e2d3c-0000-4000-8000-aabbccddeeff'
+        self.container.uuid = key
+
+        self.drv.execute_resize(key, 41, 133)
+        self.assertEqual((41, 133), sizes.read(sizes.root(root), key))
+        self.drv.resize(mock.Mock(), self.container, 24, 80)
+        self.assertEqual((24, 80), sizes.read(sizes.root(root), key))
+        self.assertRaises(exception.Invalid, self.drv.execute_resize,
+                          '../etc', 1, 1)
+
     def test_put_archive_refuses_to_chown_before_anything_runs(self):
         with mock.patch.object(self.drv, '_run_or_raise') as run:
             self.assertRaises(exception.Invalid, self.drv.put_archive,

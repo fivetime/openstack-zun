@@ -57,6 +57,7 @@ from zun.criapi import api_pb2_grpc
 from zun import objects
 from zun.websocket import channel
 from zun.websocket import log_follow
+from zun.websocket import sizes
 
 CONF = zun.conf.CONF
 LOG = logging.getLogger(__name__)
@@ -231,6 +232,9 @@ class CriExecStream(ExecStream):
         self._waiting = collections.deque()
         # A pair of sockets the writer says "taken" through.
         self._room = None
+        # The key the terminal's size is left under, and the last sent.
+        self._size_key = self.target.get('size_key')
+        self._size_sent = None
 
     def connect(self):
         url = self.target['url']
@@ -288,6 +292,20 @@ class CriExecStream(ExecStream):
                 # Full, which says the same; or closed, and nobody waits.
                 pass
 
+    def _sized(self):
+        """Pass on the terminal's size when it was set from outside.
+
+        The client's own resize frames go through as they are; this is
+        for the clients that set the size with a call of its own, which
+        reaches zun-compute and is left for this session: see sizes.
+        """
+        if not self._size_key:
+            return
+        now = sizes.read(sizes.root(CONF.cri_log_root), self._size_key)
+        if now and now != self._size_sent:
+            self._size_sent = now
+            self._waiting.append(sizes.frame(*now))
+
     def _hand_on(self):
         """Give the runtime's writer what waits for it, as far as it takes.
 
@@ -315,6 +333,8 @@ class CriExecStream(ExecStream):
         backend = self.backend.sock
         status_seen = False
         while True:
+            self._sized()
+            self._hand_on()
             rlist = []
             if self._waiting:
                 # The client is not read while the runtime is behind: it
