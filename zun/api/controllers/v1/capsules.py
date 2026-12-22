@@ -569,6 +569,7 @@ class CapsuleController(base.Controller):
         merged_containers_spec = init_containers_spec + containers_spec
         capsule_need_disk += self._disk_not_in_requests(
             volumes_spec, merged_containers_spec)
+        container_names = set()
         for container_spec in merged_containers_spec:
             # ⚠️ The rule keeps a tenant from running what another one pulled to
             # the node, whose store they all share. With the image cache a
@@ -585,7 +586,8 @@ class CapsuleController(base.Controller):
             container_dict = container_spec
             container_dict['project_id'] = context.project_id
             container_dict['user_id'] = context.user_id
-            name = self._generate_name_for_capsule_container(new_capsule)
+            name = self._generate_name_for_capsule_container(
+                new_capsule, container_names)
             container_dict['name'] = name
 
             if pecan.request.version >= POD_COMMAND_VERSION:
@@ -1007,14 +1009,24 @@ class CapsuleController(base.Controller):
             capsule.destroy(context)
         pecan.response.status = 204
 
-    def _generate_name_for_capsule_container(self, new_capsule):
-        """Generate a random name like: zeta-22-container."""
+    def _generate_name_for_capsule_container(self, new_capsule, taken):
+        """Generate a random name like capsule-web-zeta-22.
+
+        :param taken: the names the capsule's other containers already
+            have; the new one is added to it. The generator has 576 names
+            and a runtime keeps one container per name, so two containers
+            of one capsule that drew the same one left it in Error.
+        """
         name_gen = name_generator.NameGenerator()
-        name = name_gen.generate()
-        if new_capsule.name is None:
-            return 'capsule-' + new_capsule.uuid + '-' + name
+        prefix = 'capsule-' + (new_capsule.name or new_capsule.uuid) + '-'
+        for _attempt in range(100):
+            name = prefix + name_gen.generate()
+            if name not in taken:
+                break
         else:
-            return 'capsule-' + new_capsule.name + '-' + name
+            name = '%s-%d' % (name, len(taken))
+        taken.add(name)
+        return name
 
     def _build_requested_volumes(self, context, volume_spec,
                                  volume_mounts, capsule):
