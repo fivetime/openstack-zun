@@ -488,18 +488,6 @@ def _refuse_what_cri_cannot_carry(container):
             '%(options)s into the container in its place.')
             % {'fields': ', '.join(field for field, _o in missing),
                'options': ', '.join(option for _f, option in missing)})
-    shm = _asked(container, 'shm_size')
-    memory = getattr(container, 'memory', None)
-    memory = (cri_resources._number(memory)
-              if isinstance(memory, (str, int, float)) else 0)
-    if shm and memory and shm > memory:
-        # What is written to /dev/shm is counted as the container's memory
-        # (measured), so a size above the limit is one that can never be
-        # filled: the container is killed on the way there.
-        raise exception.Invalid(_(
-            'shm_size (%(shm)dM) cannot be more than the memory limit '
-            '(%(memory)dM): what is written to /dev/shm counts as the '
-            'container\'s memory.') % {'shm': shm, 'memory': memory})
     _supplemental_groups(container)
     unset = _unset_variables(container)
     if unset:

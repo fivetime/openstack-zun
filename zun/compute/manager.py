@@ -667,6 +667,23 @@ class Manager(periodic_task.PeriodicTasks):
                                      in unenforceable)}
             self._fail_container(context, container, msg, unset_host=True)
             raise exception.Invalid(msg)
+        shm = getattr(container, 'shm_size', None)
+        try:
+            memory = float(container.memory or 0)
+        except (TypeError, ValueError):
+            memory = 0
+        if (isinstance(shm, int) and not isinstance(shm, bool)
+                and memory and shm > memory):
+            # What is written to /dev/shm is counted as the container's
+            # memory (measured, under a VM runtime as on the host), so a
+            # size above the limit is one that can never be filled: the
+            # container is killed on the way there. Both are in MiB.
+            msg = _('--shm-size (%(shm)dM) cannot be more than the memory '
+                    'limit (%(memory)dM): what is written to /dev/shm '
+                    'counts as the container\'s memory.') % {
+                'shm': shm, 'memory': memory}
+            self._fail_container(context, container, msg, unset_host=True)
+            raise exception.Invalid(msg)
         # NOTE(kiennt): Only raise Exception when user passes disk size and
         #               the disk quota feature isn't supported in host.
         if not driver.node_support_disk_quota():

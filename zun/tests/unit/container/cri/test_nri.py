@@ -173,17 +173,6 @@ class TestDriver(_StateFile):
         self.assertEqual([('init', '--init'), ('shm_size', '--shm-size')],
                          asked)
 
-    def test_shm_larger_than_the_memory_limit_is_refused(self):
-        self._hold()
-        error = self.assertRaises(
-            exception.Invalid, cri_driver._refuse_what_cri_cannot_carry,
-            _container(shm_size=1024, memory='512'))
-        self.assertIn('shm_size', str(error))
-
-    def test_shm_without_a_memory_limit_passes(self):
-        self._hold()
-        cri_driver._refuse_what_cri_cannot_carry(_container(shm_size=1024))
-
     def test_shm_size_is_refused_beside_a_volume_at_dev_shm(self):
         self._hold()
         volume = mock.Mock(container_path='/dev/shm')
