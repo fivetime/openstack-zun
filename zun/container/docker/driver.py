@@ -682,6 +682,29 @@ class DockerDriver(driver.BaseDriver, driver.ContainerDriver,
     def _is_runtime_supported(self):
         return float(CONF.docker.docker_remote_api_version) >= 1.26
 
+    def unenforceable_limits(self, container):
+        """The limits asked for that this container's runtime would drop.
+
+        Docker takes them all and hands them to the runtime; what the
+        runtime then does is its own business, and a VM runtime has been
+        measured to drop two (see runtimes_dropping_pids_limit and
+        runtimes_dropping_shm_size). The operator's default pids limit is
+        not something the container asked for, and is not refused.
+        """
+        runtime = container.runtime
+        if not isinstance(runtime, str) or not runtime:
+            runtime = CONF.container_runtime
+        asked = []
+        for field, option, dropping in (
+                ('pids_limit', '--pids-limit',
+                 CONF.runtimes_dropping_pids_limit),
+                ('shm_size', '--shm-size', CONF.runtimes_dropping_shm_size)):
+            value = getattr(container, field, None)
+            if (isinstance(value, int) and not isinstance(value, bool)
+                    and value > 0 and runtime in dropping):
+                asked.append((field, option))
+        return asked
+
     def node_support_disk_quota(self):
         return self.support_disk_quota
 

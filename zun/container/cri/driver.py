@@ -53,6 +53,7 @@ from zun.container.cri import healthcheck
 from zun.container.cri import hostio
 from zun.container.cri import hostsfile
 from zun.container.cri import logfiles
+from zun.container.cri import nri
 from zun.container.cri import resources as cri_resources
 from zun.criapi import api_pb2
 from zun.criapi import api_pb2_grpc
@@ -445,20 +446,6 @@ def _apply_user(container, kwargs):
     kwargs['run_as_group'] = api_pb2.Int64Value(value=int(group))
 
 
-#: API 1.53 create options the runtime interface has no field for, with
-#: why. Refused at create rather than dropped: a container that asked for
-#: a limit or an init and quietly ran without it has nothing to tell it
-#: so. (extra_hosts has none either, and is written into the hosts file
-#: the driver makes for the sandbox.)
-_NO_CRI_FIELD = (
-    ('ulimits', 'the runtime interface has no resource limits of this '
-                'kind'),
-    ('shm_size', 'the runtime interface has no /dev/shm size'),
-    ('init', 'the runtime interface has no init process switch'),
-    ('tmpfs', 'the runtime interface has no in-memory mount type'),
-)
-
-
 def _asked(container, field):
     """A create option's value, or None when it was not asked for.
 
@@ -476,13 +463,43 @@ def _asked(container, field):
     return None
 
 
+def _runtime_of(container):
+    """The runtime a container of its own is made under."""
+    runtime = getattr(container, 'runtime', None)
+    return runtime if isinstance(runtime, str) and runtime else (
+        CONF.container_runtime)
+
+
 def _refuse_what_cri_cannot_carry(container):
-    """Refuse the create options this driver has nowhere to put."""
-    for field, why in _NO_CRI_FIELD:
-        if _asked(container, field):
-            raise exception.Invalid(_(
-                '%(field)s is not supported on this host: %(why)s.')
-                % {'field': field, 'why': why})
+    """Refuse the create options this driver has nowhere to put.
+
+    The runtime interface has no field for ulimits, shm_size, init, tmpfs
+    or pids_limit. They are carried by a plugin instead (see nri), and
+    refused where it is not running rather than dropped: a container that
+    asked for a limit or an init and quietly ran without it has nothing to
+    tell it so. (extra_hosts has no field either, and is written into the
+    hosts file the driver makes for the sandbox.)
+    """
+    missing = nri.missing(container, _runtime_of(container))
+    if missing:
+        raise exception.Invalid(_(
+            '%(fields)s is not supported on this host: the runtime '
+            'interface has no field for it, and nothing here puts '
+            '%(options)s into the container in its place.')
+            % {'fields': ', '.join(field for field, _o in missing),
+               'options': ', '.join(option for _f, option in missing)})
+    shm = _asked(container, 'shm_size')
+    memory = getattr(container, 'memory', None)
+    memory = (cri_resources._number(memory)
+              if isinstance(memory, (str, int, float)) else 0)
+    if shm and memory and shm > memory:
+        # What is written to /dev/shm is counted as the container's memory
+        # (measured), so a size above the limit is one that can never be
+        # filled: the container is killed on the way there.
+        raise exception.Invalid(_(
+            'shm_size (%(shm)dM) cannot be more than the memory limit '
+            '(%(memory)dM): what is written to /dev/shm counts as the '
+            'container\'s memory.') % {'shm': shm, 'memory': memory})
     _supplemental_groups(container)
     unset = _unset_variables(container)
     if unset:
@@ -490,6 +507,22 @@ def _refuse_what_cri_cannot_carry(container):
             'An environment variable without a value (%s) asks for the '
             'image\'s value to be removed, and the runtime interface can '
             'only set variables, not remove them.') % ', '.join(unset))
+
+
+def _refuse_shm_over_a_volume(container, requested_volumes):
+    """Refuse a /dev/shm size beside a volume mounted at /dev/shm.
+
+    The volume is what is there, with the size it was made with. Docker
+    drops the size in that case; here it is said.
+    """
+    if not _asked(container, 'shm_size'):
+        return
+    volumes = (requested_volumes or {}).get(container.uuid) or []
+    if any(getattr(v, 'container_path', None) == '/dev/shm'
+           for v in volumes):
+        raise exception.Invalid(_(
+            'shm_size cannot be asked for beside a volume at /dev/shm: '
+            'the volume is what is mounted there, with its own size.'))
 
 
 def _unset_variables(container):
@@ -1643,6 +1676,7 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
         )
 
         LOG.debug("container is created: %s", response)
+        self._check_the_plugin_saw(container, response.container_id)
         container.container_id = response.container_id
         if container is not capsule and not container.runtime:
             # A member runs in its capsule's sandbox, so under its runtime.
@@ -1740,8 +1774,48 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
             mounts=mounts,
             linux=linux_config,
             log_path=self._log_path(container),
-            annotations=self._snapshot_annotations(container),
+            annotations=dict(self._snapshot_annotations(container),
+                             **nri.annotations(container)),
         )
+
+    def _check_the_plugin_saw(self, container, container_id):
+        """Keep a container only if what it asked of the plugin was done.
+
+        The plugin was there when the create was accepted; nothing makes
+        the runtime wait for it if it has gone since, and the container is
+        then made without a word. The plugin writes what it did into the
+        specification, which the runtime shows, so that is what is read.
+        The container has not been started yet.
+        """
+        asked = nri.features(container)
+        if not asked:
+            return
+        applied = None
+        try:
+            status = self.runtime_stub.ContainerStatus(
+                api_pb2.ContainerStatusRequest(container_id=container_id,
+                                               verbose=True))
+            spec = json.loads(status.info['info'])['runtimeSpec']
+            applied = (spec.get('annotations') or {}).get(nri.APPLIED)
+        except (grpc.RpcError, ValueError, KeyError, TypeError) as e:
+            LOG.warning('Could not read the specification of container '
+                        '%s: %s', container_id, e)
+        if applied == ','.join(asked):
+            return
+        try:
+            self.runtime_stub.RemoveContainer(
+                api_pb2.RemoveContainerRequest(container_id=container_id))
+        except grpc.RpcError as e:
+            LOG.warning('Could not remove container %s: %s',
+                        container_id, e)
+        options = ', '.join(option for field, _f, option in nri.OPTIONS
+                            if _f in asked)
+        raise exception.ZunException(_(
+            'The container was made without %(options)s (the '
+            'specification says "%(applied)s" was applied), so it was '
+            'removed rather than started without them. The zun-nri '
+            'plugin on this host may have stopped.')
+            % {'options': options, 'applied': applied or ''})
 
     def show_logs(self, context, container, stdout=True, stderr=True,
                   timestamps=False, tail='all', since=None):
@@ -2827,17 +2901,13 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
         # anything could ask it for anyway.
         return [CONF.container_runtime] if CONF.container_runtime else []
 
-    #: What a container can ask for that this driver cannot apply, and the
-    #: docker option each one comes from. The runtime interface has no field
-    #: for any of them: LinuxContainerResources carries cpu, memory and swap
-    #: and nothing else, and containerd never sets the OCI Pids block from
-    #: the CRI. The one escape hatch -- the `unified` map, which containerd
-    #: does copy into the OCI spec -- is not read by the kata agent's cgroup
-    #: manager, so on a VM runtime it would be another silent drop rather
-    #: than a way out. Fixing it properly means a field in the CRI itself.
-    UNENFORCEABLE_LIMITS = (
-        ('pids_limit', '--pids-limit'),
-    )
+    # What a container can ask for that the runtime interface has no field
+    # for -- LinuxContainerResources carries cpu, memory and swap and
+    # nothing else, and containerd never sets the OCI Pids block from the
+    # CRI -- is carried by a plugin (see nri), and is unenforceable where
+    # that is not running. The `unified` map, which containerd does copy
+    # into the OCI spec, is no way round it: the kata agent's cgroup
+    # manager does not read it.
 
     #: The block IO limits, which the CRI cannot carry either but which are
     #: applied on the host instead -- see hostio. Reported as unenforceable
@@ -2853,8 +2923,7 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
 
     def unenforceable_limits(self, container):
         """Which of the limits asked for this driver would have dropped."""
-        asked = [(field, option) for field, option in self.UNENFORCEABLE_LIMITS
-                 if getattr(container, field, None)]
+        asked = nri.missing(container, _runtime_of(container))
         if not self._can_limit_host_io():
             asked += [(field, option) for field, option in self.HOST_IO_LIMITS
                       if getattr(container, field, None)]
@@ -4620,6 +4689,7 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
         # Before anything is made: a refusal after the sandbox exists would
         # leave a VM behind under kata.
         _refuse_what_cri_cannot_carry(container)
+        _refuse_shm_over_a_volume(container, requested_volumes)
         try:
             self._create_pod_sandbox(
                 context, container, requested_networks,

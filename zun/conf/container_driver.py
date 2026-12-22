@@ -234,6 +234,34 @@ waits for it).
                     'instead, which cannot drift the way a second copy of '
                     'the setting can; set it only to override what the '
                     'runtime reports.'),
+    cfg.StrOpt('cri_nri_state_file',
+               default='/run/zun-nri/state',
+               help='The file the zun-nri plugin (contrib/zun-nri) holds a '
+                    'lock on while it is registered with the runtime. The '
+                    'runtime interface has no field for --pids-limit, '
+                    '--shm-size, --ulimit, --tmpfs or --init; the plugin '
+                    'puts them into the container\'s specification. A '
+                    'container asking for one of them is refused on a node '
+                    'where nothing holds this file, rather than started '
+                    'without it. The compute service has to see the same '
+                    'file the plugin writes.'),
+    cfg.ListOpt('runtimes_dropping_pids_limit',
+                default=[],
+                help='Runtimes that are given a limit on the number of '
+                     'processes and do not keep it. A container asking for '
+                     '--pids-limit under one of them is refused, by either '
+                     'driver, rather than started unbounded. Kata '
+                     'Containers before the release that carries the limit '
+                     'into the guest belongs here (kata-qemu and the like): '
+                     'its shim removes the limit from the specification.'),
+    cfg.ListOpt('runtimes_dropping_shm_size',
+                default=[],
+                help='Runtimes that give a container a /dev/shm of their '
+                     'own size whatever was asked for. A container asking '
+                     'for --shm-size under one of them is refused, by '
+                     'either driver. Kata Containers before the release '
+                     'that honours the size belongs here: its /dev/shm is '
+                     '64M in every container.'),
     cfg.StrOpt('cri_log_root',
                default='/var/log/zun/capsules',
                help='Directory the runtime writes capsule container logs to. '

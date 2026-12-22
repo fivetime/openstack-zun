@@ -27,6 +27,7 @@ fork bomb is the dangerous half of the mistake.
 from unittest import mock
 
 from zun.container.cri import driver as cri_driver
+from zun.container.cri import nri
 from zun.container.cri import resources
 from zun.tests import base
 
@@ -69,10 +70,10 @@ class SwapTest(base.TestCase):
 class UnenforceableLimitsTest(base.TestCase):
 
     def _asked(self, host_io=True, **fields):
-        blank = {f: None for f, _o in cri_driver.CriDriver.UNENFORCEABLE_LIMITS}
+        blank = {f: None for f, _f, _o in nri.OPTIONS}
         blank.update({f: None for f, _o
                       in cri_driver.CriDriver.HOST_IO_LIMITS})
-        container = mock.Mock(**blank)
+        container = mock.Mock(runtime=None, **blank)
         for k, v in fields.items():
             setattr(container, k, v)
         driver = cri_driver.CriDriver.__new__(cri_driver.CriDriver)
@@ -107,7 +108,7 @@ class UnenforceableLimitsTest(base.TestCase):
 
     def test_cpu_memory_and_swap_are_not_in_the_list(self):
         """Those this driver does apply, so they are never turned down."""
-        fields = [f for f, _o in cri_driver.CriDriver.UNENFORCEABLE_LIMITS]
+        fields = [f for f, _f, _o in nri.OPTIONS]
         fields += [f for f, _o in cri_driver.CriDriver.HOST_IO_LIMITS]
 
         for applied in ('cpu', 'memory', 'swap', 'disk'):
