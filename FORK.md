@@ -1617,6 +1617,25 @@ Zun→Kata direct-volume 通道,见 DESIGN §8.2 P3)。
   - 巡检写状态时带 `if_unmoved`:它读记录之后别人已经处理过的,不再用旧状态覆盖。
   - 主容器都结束后,等待中的 sidecar 不再重启。
   - **一并修了:** ①容器重启后探针状态从头开始(原来沿用上一次运行的 `ready` 和 `startup_passed`,刚重启就算就绪、启动探针被跳过);②胶囊里一个容器停着时,其他容器的探针照常跑(原来胶囊是 `Stopped` 就全部跳过,有了退避会停到 5 分钟)。
+- **CRI 路径支持 `--pids-limit`、`--shm-size`、`--ulimit`、`--tmpfs`、`--init`(2026-12-22,`ab519ee0`/`1307098f`):** CRI 没有这五项的字段,原来前一项报"本节点无法应用"、后四项直接拒绝。现在由一个 NRI 插件写进容器规格,代码在 `contrib/zun-nri`(Go,静态编译,随 Zun 镜像一起构建,在镜像里是 `/usr/local/libexec/zun/zun-nri`,配套的 init 是 `/usr/local/libexec/zun/zun-init`,即 tini-static)。
+  - **做法:** 驱动把要求写成容器注解(`zun/container/cri/nri.py`),键是 `zun.openstack.org/nri.` 加 `pids-limit`(个数)、`shm-size`(字节)、`ulimits`(JSON 列表)、`tmpfs`(JSON,路径到选项)、`init`(`true`)。插件在 CreateContainer 时读注解:设 pids 上限;把 `/dev/shm` 换成指定大小的 tmpfs;加 rlimit;加 tmpfs 挂载;把宿主机上的 init 只读挂到 `/sbin/zun-init` 并放到命令最前面。没有这些注解的容器它不碰(胶囊成员没有这五项,所以不受影响)。
+  - ⚠️ **containerd 不会等一个不在的插件。** 插件不在时注解没人读,容器照样建出来,只是没有限制。所以有两道检查:
+    - 插件向 containerd 注册成功后,一直持有状态文件(`[DEFAULT] cri_nri_state_file`,默认 `/run/zun-nri/state`)的 flock 锁,文件里写它提供哪几项。驱动每次创建前看这把锁:没人持锁(插件没起、死了、文件是上次留下的)就按"本节点无法应用"拒绝,租户能看到是哪个参数。zun-compute 容器里必须能看到这个文件(挂了宿主机的 `/run` 就行)。
+    - 插件把做了哪几项写进规格的注解 `zun.openstack.org/nri.applied`。容器建出来后、启动前,驱动从 CRI 的详细状态里读规格核对;对不上(检查通过之后插件才消失)就删掉这个容器并报错。这种情况租户只看到"容器无法创建",原因在节点日志里。
+    - containerd 自带的校验(`default_validator` 的 `required_plugins`)也能做到"插件不在就拒绝",但默认关着,开它要改各节点共用的 containerd 配置,所以没有依赖它。
+  - **init 只在插件启动时带了 `-init <宿主机路径>` 且文件存在才提供**,否则 `--init` 照旧拒绝。文件必须在宿主机上:运行时是从宿主机把它挂进容器的。
+  - **tmpfs 的选项插件只认一个名单**(ro/rw、exec、suid、dev、各种 atime、sync,以及 size、mode、uid、gid、nr_inodes、nr_blocks),没说的按 docker 的默认补上 `noexec,nosuid,nodev`。`/dev/shm` 不能当 tmpfs 路径写,要用 `--shm-size`。
+  - **`--shm-size` 不能超过内存上限**(两种驱动都查,在 `compute/manager.py`,租户能看到原因):写进 `/dev/shm` 的内容算容器自己的内存(实测,Kata 里和宿主机上都是),超过上限的大小永远写不满,写到一半容器就被杀。没有内存上限时不查。`--shm-size` 也不能和挂在 `/dev/shm` 的卷同时要(CRI 驱动拒绝)。
+  - **有的运行时拿到限制却不执行。** 新增两个列表选项 `runtimes_dropping_pids_limit`、`runtimes_dropping_shm_size`(默认空):容器的运行时在列表里时,两种驱动都拒绝对应的参数。上游 Kata(到 4.4.0)会把 pids 上限从规格里去掉,`/dev/shm` 固定 64 MB,用这样的 Kata 时要把 `kata-*` 写进去;fork 的 `fivetime-4.4.0-7cdc4b6` 起两项都执行,不用写。⚠️ Docker 驱动原来把这两项原样交给 Kata,被悄悄丢掉,没有任何提示。运维设的默认 pids 上限(`[docker] default_pids_limit`)不是容器要的,不在拒绝范围内。
+  - 2026-12-22 测试床实测(node-04,CRI 驱动,Kata 7cdc4b6,经 DaaS 网关用 docker 客户端):
+    - `--pids-limit 40`:容器内 `pids.max` 是 40,到 40 个进程后 fork 报 `Resource temporarily unavailable`。
+    - `--shm-size 128m -m 256m`:`/dev/shm` 128 MB,写满 128 MB 后 `memory.stat` 的 shmem 是 134217728。
+    - `--ulimit nofile=1234:2345`、`--tmpfs /scratch:size=32m`、`--init`:软硬上限、挂载和 1 号进程(`/sbin/zun-init -- sleep 600`)都对;五项一起用也都对,`docker inspect` 里五项都能读回。
+    - 停止再启动后五项都还在(启动时容器是重建的,注解跟着走)。
+    - 停掉插件后要 `--pids-limit`:三次都被拒绝,提示 `This host cannot apply --pids-limit`;插件留下的旧状态文件没有被当成"插件在"。
+    - 插件不在、但有别的进程持着锁(模拟检查之后插件消失):容器被删,节点上没有留下容器和沙箱。
+    - tmpfs 写了名单外的选项(`context=`):插件拒绝,没有留下沙箱。
+  - ⚠️ 没测:runc/gVisor 下的这五项;Kata 的 `shared_fs` 不是 virtio-fs 时 init 文件能不能挂进虚拟机;带端口映射、带卷的容器同时用这五项。
 
 ## 八、验证
 
