@@ -54,12 +54,14 @@ registry behind each, for example ``cache-dockerhub:docker.io``. An image named
 by such a project is pulled through the tenant's own instead, so that a
 container created before can be rebuilt.
 """),
-    cfg.StrOpt('former_push_prefix',
-               help="""
-What came before the project ID in the name of the Harbor project a tenant
-pushed to before, for example ``team-``. An image named by that project is
-taken from the one the controller names instead. Only the tenant's own: that of
-another project is refused as ever.
+    cfg.ListOpt('former_push_prefix',
+                default=[],
+                help="""
+What came before the project ID in the names of the Harbor projects a tenant
+pushed to before, for example ``team-``; more than one where the project was
+renamed more than once. An image named by such a project is taken from the one
+the controller names instead. Only the tenant's own: that of another project is
+refused as ever.
 """),
     cfg.StrOpt('cafile',
                help='CA certificates to verify the controller and Harbor '

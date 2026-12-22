@@ -204,8 +204,9 @@ class ImageCache(object):
         upstream = CONF.image_cache.former_cache_projects.get(owner)
         if upstream:
             return '%s/%s/%s' % (project.cache_project, upstream, path)
-        prefix = CONF.image_cache.former_push_prefix
-        if prefix and owner == prefix + project_id and project.push_project:
+        former = [prefix + project_id
+                  for prefix in CONF.image_cache.former_push_prefix if prefix]
+        if owner in former and project.push_project:
             return '%s/%s' % (project.push_project, path)
         # Harbor refuses what is another tenant's by itself. Said here too,
         # for a project somebody made public by mistake.

@@ -296,7 +296,7 @@ class LocateTest(db_base.DbTestCase):
 
     def test_projects_of_before(self):
         self.config(former_cache_projects={'hub': 'docker.io'},
-                    former_push_prefix='old-', group='image_cache')
+                    former_push_prefix=['old-'], group='image_cache')
         for image, repository in (
                 ('hub/library/nginx:1', 'cache-p/docker.io/library/nginx'),
                 ('hub/me/app', 'cache-p/docker.io/me/app'),
@@ -307,6 +307,18 @@ class LocateTest(db_base.DbTestCase):
                 self._pull(image='harbor.example.com/' + image), image)
         # Another tenant's, and what only looks like one of them.
         for image in ('old-q/app:1', 'old-/app:1', 'old-pp/app', 'hubs/app'):
+            self.assertRaises(exception.ImageNotFound, self._pull,
+                              image='harbor.example.com/' + image)
+
+    def test_more_than_one_project_of_before(self):
+        # A tenant's project has had two names before the one it has now.
+        self.config(former_push_prefix=['old-', 'older-'],
+                    group='image_cache')
+        for image in ('old-p/app:1', 'older-p/app:1'):
+            self.assertEqual(
+                'harbor.example.com/push-p/app@%s' % D1,
+                self._pull(image='harbor.example.com/' + image), image)
+        for image in ('older-q/app:1', 'oldest-p/app:1'):
             self.assertRaises(exception.ImageNotFound, self._pull,
                               image='harbor.example.com/' + image)
 
