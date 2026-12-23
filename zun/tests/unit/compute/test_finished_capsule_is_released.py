@@ -56,6 +56,12 @@ class ReleaseTest(base.TestCase):
                                   return_value=self.capsule)
         self.get = patch.start()
         self.addCleanup(patch.stop)
+        # The worker's work, done where the test can see it.
+        patch = mock.patch.object(
+            manager.utils, 'spawn_worker',
+            side_effect=lambda work, *args: work(*args))
+        self.spawn = patch.start()
+        self.addCleanup(patch.stop)
 
     def _sweep(self):
         self.manager._release_capsules_that_finished(
@@ -119,6 +125,32 @@ class ReleaseTest(base.TestCase):
             mock.sentinel.context, [self.capsule, other])
 
         self.assertEqual(consts.CAPSULE_RELEASED, other.status_detail)
+
+    def test_it_is_not_done_on_the_sweep(self):
+        self.spawn.side_effect = None
+
+        self._sweep()
+
+        self.spawn.assert_called_once_with(
+            self.manager._release_finished_capsule, mock.sentinel.context,
+            'c-1')
+        self.assertEqual([], self.order.mock_calls)
+
+    def test_one_being_released_is_not_started_on_again(self):
+        self.spawn.side_effect = None
+
+        self._sweep()
+        self._sweep()
+
+        self.assertEqual(1, self.spawn.call_count)
+
+    def test_one_that_failed_may_be_tried_at_the_next_sweep(self):
+        self.order.volumes.side_effect = exception.ZunException('busy')
+
+        self._sweep()
+        self._sweep()
+
+        self.assertEqual(2, self.order.sandbox.call_count)
 
     def test_a_driver_with_no_such_thing_is_not_asked(self):
         self.manager.capsule_driver = object()

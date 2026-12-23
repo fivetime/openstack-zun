@@ -1268,22 +1268,44 @@ class Manager(periodic_task.PeriodicTasks):
         is an hour after it ended -- all of it so that a log file on the
         host could be read. The record and the logs stay; the rest goes
         at the first sweep that finds it finished.
+
+        Not on the sweep itself: stopping a VM and detaching its volumes
+        takes as long as they take, and the sweep is every capsule on the
+        node -- the restart of a container that exited would wait behind
+        the release of a pod that had nothing left to run.
         """
         driver = self.capsule_driver
         if not hasattr(driver, 'release_finished'):
             return
+        under_way = self.__dict__.setdefault('_capsules_being_released',
+                                             set())
         for capsule in capsules:
             try:
-                if driver.is_released(capsule) or not driver.finished(
-                        capsule):
+                if (capsule.uuid in under_way or
+                        driver.is_released(capsule) or
+                        not driver.finished(capsule)):
                     continue
-                self._release_finished_capsule(context, capsule.uuid)
+                under_way.add(capsule.uuid)
+                utils.spawn_worker(self._release_finished_capsule, context,
+                                   capsule.uuid)
             except Exception as e:
-                # Left unmarked, so the next sweep comes back to it.
-                LOG.warning('Could not release finished capsule %(uuid)s: '
-                            '%(err)s', {'uuid': capsule.uuid, 'err': e})
+                under_way.discard(capsule.uuid)
+                LOG.warning('Could not start the release of finished '
+                            'capsule %(uuid)s: %(err)s',
+                            {'uuid': capsule.uuid, 'err': e})
 
     def _release_finished_capsule(self, context, uuid):
+        try:
+            self._do_release_finished_capsule(context, uuid)
+        except Exception as e:
+            # Left unmarked, so the next sweep comes back to it.
+            LOG.warning('Could not release finished capsule %(uuid)s: '
+                        '%(err)s', {'uuid': uuid, 'err': e})
+        finally:
+            self.__dict__.get('_capsules_being_released',
+                              set()).discard(uuid)
+
+    def _do_release_finished_capsule(self, context, uuid):
         driver = self.capsule_driver
 
         @utils.synchronized(uuid)
