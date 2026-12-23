@@ -454,6 +454,10 @@ class Connection(object):
             if count != 1:
                 raise exception.ContainerNotFound(container=container_id)
 
+    # Marked here, where oslo.db reads it: off the method a caller
+    # names. On the one below that does the writing nothing saw it, and
+    # a write ended by a deadlock was the caller's error.
+    @oslo_db_api.retry_on_deadlock
     def update_container(self, context, container_type, container_id, values,
                          if_sequence=ANY_SEQUENCE):
         # NOTE(dtantsur): this can lead to very strange errors
@@ -467,7 +471,6 @@ class Connection(object):
         return self._do_update_container(container_type, container_id, values,
                                          if_sequence)
 
-    @oslo_db_api.retry_on_deadlock
     def _do_update_container(self, container_type, container_id, values,
                              if_sequence=ANY_SEQUENCE):
         with _session_for_write() as session:
