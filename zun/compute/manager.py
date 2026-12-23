@@ -14,6 +14,7 @@
 
 import contextlib
 import copy
+import datetime
 import functools
 import itertools
 import math
@@ -1543,18 +1544,27 @@ class Manager(periodic_task.PeriodicTasks):
         except exception.ContainerNotFound:
             return None
 
-    @staticmethod
-    def _as_held(container):
-        """What the container's fields hold, and which it is to change.
+    #: What can be kept and compared for nothing: a value of one of
+    #: these cannot be changed where it is.
+    _PLAIN = (str, int, float, bool, type(None), datetime.datetime)
 
-        Copied, since a driver may change a dict where it is and set it
-        again: the same object then, and not the same.
+    @classmethod
+    def _as_held(cls, container):
+        """What the container's plain fields hold, and which it is to change.
+
+        Only the plain ones. A dict may be changed where it is and set
+        again, the same object then and not the same, and to tell that
+        it has to be copied: copying every field of a container cost
+        more than the write it was to save. A field that is not plain
+        and is set is taken to have moved, as all were before.
         """
-        return (
-            {name: copy.deepcopy(getattr(container, name))
-             for name in container.fields
-             if container.obj_attr_is_set(name)},
-            set(container.obj_what_changed()))
+        values = {}
+        for name in container.fields:
+            if container.obj_attr_is_set(name):
+                value = getattr(container, name)
+                if isinstance(value, cls._PLAIN):
+                    values[name] = value
+        return values, set(container.obj_what_changed())
 
     @staticmethod
     def _forget_what_did_not_move(container, held):

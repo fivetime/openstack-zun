@@ -21,6 +21,7 @@ waiting on each other for the lock. Two dozen `docker logs -f` opened
 together were seconds from their first line for it.
 """
 
+import datetime
 from unittest import mock
 
 from zun.common import consts
@@ -97,19 +98,13 @@ class ShowTest(base.TestCase):
         save.assert_called_once_with(self.context, if_unmoved=True)
         self.assertEqual({'status_reason'}, shown.obj_what_changed())
 
-    def test_the_same_addresses_set_again_are_not_written(self):
-        def runtime(container):
-            container.addresses = {
-                net: [dict(port) for port in ports]
-                for net, ports in container.addresses.items()}
+    def test_what_is_not_a_plain_value_is_written_when_set(self):
+        """A dict changed where it is and set again is the same object.
 
-        self.assertTrue(self.container.addresses)
-        _shown, save = self._show(runtime)
-
-        save.assert_not_called()
-
-    def test_addresses_changed_where_they_are_are_written(self):
-        """Changed in place and set again: the same object, not the same."""
+        Telling that from one set to what it was takes a copy of it,
+        and copying every field cost more than the write saved: so one
+        that is set is written, as all were.
+        """
         def runtime(container):
             addresses = container.addresses
             addresses['another'] = [{'addr': '10.0.0.9'}]
@@ -119,6 +114,17 @@ class ShowTest(base.TestCase):
 
         save.assert_called_once_with(self.context, if_unmoved=True)
         self.assertEqual({'addresses'}, shown.obj_what_changed())
+
+    def test_a_time_found_as_it_was_is_not_written(self):
+        self.container.started_at = datetime.datetime(2026, 12, 23, 9, 0)
+        self.container.obj_reset_changes()
+
+        def runtime(container):
+            container.started_at = datetime.datetime(2026, 12, 23, 9, 0)
+
+        _shown, save = self._show(runtime)
+
+        save.assert_not_called()
 
     def test_a_change_it_came_with_is_still_written(self):
         self.container.status_detail = 'set before the look'
