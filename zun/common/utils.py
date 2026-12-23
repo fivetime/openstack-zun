@@ -98,8 +98,10 @@ VALID_STATES = {
                     consts.STOPPED],
     'put_archive': [consts.CREATED, consts.PAUSED, consts.RUNNING,
                     consts.STOPPED],
+    # Between two restarts too: what a container that keeps coming back
+    # last wrote is what its owner is looking for.
     'logs': [consts.CREATED, consts.ERROR, consts.PAUSED, consts.RUNNING,
-             consts.STOPPED, consts.UNKNOWN],
+             consts.STOPPED, consts.UNKNOWN, consts.RESTARTING],
     'stats': [consts.RUNNING],
     'add_security_group': [consts.CREATED, consts.RUNNING, consts.STOPPED,
                            consts.PAUSED],
