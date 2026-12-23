@@ -46,6 +46,7 @@ from zun.compute import runtime_watch
 import zun.conf
 from zun.container import driver as driver_module
 from zun.container import exec_output
+from zun.db import api as dbapi
 from zun.image import cache as image_cache
 from zun.image import driver as img_driver
 from zun.image.glance import driver as glance
@@ -56,6 +57,7 @@ from zun.scheduler.client import report
 from zun.volume import at_start
 from zun.volume import storage_network
 from zun.volume import storage_tls
+from zun.websocket import console_token
 
 CONF = zun.conf.CONF
 LOG = logging.getLogger(__name__)
@@ -2089,8 +2091,12 @@ class Manager(periodic_task.PeriodicTasks):
             url = driver.get_websocket_url(context, container)
             token = uuidutils.generate_uuid()
             container.websocket_url = url
-            container.websocket_token = token
             container.save(context)
+            # Added to the row's, not saved over them: this copy of the
+            # container was read before whoever else is attaching wrote
+            # theirs, and saving the field would take their token away.
+            dbapi.hold_console_token(context, container.uuid,
+                                     console_token.ATTACH, token)
             # Which proxy reaches this session, said by the node that knows.
             # A runtime serving its own streams puts them on this node's
             # loopback; the API host's own setting names a proxy that serves
@@ -2115,8 +2121,11 @@ class Manager(periodic_task.PeriodicTasks):
             # someone is attached is ordinary, and one slot for both means
             # whichever started second makes the other's token a stranger's.
             container.logs_url = url
-            container.logs_token = token
             container.save(context)
+            # Added, for the reason the attach path above gives: two
+            # followers opened at one moment each need theirs to work.
+            dbapi.hold_console_token(context, container.uuid,
+                                     console_token.LOGS, token)
             # Which proxy reaches this session, said by the node that knows,
             # for the reason the attach path above gives.
             return {'token': token,

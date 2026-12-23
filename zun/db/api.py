@@ -18,6 +18,7 @@ Base API for Database
 
 from oslo_db import api as db_api
 
+from zun.common import consts
 from zun.common import profiler
 import zun.conf
 
@@ -1112,12 +1113,32 @@ def list_exec_instances(context, filters=None, limit=None, marker=None,
         context, filters, limit, marker, sort_key, sort_dir)
 
 
+CONSOLE_TOKENS_HELD = consts.CONSOLE_TOKENS_HELD
+
+
+@profiler.trace("db")
+def hold_console_token(context, container_uuid, kind, token):
+    """Add `token` to those that open a session of this kind.
+
+    Added, not written over what is there: two sessions asked for at
+    the same moment each get a token that works. The row keeps the
+    newest CONSOLE_TOKENS_HELD of them.
+
+    :param container_uuid: The container the session belongs to.
+    :param kind: 'attach' or 'logs'.
+    :param token: The bare token handed to whoever asked.
+    :raises ContainerNotFound: nothing has that uuid.
+    """
+    return _get_dbdriver_instance().hold_console_token(
+        context, container_uuid, kind, token)
+
+
 @profiler.trace("db")
 def consume_console_token(context, container_uuid, kind, token,
                           exec_id=None):
-    """Clear a session's token if it is still `token`; True if it was.
+    """Take `token` off a session's tokens if it is one; True if it was.
 
-    One connection per token: whichever connection gets here first clears
+    One connection per token: whichever connection gets here first takes
     it, and every other one finds it gone.
 
     :param container_uuid: The container the session belongs to.

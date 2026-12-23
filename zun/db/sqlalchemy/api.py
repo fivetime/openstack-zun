@@ -1643,23 +1643,75 @@ class Connection(object):
     _CONSOLE_TOKEN_FIELDS = {'attach': 'websocket_token',
                              'logs': 'logs_token'}
 
+    # How often a row's tokens are read and written again when somebody
+    # else changed them in between. Each loss is to a writer that got
+    # through, so it ends; the bound is for a row that is never still.
+    _CONSOLE_TOKEN_TRIES = 20
+
+    def _change_console_tokens(self, container_uuid, field, change):
+        """Write `change(tokens)` over the tokens the row holds, whole.
+
+        The column holds every token of one kind, a space between them,
+        and two requests change it at once: one adds its token while
+        another's is being used. Written only if the row still holds
+        what was read, and read again if it does not, so that neither
+        is lost to the other. `change` returns the new list, or None to
+        leave the row alone; what it was given is returned, or None if
+        the row was left alone.
+        """
+        column = getattr(models.Container, field)
+        for _attempt in range(self._CONSOLE_TOKEN_TRIES):
+            with _session_for_write() as session:
+                row = session.query(column).filter(
+                    models.Container.uuid == container_uuid).first()
+                if row is None:
+                    raise exception.ContainerNotFound(
+                        container=container_uuid)
+                was = row[0]
+                tokens = (was or '').split()
+                now = change(list(tokens))
+                if now is None:
+                    return None
+                query = session.query(models.Container).filter(
+                    models.Container.uuid == container_uuid)
+                query = (query.filter(column.is_(None)) if was is None
+                         else query.filter(column == was))
+                if query.update({field: ' '.join(now) or None},
+                                synchronize_session=False) == 1:
+                    return tokens
+        raise exception.Conflict(
+            'The session tokens of container %s kept changing; try again.'
+            % container_uuid)
+
+    @oslo_db_api.retry_on_deadlock
+    def hold_console_token(self, context, container_uuid, kind, token):
+        field = self._CONSOLE_TOKEN_FIELDS[kind]
+        self._change_console_tokens(
+            container_uuid, field,
+            lambda tokens: (tokens + [token])[-consts.CONSOLE_TOKENS_HELD:])
+
     @oslo_db_api.retry_on_deadlock
     def consume_console_token(self, context, container_uuid, kind, token,
                               exec_id=None):
         if not token:
             return False
+        if kind != 'exec':
+            field = self._CONSOLE_TOKEN_FIELDS[kind]
+            try:
+                return self._change_console_tokens(
+                    container_uuid, field,
+                    lambda tokens: ([held for held in tokens
+                                     if held != token]
+                                    if token in tokens else None)
+                ) is not None
+            except exception.ContainerNotFound:
+                return False
         with _session_for_write() as session:
-            if kind == 'exec':
-                container_id = session.query(models.Container.id).filter_by(
-                    uuid=container_uuid).scalar()
-                query = session.query(models.ExecInstance).filter_by(
-                    container_id=container_id, exec_id=exec_id, token=token)
-                field = 'token'
-            else:
-                field = self._CONSOLE_TOKEN_FIELDS[kind]
-                query = session.query(models.Container).filter_by(
-                    uuid=container_uuid, **{field: token})
-            return query.update({field: None},
+            container_id = session.query(models.Container.id).filter_by(
+                uuid=container_uuid).scalar()
+            query = session.query(models.ExecInstance).filter_by(
+                container_id=container_id, exec_id=exec_id, token=token)
+            return query.update({'token': None},
                                 synchronize_session=False) == 1
 
     def count_usage(self, context, container_type, project_id, flag):

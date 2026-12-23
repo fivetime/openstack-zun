@@ -386,9 +386,9 @@ class ZunProxyRequestHandlerBase(object):
             held = [e.token for e in container.exec_instances
                     if e.exec_id == exec_id]
         elif kind == console_token.LOGS:
-            held = [container.logs_token]
+            held = console_token.held(container.logs_token)
         else:
-            held = [container.websocket_token]
+            held = console_token.held(container.websocket_token)
         if token not in held or not dbapi.consume_console_token(
                 ctx, container.uuid, kind, token, exec_id or None):
             raise exception.InvalidWebsocketToken()
@@ -460,7 +460,7 @@ class ZunProxyRequestHandlerBase(object):
         raise exception.ContainerNotFound(container=uuid)
 
     def _new_websocket_client(self, container, token, uuid):
-        if token != container.websocket_token:
+        if token not in console_token.held(container.websocket_token):
             raise exception.InvalidWebsocketToken(token)
 
         access_url = '%s?token=%s&uuid=%s' % (CONF.websocket_proxy.base_url,
@@ -498,7 +498,7 @@ class ZunProxyRequestHandlerBase(object):
         somebody is attached is ordinary, and sharing a slot would mean
         whichever started second turned the other's token into a stranger's.
         """
-        if not token or token != container.logs_token:
+        if token not in console_token.held(container.logs_token):
             raise exception.InvalidWebsocketToken(token)
 
         access_url = '%s?token=%s&uuid=%s&stream=logs' % (

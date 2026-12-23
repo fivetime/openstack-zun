@@ -53,6 +53,15 @@ STREAM = 'stream'
 LEEWAY = 5
 
 
+def held(value):
+    """The tokens a container's row holds for one kind of session.
+
+    A space between them: more than one is asked for at once, and each
+    has to open its own connection.
+    """
+    return (value or '').split()
+
+
 @functools.lru_cache(maxsize=4)
 def _read(path):
     with open(path, 'rb') as f:

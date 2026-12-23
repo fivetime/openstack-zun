@@ -86,3 +86,9 @@ DEFAULT_IFNAME = 'eth0'
 CNI_METADATA_VIF = 'vif'
 CNI_METADATA_PID = 'pid'
 USERSPACE_DRIVERS = ['vfio-pci', 'uio', 'uio_pci_generic', 'igb_uio']
+
+# How many tokens of one kind (attach, or the log stream) a container's
+# row holds at once. Each is good for one connection; the oldest goes
+# when one more than this is asked for before any was used. Six uuids
+# and the spaces between them fit the column (255).
+CONSOLE_TOKENS_HELD = 6

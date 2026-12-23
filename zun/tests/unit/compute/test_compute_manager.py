@@ -1698,9 +1698,14 @@ class TestManager(base.TestCase):
                                          mock_get_websocket_url):
         container = Container(self.context, **utils.get_test_container())
         mock_get_websocket_url.return_value = "ws://test"
-        self.compute_manager.container_attach(self.context, container)
+        with mock.patch.object(manager.dbapi,
+                               'hold_console_token') as mock_hold:
+            answer = self.compute_manager.container_attach(self.context,
+                                                           container)
         mock_get_websocket_url.assert_called_once_with(self.context, container)
         mock_save.assert_called_once_with(self.context)
+        mock_hold.assert_called_once_with(self.context, container.uuid,
+                                          'attach', answer['token'])
 
     @mock.patch.object(fake_driver, 'get_websocket_url')
     def test_container_attach_failed(self, mock_get_websocket_url):
@@ -1782,15 +1787,19 @@ class TestManager(base.TestCase):
         mock_get_url.return_value = 'ws://node:2375/v1.44/containers/id/logs'
         container = Container(self.context, **utils.get_test_container())
 
-        answer = self.compute_manager.container_logs_url(
-            self.context, container, True, True)
+        with mock.patch.object(manager.dbapi,
+                               'hold_console_token') as mock_hold:
+            answer = self.compute_manager.container_logs_url(
+                self.context, container, True, True)
 
         mock_get_url.assert_called_once_with(self.context, container,
                                              stdout=True, stderr=True)
         self.assertEqual('ws://node:2375/v1.44/containers/id/logs',
                          container.logs_url)
-        self.assertTrue(container.logs_token)
-        self.assertEqual(container.logs_token, answer['token'])
+        self.assertTrue(answer['token'])
+        # Added to the row's, not saved over them with this copy of it.
+        mock_hold.assert_called_once_with(self.context, container.uuid,
+                                          'logs', answer['token'])
         mock_save.assert_called_once_with(self.context)
 
     @mock.patch.object(Container, 'save')
@@ -1808,16 +1817,22 @@ class TestManager(base.TestCase):
         mock_logs_url.return_value = 'ws://node:2375/logs'
         container = Container(self.context, **utils.get_test_container())
 
-        attached = self.compute_manager.container_attach(
-            self.context, container)
-        followed = self.compute_manager.container_logs_url(
-            self.context, container, True, True)
+        with mock.patch.object(manager.dbapi,
+                               'hold_console_token') as mock_hold:
+            attached = self.compute_manager.container_attach(
+                self.context, container)
+            followed = self.compute_manager.container_logs_url(
+                self.context, container, True, True)
 
         self.assertEqual('ws://node:2375/attach', container.websocket_url)
         self.assertEqual('ws://node:2375/logs', container.logs_url)
         self.assertNotEqual(attached['token'], followed['token'])
-        self.assertEqual(attached['token'], container.websocket_token)
-        self.assertEqual(followed['token'], container.logs_token)
+        self.assertEqual(
+            [mock.call(self.context, container.uuid, 'attach',
+                       attached['token']),
+             mock.call(self.context, container.uuid, 'logs',
+                       followed['token'])],
+            mock_hold.call_args_list)
 
     @mock.patch.object(fake_driver, 'get_logs_url')
     def test_container_logs_url_failed(self, mock_get_url):
