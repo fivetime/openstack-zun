@@ -56,6 +56,11 @@ ALLOCATED = 'allocated'
 # The name of Docker container is of the form NAME_PREFIX-<uuid>
 NAME_PREFIX = 'zun-'
 
+# What a capsule's status_detail holds once it has finished and given
+# back its sandbox, its addresses, its volumes and its share of the node.
+# The record stays, Stopped, for the logs and the exit codes.
+CAPSULE_RELEASED = 'released'
+
 # Storage drivers that support disk quota feature
 SUPPORTED_STORAGE_DRIVERS = \
     ['devicemapper', 'overlay2', 'windowfilter', 'zfs', 'btrfs']

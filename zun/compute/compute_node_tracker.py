@@ -305,6 +305,10 @@ class ComputeNodeTracker(object):
         cn.disk_used = 0
 
         for cnt in containers:
+            if (isinstance(cnt, objects.Capsule) and
+                    cnt.status_detail == consts.CAPSULE_RELEASED):
+                # Finished, its sandbox gone: only the record is left.
+                continue
             self._update_usage_from_container(context, cnt)
 
         cn.mem_free = max(0, cn.mem_free)

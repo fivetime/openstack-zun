@@ -3494,6 +3494,10 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
                                   consts.DELETING, consts.DELETED):
                 # Mid-operation; the operation itself owns the status.
                 continue
+            if self.is_released(capsule):
+                # Finished, and its sandbox given back: the runtime has
+                # nothing of it to ask after, and nothing will change.
+                continue
 
             # A capsule holds containers; a container created through the
             # Container API is its own only member. Both reach here now that
@@ -3628,6 +3632,45 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
                         (not limit or _restart_count(member) < limit)):
                     return False
         return True
+
+    @staticmethod
+    def is_released(capsule):
+        """Whether a finished capsule has given back what it held."""
+        return (getattr(capsule, 'status_detail', None) ==
+                consts.CAPSULE_RELEASED)
+
+    def finished(self, capsule):
+        """Whether nothing of a capsule will run again, by itself or asked.
+
+        Each main container must say how it ended. One its owner stopped
+        says so instead, and may be started again; one with no word at
+        all is not known to have ended.
+        """
+        members = getattr(capsule, 'containers', None)
+        if not members or capsule.status != consts.STOPPED:
+            return False
+        for member in members:
+            if not (member.status_detail or '').startswith('exit:'):
+                return False
+        if not self._mains_finished(members):
+            return False
+        return all(member.status != consts.RUNNING
+                   for member in _sidecars_of(capsule))
+
+    def release_finished(self, context, capsule):
+        """Take down the sandbox of a finished capsule, and its addresses.
+
+        As a kubelet does when a pod ends. The log files are on the host
+        and stay, with the record, until the capsule is deleted; a VM, an
+        address out of the tenant's subnet and the volumes do not have to
+        be kept for a file to be read. Raises what the delete would: the
+        caller marks the capsule only when this returned.
+        """
+        pod_id = capsule.container_id
+        if pod_id:
+            self._delete_sandbox(context, capsule, pod_id)
+            self._delete_neutron_ports(context, capsule)
+        self._release_shares(capsule)
 
     def _stop_sidecars(self, context, sidecars):
         """Stop sidecars in reverse order: what they served has finished.
@@ -6422,6 +6465,9 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
 
     def delete_capsule(self, context, capsule, force):
         pod_id = capsule.container_id
+        if self.is_released(capsule):
+            # release_finished took the sandbox and the ports already.
+            pod_id = None
         try:
             if pod_id:
                 if not force:

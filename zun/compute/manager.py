@@ -1260,6 +1260,64 @@ class Manager(periodic_task.PeriodicTasks):
 
         release()
 
+    def _release_capsules_that_finished(self, context, capsules):
+        """Give back what capsules that will not run again still hold.
+
+        A finished capsule kept its VM, its volumes, its addresses and its
+        share of the node until it was deleted, which for a pod of kubezun
+        is an hour after it ended -- all of it so that a log file on the
+        host could be read. The record and the logs stay; the rest goes
+        at the first sweep that finds it finished.
+        """
+        driver = self.capsule_driver
+        if not hasattr(driver, 'release_finished'):
+            return
+        for capsule in capsules:
+            try:
+                if driver.is_released(capsule) or not driver.finished(
+                        capsule):
+                    continue
+                self._release_finished_capsule(context, capsule.uuid)
+            except Exception as e:
+                # Left unmarked, so the next sweep comes back to it.
+                LOG.warning('Could not release finished capsule %(uuid)s: '
+                            '%(err)s', {'uuid': capsule.uuid, 'err': e})
+
+    def _release_finished_capsule(self, context, uuid):
+        driver = self.capsule_driver
+
+        @utils.synchronized(uuid)
+        def release():
+            try:
+                # Its own copy, read under the lock: a delete may have
+                # come between the sweep's look and this.
+                capsule = objects.Capsule.get_by_uuid(context, uuid)
+            except exception.ContainerNotFound:
+                return
+            if capsule.task_state or capsule.host != self.host:
+                return
+            if driver.is_released(capsule) or not driver.finished(capsule):
+                return
+            LOG.info('Capsule %s has finished: releasing its sandbox, '
+                     'addresses, volumes and share of the node', uuid)
+            driver.release_finished(context, capsule)
+            self._detach_volumes(context, capsule, reraise=True)
+            # Marked once nothing of it is left on the node, and before
+            # the accounting: a mark with no accounting is put right by
+            # the next update of the node, which leaves a released
+            # capsule out; accounting with no mark would be undone by it.
+            capsule.status_detail = consts.CAPSULE_RELEASED
+            capsule.save(context)
+            try:
+                rt = self._get_resource_tracker()
+                rt.remove_usage_from_container(context, capsule, True)
+            except Exception:
+                LOG.exception('Could not remove the usage of %s; the next '
+                              'update of this node will', uuid)
+            self._release_allocation(context, capsule)
+
+        release()
+
     def _release_those_found_stopped(self, context, containers):
         """The same for those a look at the runtime finds stopped.
 
@@ -3374,6 +3432,7 @@ class Manager(periodic_task.PeriodicTasks):
         # recorded and no restart policy or dead sandbox ever acted on.
         if hasattr(self.capsule_driver, 'update_containers_states'):
             self.capsule_driver.update_containers_states(ctx, capsules, self)
+            self._release_capsules_that_finished(ctx, capsules)
         elif isinstance(self.driver, driver_module.ContainerDriver):
             self.driver.update_containers_states(ctx, capsules, self)
         else:
