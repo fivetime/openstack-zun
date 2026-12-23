@@ -662,9 +662,11 @@ class Manager(periodic_task.PeriodicTasks):
             # listening: past this point the create is a cast and a refusal
             # only reaches a log.
             msg = _('This host cannot apply %(options)s, so the container '
-                    'was not created rather than started without them.') % {
+                    'was not created rather than started without '
+                    '%(them)s.') % {
                 'options': ', '.join(option for _field, option
-                                     in unenforceable)}
+                                     in unenforceable),
+                'them': 'it' if len(unenforceable) == 1 else 'them'}
             self._fail_container(context, container, msg, unset_host=True)
             raise exception.Invalid(msg)
         shm = getattr(container, 'shm_size', None)
