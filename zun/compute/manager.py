@@ -1543,6 +1543,37 @@ class Manager(periodic_task.PeriodicTasks):
         except exception.ContainerNotFound:
             return None
 
+    @staticmethod
+    def _as_held(container):
+        """What the container's fields hold, and which it is to change.
+
+        Copied, since a driver may change a dict where it is and set it
+        again: the same object then, and not the same.
+        """
+        return (
+            {name: copy.deepcopy(getattr(container, name))
+             for name in container.fields
+             if container.obj_attr_is_set(name)},
+            set(container.obj_what_changed()))
+
+    @staticmethod
+    def _forget_what_did_not_move(container, held):
+        """Leave as changes only what a look at the runtime moved.
+
+        A field is changed by being set, to whatever. A driver that finds
+        a running container running sets its status to Running, and the
+        record then had a change to write: every show read the record
+        again and wrote it under its row's lock, the same values over
+        themselves. That was most of what a node did for a show, and
+        shows of one container waited on each other for the lock.
+        """
+        values, before = held
+        same = [name for name in container.obj_what_changed()
+                if name not in before and name in values and
+                getattr(container, name) == values[name]]
+        if same:
+            container.obj_reset_changes(same)
+
     @translate_exception
     def container_show(self, context, container):
         LOG.debug('Showing container: %s', container.uuid)
@@ -1558,8 +1589,10 @@ class Manager(periodic_task.PeriodicTasks):
             return container
         try:
             # NOTE(hongbin): capsule shouldn't reach here
+            held = self._as_held(container)
             container = self.driver.show(context, container)
             self.release_volumes_of_removed(context, container)
+            self._forget_what_did_not_move(container, held)
             if container.obj_what_changed():
                 # An operation may have begun while the runtime was asked.
                 current = self._fresh_record(container)
