@@ -171,7 +171,8 @@ class TestManager(base.TestCase):
                                return_value=['capsule']), \
                 mock.patch.object(manager.objects.Container, 'list_by_host',
                                   return_value=['container']), \
-                mock.patch.object(mgr, '_release_those_found_stopped'):
+                mock.patch.object(mgr, '_release_those_found_stopped'), \
+                mock.patch.object(mgr, '_release_capsules_that_finished'):
             mgr.sync_container_state(self.context)
 
     def test_capsules_are_synced_by_the_capsule_driver(self):
