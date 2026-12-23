@@ -2133,7 +2133,10 @@ class DockerDriver(driver.BaseDriver, driver.ContainerDriver,
             streak = health.get('FailingStreak')
             if not isinstance(streak, int):
                 streak = None
-        if checks != held('health_log'):
+        # No checks reads back as an empty list, the column's own way of
+        # holding nothing; taken for a difference from None, it was a
+        # write of the row at every look at a container never checked.
+        if (checks or None) != (held('health_log') or None):
             container.health_log = checks
         if streak != held('failing_streak'):
             container.failing_streak = streak

@@ -301,3 +301,40 @@ class TestWhatTheHealthcheckFound(base.DriverTestCase):
             'Log': [self._check(1)]})
 
         self.assertEqual(set(), container.obj_what_changed())
+
+
+class TestNoHealthcheckIsNotWrittenAtEveryLook(base.DriverTestCase):
+    """A container with no healthcheck has nothing of one to write.
+
+    The column gives an empty list back for the nothing put in it, and
+    the runtime says None: the two were taken for different, and every
+    show of every container with no healthcheck wrote the row. With
+    two nodes of the database written to at once those writes ended
+    each other, and the shows were answered 500 (2026-12-23).
+    """
+
+    def test_an_empty_list_held_and_none_found_are_the_same(self):
+        container = obj_utils.get_test_container(
+            self.context, status='Running', health_log=[],
+            failing_streak=None)
+        container.obj_reset_changes()
+        driver = docker_driver.DockerDriver.__new__(
+            docker_driver.DockerDriver)
+
+        driver._populate_health_checks(container, None)
+
+        self.assertEqual(set(), container.obj_what_changed())
+
+    def test_checks_that_went_away_are_still_written(self):
+        container = obj_utils.get_test_container(
+            self.context, status='Running',
+            health_log=[{'start': 'a', 'end': 'b', 'exit_code': 0,
+                         'output': 'ok'}], failing_streak=0)
+        container.obj_reset_changes()
+        driver = docker_driver.DockerDriver.__new__(
+            docker_driver.DockerDriver)
+
+        driver._populate_health_checks(container, None)
+
+        self.assertIn('health_log', container.obj_what_changed())
+        self.assertIsNone(container.health_log)
