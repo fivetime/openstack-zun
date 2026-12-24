@@ -1967,6 +1967,7 @@ class Manager(periodic_task.PeriodicTasks):
 
         utils.spawn_n(do_container_unpause)
 
+    @messaging.expected_exceptions(exception.LogsRemoved)
     @translate_exception
     def container_logs(self, context, container, stdout, stderr,
                        timestamps, tail, since):
@@ -1978,6 +1979,9 @@ class Manager(periodic_task.PeriodicTasks):
                                          stdout=stdout, stderr=stderr,
                                          timestamps=timestamps, tail=tail,
                                          since=since)
+        except exception.LogsRemoved:
+            # Answered as that: nothing went wrong here.
+            raise
         except exception.DockerError as e:
             LOG.error("Error occurred while calling Docker logs API: %s",
                       str(e))
@@ -3482,6 +3486,7 @@ class Manager(periodic_task.PeriodicTasks):
         if hasattr(self.capsule_driver, 'update_containers_states'):
             self.capsule_driver.update_containers_states(ctx, capsules, self)
             self._release_capsules_that_finished(ctx, capsules)
+            self._trim_capsule_logs(capsules)
         elif isinstance(self.driver, driver_module.ContainerDriver):
             self.driver.update_containers_states(ctx, capsules, self)
         else:
@@ -3490,6 +3495,16 @@ class Manager(periodic_task.PeriodicTasks):
             # operation until the driver implements this.
             LOG.debug('State sync is not implemented by capsule driver %s',
                       type(self.capsule_driver).__name__)
+
+    def _trim_capsule_logs(self, capsules):
+        """Hold what capsules have printed on this node to its size."""
+        trim = getattr(self.capsule_driver, 'trim_logs', None)
+        if trim is None:
+            return
+        try:
+            trim(capsules)
+        except Exception as e:
+            LOG.warning('Could not look at the size of capsule logs: %s', e)
 
     @periodic_task.periodic_task(spacing=_REPORT_TICK, run_immediately=False)
     @context.set_context

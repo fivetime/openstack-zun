@@ -283,6 +283,21 @@ waits for it).
                help='Log files kept per capsule container, counting the one '
                     'being written. Not below 2: the runtime is still writing '
                     'to the old file until it has reopened the new one.'),
+    cfg.IntOpt('cri_log_budget',
+               default=0,
+               min=0,
+               help='MiB that everything under cri_log_root may come to on '
+                    'this node; 0, the default, sets no size. Past it, what '
+                    'capsules that have finished and given back all they '
+                    'held have printed is removed, the one that finished '
+                    'longest ago first, until the rest fits: a capsule that '
+                    'holds nothing of the node is limited by nothing of the '
+                    'node, and each keeps cri_log_max_size times '
+                    'cri_log_max_files for every container until it is '
+                    'deleted. The logs of such a capsule are then answered '
+                    'as gone (410). What running capsules, and those that '
+                    'will run again, have printed is counted and never '
+                    'removed, so this is not a limit on them.'),
     cfg.IntOpt('cri_log_rotate_interval',
                default=10,
                min=1,

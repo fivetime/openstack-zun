@@ -34,7 +34,9 @@ _UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
 #: A lock is named by the uuid and nothing else; a name that is not one is
 #: somebody else's lock.
 LOCK = re.compile('^(%s)$' % _UUID)
-LOG_FILE = re.compile(r'^(%s)\.log(\.\d+)?$' % _UUID)
+#: With what marks a container's logs as removed for room
+#: (zun.container.cri.logfiles.clear).
+LOG_FILE = re.compile(r'^(%s)\.log(\.\d+|\.gone)?$' % _UUID)
 HOSTS_FILE = re.compile(r'^(%s)\.hosts$' % _UUID)
 
 

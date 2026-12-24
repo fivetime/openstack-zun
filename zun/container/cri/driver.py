@@ -1849,6 +1849,10 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
         lines just after a rotation should not answer with almost nothing.
         """
         paths = logfiles.oldest_first(CONF.cri_log_root, container.uuid)
+        if not paths and logfiles.cleared(CONF.cri_log_root,
+                                          container.uuid):
+            # Not the same as having printed nothing (trim_logs).
+            raise exception.LogsRemoved(container=container.uuid)
         if not paths:
             # A container that has not started yet has no file, and empty
             # output says that better than an error would. Logged because the
@@ -3659,6 +3663,67 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
                         (not limit or _restart_count(member) < limit)):
                     return False
         return True
+
+    def trim_logs(self, capsules):
+        """Hold what is under cri_log_root to cri_log_budget.
+
+        By removing what capsules that have given back all they held have
+        printed, the one that finished longest ago first -- which is the
+        one whose files were written to longest ago -- and all of a
+        capsule's together. Nothing else is removed: what is left may
+        still be more than the budget, and that is said.
+
+        Returns the uuids of the capsules whose logs were removed.
+        """
+        budget = CONF.cri_log_budget * units.Mi
+        if not budget:
+            return []
+        root = CONF.cri_log_root
+        held = logfiles.held(root)
+        total = sum(size for size, _written in held.values())
+        if total <= budget:
+            return []
+        finished = []
+        for capsule in capsules:
+            if not self.is_released(capsule):
+                continue
+            members = [member.uuid for member in
+                       list(getattr(capsule, 'init_containers', None) or []) +
+                       list(getattr(capsule, 'containers', None) or [])
+                       if member.uuid in held]
+            if members:
+                finished.append((max(held[uuid][1] for uuid in members),
+                                 capsule.uuid, members))
+        trimmed = []
+        for _written, capsule_uuid, members in sorted(finished):
+            if total <= budget:
+                break
+            freed = 0
+            for uuid in members:
+                try:
+                    logfiles.clear(root, uuid)
+                except OSError as e:
+                    LOG.warning('Could not remove the logs of container '
+                                '%(uuid)s of finished capsule %(capsule)s: '
+                                '%(err)s', {'uuid': uuid,
+                                            'capsule': capsule_uuid,
+                                            'err': e})
+                    continue
+                freed += held[uuid][0]
+            total -= freed
+            trimmed.append(capsule_uuid)
+            LOG.info('Removed the logs of finished capsule %(capsule)s, '
+                     '%(freed)d MiB: capsule logs on this node were over '
+                     'their %(budget)d MiB',
+                     {'capsule': capsule_uuid, 'freed': freed // units.Mi,
+                      'budget': CONF.cri_log_budget})
+        if total > budget:
+            LOG.warning('Capsule logs on this node come to %(total)d MiB, '
+                        'over their %(budget)d MiB, and none of it is of a '
+                        'capsule that has finished',
+                        {'total': total // units.Mi,
+                         'budget': CONF.cri_log_budget})
+        return trimmed
 
     @staticmethod
     def is_released(capsule):

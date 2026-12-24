@@ -65,6 +65,53 @@ def oldest_first(root, uuid):
     return paths
 
 
+def _gone(root, uuid):
+    return current(root, uuid) + '.gone'
+
+
+def held(root):
+    """What each container's files come to, and when one was last written.
+
+    {uuid: (bytes, time)}, of the file being written and those put aside.
+    """
+    found = {}
+    try:
+        entries = os.scandir(root)
+    except FileNotFoundError:
+        return found
+    with entries:
+        for entry in entries:
+            uuid, dot, rest = entry.name.partition('.log')
+            if not dot or (rest and not rest[1:].isdigit()):
+                continue
+            try:
+                stat = entry.stat()
+            except FileNotFoundError:
+                continue
+            size_was, time_was = found.get(uuid, (0, 0))
+            found[uuid] = (size_was + stat.st_size,
+                           max(time_was, stat.st_mtime))
+    return found
+
+
+def clear(root, uuid):
+    """Remove what a container printed, and leave word that it was.
+
+    So that a reader is told it is gone and not that there was nothing.
+    """
+    with open(_gone(root, uuid), 'w'):
+        pass
+    for path in oldest_first(root, uuid):
+        try:
+            os.unlink(path)
+        except FileNotFoundError:
+            pass
+
+
+def cleared(root, uuid):
+    return os.path.exists(_gone(root, uuid))
+
+
 def uuid_of(root, path):
     """The container a current log file belongs to, or None."""
     # Normalised: the runtime joins the directory it was given with a file
@@ -126,7 +173,7 @@ def remove(root, uuid):
     succeeded by now: a file that will not go is worth a warning, not a record
     stuck in Deleting.
     """
-    for path in oldest_first(root, uuid):
+    for path in oldest_first(root, uuid) + [_gone(root, uuid)]:
         try:
             os.unlink(path)
         except FileNotFoundError:

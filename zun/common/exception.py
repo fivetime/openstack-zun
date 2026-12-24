@@ -812,6 +812,12 @@ class ContainerActionEventNotFound(ZunException):
     message = _("Event %(event)s not found for action id %(action_id)s")
 
 
+class LogsRemoved(ZunException):
+    message = _("The logs of %(container)s were removed to make room on "
+                "its node.")
+    code = 410
+
+
 class OverQuota(ZunException):
     message = _("Quota exceeded for resources: %(overs)s")
     code = 403
