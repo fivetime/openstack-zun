@@ -126,6 +126,24 @@ Zun 容器),§4.11 以后大部分 container 侧的改动是为它做的。
   - ⚠️ 默认上限下 `disk` 最先撞:没写大小的容器按 `default_disk`(10 GiB)计,默认 `disk` 上限 100 GiB,约 10 个单容器胶囊就满。
   - 测试床实测(b2fd32a7 之前的 1fcac1d0):用量正确;超 cpu、超个数 403 且不留记录;租户自己改配额 403;Never 胶囊结束并释放后额度让出。
     kubezun 回归:配额满时 Pod 等待重试,删一个后 39 秒补上;Job 连续起 Pod 短暂撞上未释放的那个,重试后完成。
+- **容器的磁盘包含镜像**(2026-12-24,`[DEFAULT] disk_holds_image`,默认关;`zun/image/guard.py` 的 `room`/`writable`/`pulling(room=)`):
+  原来容器的 `disk` 只是可写层上限,镜像多大都不算:镜像占节点的空间没有任何配额计它,调度按 `disk` 给节点记账也不知道它,
+  于是会把容器调度到镜像放不下的节点上。用户定的口径:**租户占的空间都算租户的**,和 Nova 容器驱动"规格根盘包含镜像"一致。
+  打开后:`disk` = 镜像 + 可写层。
+  - 镜像按**打包(压缩)大小**算,即 Harbor 里显示的、清单里各层 size 之和,和 `image_size` 配额量的是同一个数——租户创建前自己看得到。
+    解压后的实际占用没人能事先知道;这部分差额由平台承担,和层共享省下的空间是同一笔账的两头(用户 2026-12-24 定)。
+  - 镜像打包大小 ≥ `disk` 时在**拉取前**拒绝:`ImageLargerThanDisk`(`ImagePullRefused` 的子类),
+    "The image could not be pulled: it is X GiB compressed, and the disk of N GiB asked for holds the image and what the container writes. Ask for M GiB or more"
+    (X 一位小数,N、M 整数,M = floor(X)+1)。DaaS 网关把它换成 400 和 `--storage-opt size=MG`。
+  - 可写层上限 = `disk` − 镜像打包大小,按字节:Docker 驱动给 `storage_opt size=<字节>`,CRI 给快照的 max-size 标签。
+  - 配额的 `disk` 和 placement 的 DISK_GB 记法不变(仍按 `disk`),于是自然包含了镜像。
+  - 只对经 `[image_cache]` 拉的镜像生效(拉取前从清单知道大小);其它镜像按 0 计。胶囊自己的沙箱镜像是运营的,不计;胶囊成员按容器同样处理。
+  - 镜像大小不存进记录:每次建容器(含重启重建)前都会重新向 Harbor 定位镜像,用当次的大小;Always 策略下镜像变大会在重启时被拒。
+  - 存量容器不变(Docker 的上限是创建时定的);CRI 成员重启重建时按新规则重新算。
+  - 测试床实测(04 CRI/Kata、06 Docker,9331b2d7,`disk`=1):3.4 GiB 的镜像两条路径都在拉取前被拒,docker 客户端看到
+    "the image is 3.4 GiB compressed, and a container's size of 1G holds its image ... ask for --storage-opt size=4G or more",不留容器;
+    约 41 MB 的镜像,容器内看到的根文件系统比 2 MB 的镜像小约 39 MB(04:1011040K→971612K;06:1046424K→1006288K),写到上限即停。
+  - ⚠️ 未处理:被拒的创建在 zun-compute 里按 ERROR 带堆栈记了三处(和 `ImageTooLarge` 等其它拒绝一样,原有行为),数错误日志时要排除。
 - **每台节点的胶囊日志总预算**(2026-12-24,`[DEFAULT] cri_log_budget`,MiB,默认 0 = 不限):胶囊释放后不再占节点的任何额度,
   就没有东西限制已结束胶囊的数量,而每个容器留着最多 `cri_log_max_size × cri_log_max_files` 的日志在节点系统盘上,直到被删除。
   超过预算时,每次状态同步清一轮(`CriDriver.trim_logs`):只清已释放胶囊的日志,按日志最后写入时间从旧到新,一个胶囊的全部容器一起清,
