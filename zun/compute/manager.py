@@ -727,17 +727,23 @@ class Manager(periodic_task.PeriodicTasks):
                          requested_volumes, container, run, pci_requests=None):
         @utils.synchronized(container.uuid)
         def do_container_create():
-            with utils.FinishAction(context, container_actions.CREATE,
-                                    container.uuid):
-                self._wait_for_volumes_available(context, requested_volumes,
-                                                 container)
-                self._attach_volumes(context, container, requested_volumes)
-                self._check_support_disk_quota(context, container)
-                created_container = self._do_container_create(
-                    context, container, requested_networks, requested_volumes,
-                    pci_requests, limits)
-                if run:
-                    self._do_container_start(context, created_container)
+            try:
+                with utils.FinishAction(context, container_actions.CREATE,
+                                        container.uuid):
+                    self._wait_for_volumes_available(
+                        context, requested_volumes, container)
+                    self._attach_volumes(context, container,
+                                         requested_volumes)
+                    self._check_support_disk_quota(context, container)
+                    created_container = self._do_container_create(
+                        context, container, requested_networks,
+                        requested_volumes, pci_requests, limits)
+                    if run:
+                        self._do_container_start(context, created_container)
+            except exception.ImagePullRefused:
+                # An answer, on the container and its action by now, and
+                # not something the task failed at (_say_not_created).
+                pass
 
         # A create waits for the init containers to finish, which the tenant
         # decides. Not on the pool, or those waits are all the pool does.
@@ -746,6 +752,19 @@ class Manager(periodic_task.PeriodicTasks):
             utils.spawn_worker(do_container_create)
         else:
             utils.spawn_n(do_container_create)
+
+    @staticmethod
+    def _say_not_created(message, error):
+        """Log why a container was not created.
+
+        With its stack, unless it is a pull that was refused: that is an
+        answer written for the tenant, and reads in a node's log as the
+        node failing, three times over for every time a tenant is told.
+        """
+        if isinstance(error, exception.ImagePullRefused):
+            LOG.info(message, str(error))
+        else:
+            LOG.exception(message, str(error))
 
     @contextlib.contextmanager
     def _update_task_state(self, context, container, task_state):
@@ -850,8 +869,7 @@ class Manager(periodic_task.PeriodicTasks):
                             reasons.for_tenant(e, reasons.IMAGE_NOT_PULLED))
                 except Exception as e:
                     with excutils.save_and_reraise_exception():
-                        LOG.exception("Unexpected exception: %s",
-                                      str(e))
+                        self._say_not_created("Unexpected exception: %s", e)
                         self._fail_container(
                             context, container,
                             reasons.for_tenant(e, reasons.IMAGE_NOT_PULLED))
@@ -918,8 +936,7 @@ class Manager(periodic_task.PeriodicTasks):
                         unset_host=True)
             except Exception as e:
                 with excutils.save_and_reraise_exception():
-                    LOG.exception("Unexpected exception: %s",
-                                  str(e))
+                    self._say_not_created("Unexpected exception: %s", e)
                     self._fail_container(
                         context, container,
                         reasons.for_tenant(e, reasons.NOT_CREATED),
@@ -974,8 +991,8 @@ class Manager(periodic_task.PeriodicTasks):
             # returns 404 for an allocation that is already gone, and the
             # reportclient treats that as success.
             with excutils.save_and_reraise_exception():
-                LOG.exception("Container create failed, releasing its "
-                              "placement allocation: %s", str(e))
+                self._say_not_created("Container create failed, releasing "
+                                      "its placement allocation: %s", e)
                 notifications.notify_error(context, container, 'create', e,
                                            host=self.host)
                 try:
