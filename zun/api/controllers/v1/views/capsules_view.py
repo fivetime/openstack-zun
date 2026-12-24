@@ -28,6 +28,10 @@ _basic_keys = (
     'addresses',
     'status',
     'status_reason',
+    # 'released' once a capsule that will not run again has given back its
+    # VM, volumes, addresses and quota: what tells a caller the record is
+    # kept to be read and costs nothing (consts.CAPSULE_RELEASED).
+    'status_detail',
     'restart_policy',
     'name',
     'labels',
