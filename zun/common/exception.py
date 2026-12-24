@@ -485,6 +485,13 @@ class ImageTooLarge(ImagePullRefused):
                 "compressed, and the quota allows %(limit)s GiB")
 
 
+class ImageLargerThanDisk(ImagePullRefused):
+    message = _("The image could not be pulled: it is %(size)s GiB "
+                "compressed, and the disk of %(disk)s GiB asked for holds "
+                "the image and what the container writes. Ask for %(least)s "
+                "GiB or more")
+
+
 class ImagePullsExceeded(ImagePullRefused):
     message = _("The image could not be pulled: as many pulls as the quota "
                 "allows were under way for too long")

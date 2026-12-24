@@ -53,6 +53,7 @@ from zun.container.docker import utils as docker_utils
 from zun.container import driver
 from zun.container import orphan
 from zun.image import driver as img_driver
+from zun.image import guard as image_guard
 from zun.network import network as zun_network
 from zun.network import neutron
 from zun import objects
@@ -493,6 +494,22 @@ class DockerDriver(driver.BaseDriver, driver.ContainerDriver,
             except Exception:
                 LOG.warning("Unable to read image data from tarfile")
 
+    @staticmethod
+    def _storage_opt(container, image):
+        """What the container may write, for docker, or None for no size.
+
+        All of its disk, or what its image leaves of it where the disk holds
+        that too (disk_holds_image): then in bytes, which is rarely a whole
+        number of GiB.
+        """
+        if not container.disk:
+            return None
+        left = image_guard.writable(container,
+                                    (image or {}).get('packed_size'))
+        if left == int(container.disk) * image_guard.GiB:
+            return {'size': str(container.disk) + 'G'}
+        return {'size': str(left)}
+
     def create(self, context, container, image, requested_networks,
                requested_volumes):
         with docker_utils.docker_client() as docker:
@@ -630,9 +647,9 @@ class DockerDriver(driver.BaseDriver, driver.ContainerDriver,
             host_config['restart_policy'] = {'Name': name,
                                              'MaximumRetryCount': count}
 
-        if container.disk:
-            disk_size = str(container.disk) + 'G'
-            host_config['storage_opt'] = {'size': disk_size}
+        storage_opt = self._storage_opt(container, image)
+        if storage_opt:
+            host_config['storage_opt'] = storage_opt
         self._apply_flavor_limits(container, host_config)
         if container.cpu_policy == 'dedicated':
             host_config['cpuset_cpus'] = container.cpuset.cpuset_cpus

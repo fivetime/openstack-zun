@@ -34,6 +34,7 @@ from zun.common import context as zun_context
 from zun.common import exception
 from zun.common import quota
 import zun.conf
+from zun import objects
 
 CONF = zun.conf.CONF
 LOG = logging.getLogger(__name__)
@@ -229,30 +230,81 @@ def _floor(driver, ref, path):
     return max(disk[0] - _LITTLE, 0)
 
 
+_PACKED = '_packed_image'
+
+
+def room(container):
+    """The bytes a container's disk has for its image, or None for any.
+
+    None unless disk_holds_image. A capsule's own image is the operator's,
+    and a container that asked for no size is held to none.
+    """
+    if not CONF.disk_holds_image or isinstance(container, objects.Capsule):
+        return None
+    disk = getattr(container, 'disk', None)
+    return int(disk) * GiB if disk else None
+
+
+def note_packed(container, packed):
+    """Keep what pulling() gave for the container about to be made.
+
+    On the object and not its record: the image is looked for again before
+    every time a container is made of it.
+    """
+    setattr(container, _PACKED, packed)
+
+
+def packed(container):
+    return getattr(container, _PACKED, None)
+
+
+def writable(container, packed):
+    """The bytes a container may write, or None where it has no size.
+
+    packed: the bytes of its image's layers as sent, or None if unknown.
+    """
+    disk = getattr(container, 'disk', None)
+    if not disk:
+        return None
+    whole = int(disk) * GiB
+    if room(container) is None or not packed:
+        return whole
+    # More than nothing: pulling() refused an image this large.
+    return max(whole - int(packed), 0)
+
+
 @contextlib.contextmanager
-def pulling(driver, project_id, ref, size=None):
+def pulling(driver, project_id, ref, size=None, room=None):
     """Hold a pull, made in the block, to the limits above.
 
     driver: the container driver whose runtime keeps the image
     ref: what the runtime is told to pull
     size: returns the bytes of the image's layers, where that can be known
+    room: the bytes the image has to be smaller than (see room()), if any
 
-    Raises an ImagePullRefused, whatever the pull itself failed with.
+    Gives the bytes of the image's layers where room was named and they are
+    known, else None. Raises an ImagePullRefused, whatever the pull itself
+    failed with.
     """
+    has = None
     if size is not None:
         limit = _limit(project_id, 'image_size')
-        if limit >= 0:
+        if limit >= 0 or room is not None:
             has = size()
-            if has > limit * GiB:
-                raise exception.ImageTooLarge(size=round(has / GiB, 1),
-                                              limit=limit)
+        if limit >= 0 and has > limit * GiB:
+            raise exception.ImageTooLarge(size=round(has / GiB, 1),
+                                          limit=limit)
+        if room is not None and has >= room:
+            raise exception.ImageLargerThanDisk(
+                size=round(has / GiB, 1), disk=room // GiB,
+                least=has // GiB + 1)
     with _turn(project_id):
         path = driver.image_disk_path()
         watch = _Watch(path, _floor(driver, ref, path))
         watch.start()
         _current.watch = watch
         try:
-            yield
+            yield has if room is not None else None
         except Exception as e:
             if watch.stopped:
                 raise exception.NoRoomForImage() from e

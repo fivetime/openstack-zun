@@ -788,7 +788,8 @@ class Manager(periodic_task.PeriodicTasks):
                            image_cache.registry_of(container, name),
                            name=name) as found, image_guard.pulling(
                                builder, container.project_id, found.ref,
-                               found.size):
+                               found.size,
+                               room=image_guard.room(container)) as packed:
             cached, _at, digest = found.ref.partition('@')
             registry = objects.Registry(
                 context, domain=found.host, username=found.username,
@@ -806,6 +807,8 @@ class Manager(periodic_task.PeriodicTasks):
                     str(e).replace(found.ref, name).replace(
                         cached, repo)) from e
         image['repo'], image['tag'] = cached, digest
+        # For the driver, which sizes what the container may write by it.
+        image['packed_size'] = packed
         return image, loaded
 
     def _do_container_create_base(self, context, container, requested_networks,

@@ -2049,11 +2049,14 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
             with images.locate(
                     container, image_cache.registry_of(container)) as found:
                 on_found(found.present)
-                with image_guard.pulling(self, container.project_id,
-                                         found.ref, found.size):
+                with image_guard.pulling(
+                        self, container.project_id, found.ref, found.size,
+                        room=image_guard.room(container)) as packed:
                     self._pull_image_ref(found.ref, api_pb2.AuthConfig(
                         username=found.username, password=found.password,
                         server_address='https://' + found.host), runtime)
+                # For the container made of it next (_snapshot_annotations).
+                image_guard.note_packed(container, packed)
             return found.ref
         except (exception.ImageNotFound, exception.ImagePullRefused):
             raise
@@ -3080,7 +3083,9 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
                         'will be applied.',
                         {'uuid': container.uuid, 'disk': container.disk})
             return {}
-        return {MAX_SIZE_LABEL: str(int(container.disk) * units.Gi)}
+        # Less its image, where the disk holds that too.
+        return {MAX_SIZE_LABEL: str(image_guard.writable(
+            container, image_guard.packed(container)))}
 
     def _record_start(self, container):
         """Read when this run of the container started, from the runtime.

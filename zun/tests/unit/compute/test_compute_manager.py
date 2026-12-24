@@ -420,7 +420,7 @@ class TestManager(base.TestCase):
         found = images.locate.return_value.__enter__.return_value
         self.pulling.assert_called_once_with(
             self.compute_manager.driver, container.project_id, found.ref,
-            found.size)
+            found.size, room=None)
 
     def test_containers_can_be_left_out_of_the_cache(self):
         # Capsules moved first; those of the Container API wait for theirs.

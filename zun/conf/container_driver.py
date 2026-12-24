@@ -349,7 +349,26 @@ waits for it).
                     '(will be used if user do not specify '
                     'container\'s disk). This value should be '
                     'in range [minimum_disk, maximum_disk]. Default '
-                    'is 10 (GiB).')
+                    'is 10 (GiB).'),
+    cfg.BoolOpt('disk_holds_image',
+                default=False,
+                help='Whether the disk of a container holds its image as '
+                     'well as what the container writes, as the root disk '
+                     'of a server holds its image. Off, the default, a '
+                     'container may write all of its disk whatever its '
+                     'image comes to. On, it may write what its image '
+                     'leaves, and an image that is not smaller than the '
+                     'disk is refused before it is pulled, with the size to '
+                     'ask for; the quota for disk and what the scheduler '
+                     'allocates of a node then cover images. An image is '
+                     'counted as its layers are sent (compressed, the size '
+                     'a registry shows), not as they come to unpacked on '
+                     'the node: its owner can read the first before asking '
+                     'and nobody the second. Only for images pulled through '
+                     '[image_cache], where that size is known before the '
+                     'pull; any other image is counted as nothing. '
+                     'Containers that exist are not changed. A member of a '
+                     'capsule is held to it like a container.')
 ]
 
 

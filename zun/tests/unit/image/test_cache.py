@@ -481,7 +481,8 @@ class DriverTest(base.TestCase):
             ref, 'harbor.example.com', 'robot$zun', 'pw', size=len)
         self.assertEqual(ref, self.driver._pull_image(
             self.context, self.container))
-        self.pulling.assert_called_once_with(self.driver, 'p', ref, len)
+        self.pulling.assert_called_once_with(self.driver, 'p', ref, len,
+                                             room=None)
         request = self._request()
         self.assertEqual(
             (ref, 'robot$zun', 'https://harbor.example.com'),
