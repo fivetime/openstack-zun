@@ -369,6 +369,11 @@ def _copy_needs_it_running(copy):
         except grpc.RpcError as e:
             if not _not_running(e):
                 raise
+            refused = True
+        if refused:
+            # Outside the handler, so that the runtime's refusal does not
+            # travel with this one: a remote error carries the whole chain
+            # to whoever asked, and what reads it finds that sentence.
             raise exception.Conflict(_(
                 'Container %s is not running: on this host files are '
                 'copied by the container itself, so start it first')

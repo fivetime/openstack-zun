@@ -2309,6 +2309,7 @@ class Manager(periodic_task.PeriodicTasks):
             LOG.exception("Unexpected exception: %s", str(e))
             raise
 
+    @messaging.expected_exceptions(exception.Conflict, exception.Invalid)
     @translate_exception
     def container_get_archive(self, context, container, path, encode_data):
         LOG.debug('Copying resource from the container: %s', container.uuid)
@@ -2318,6 +2319,9 @@ class Manager(periodic_task.PeriodicTasks):
             if encode_data:
                 filedata = utils.encode_file_data(filedata)
             return filedata, stat
+        except (exception.Conflict, exception.Invalid):
+            # The caller's to fix, and answered as such.
+            raise
         except exception.DockerError as e:
             LOG.error(
                 "Error occurred while calling Docker get_archive API: %s",
@@ -2327,6 +2331,7 @@ class Manager(periodic_task.PeriodicTasks):
             LOG.exception("Unexpected exception: %s", str(e))
             raise
 
+    @messaging.expected_exceptions(exception.Conflict, exception.Invalid)
     @translate_exception
     def container_put_archive(self, context, container, path, data,
                               decode_data, options=None):
@@ -2339,6 +2344,9 @@ class Manager(periodic_task.PeriodicTasks):
                 return self.driver.put_archive(context, container, path,
                                                data, **options)
             return self.driver.put_archive(context, container, path, data)
+        except (exception.Conflict, exception.Invalid):
+            # The caller's to fix, and answered as such.
+            raise
         except exception.DockerError as e:
             LOG.error(
                 "Error occurred while calling Docker put_archive API: %s",

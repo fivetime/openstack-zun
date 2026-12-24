@@ -64,6 +64,20 @@ class TestCopyNeedsItRunning(base.TestCase):
         self.assertIn('not running', str(e))
         self.assertIn('u-1', str(e))
 
+    def test_the_refusal_does_not_carry_the_runtime_s_own(self):
+        """What travels with it is shown to whoever asked.
+
+        The runtime's sentence went out in the reply beside this one, and
+        the gateway, finding it, passed that on in place of the reason
+        (testbed, 2026-12-24).
+        """
+        self._stopped()
+
+        e = self.assertRaises(exception.Conflict, self.driver.get_archive,
+                              {}, self.container, '/root/f')
+
+        self.assertIsNone(e.__context__)
+
     def test_writing_to_one_that_stopped_is_a_conflict(self):
         self._stopped()
 
