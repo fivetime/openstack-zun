@@ -155,6 +155,16 @@ class TestLogBudget(base.TestCase):
 
         self.assertEqual(b'', self.driver.show_logs(None, member))
 
+    def test_one_that_printed_nothing_has_nothing_to_remove(self):
+        """Its file is there and empty, and its logs are not "removed"."""
+        quiet = self._capsule(1, 0)
+        self._write(_uuid(999), 12)
+
+        self.assertEqual([], self.driver.trim_logs([quiet]))
+
+        self.assertEqual(
+            b'', self.driver.show_logs(None, quiet.containers[0]))
+
     def test_it_is_not_trimmed_twice(self):
         capsule = self._capsule(1, 12)
         self.driver.trim_logs([capsule])

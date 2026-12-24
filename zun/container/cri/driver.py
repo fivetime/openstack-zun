@@ -3691,7 +3691,9 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
                        list(getattr(capsule, 'init_containers', None) or []) +
                        list(getattr(capsule, 'containers', None) or [])
                        if member.uuid in held]
-            if members:
+            # One that printed nothing has nothing to make room with, and
+            # would be answered as one whose logs were removed.
+            if sum(held[uuid][0] for uuid in members):
                 finished.append((max(held[uuid][1] for uuid in members),
                                  capsule.uuid, members))
         trimmed = []
