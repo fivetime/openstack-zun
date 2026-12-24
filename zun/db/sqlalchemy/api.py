@@ -85,6 +85,9 @@ def _session_for_read():
 # NOTE(mnasiadka): Please add @oslo_db_api.retry_on_deadlock decorator to
 # any new methods using _session_for_write (as deadlocks happen on write), so
 # that oslo_db is able to retry in case of deadlocks.
+# NOTE(fivetime): oslo.db reads that mark off the method the caller names
+# (DBAPI.__getattr__), so it has to be on the method called from outside. On
+# a method inside, one only another method here calls, nothing reads it.
 def _session_for_write():
     return _wrap_session(enginefacade.writer.using(_CONTEXT))
 
@@ -625,6 +628,7 @@ class Connection(object):
                 raise exception.VolumeMappingNotFound(
                     volume_mapping_uuid)
 
+    @oslo_db_api.retry_on_deadlock
     def update_volume_mapping(self, context, volume_mapping_uuid, values):
         # NOTE(dtantsur): this can lead to very strange errors
         if 'uuid' in values:
@@ -689,6 +693,7 @@ class Connection(object):
             if count != 1:
                 raise exception.VolumeNotFound(volume=volume_uuid)
 
+    @oslo_db_api.retry_on_deadlock
     def update_volume(self, context, volume_uuid, values):
         # NOTE(dtantsur): this can lead to very strange errors
         if 'uuid' in values:
@@ -804,6 +809,7 @@ class Connection(object):
                                                    repo=values['repo'])
             return image
 
+    @oslo_db_api.retry_on_deadlock
     def update_image(self, image_id, values):
         # NOTE(dtantsur): this can lead to very strange errors
         if 'uuid' in values:
@@ -929,6 +935,7 @@ class Connection(object):
                 raise exception.ResourceProviderNotFound(
                     resource_provider=provider_id)
 
+    @oslo_db_api.retry_on_deadlock
     def update_resource_provider(self, context, provider_id, values):
         if 'uuid' in values:
             msg = _("Cannot overwrite UUID for an existing ResourceProvider.")
@@ -1216,6 +1223,7 @@ class Connection(object):
                 raise exception.ComputeNodeNotFound(
                     compute_node=node_uuid)
 
+    @oslo_db_api.retry_on_deadlock
     def update_compute_node(self, context, node_uuid, values):
         if 'uuid' in values:
             msg = _("Cannot overwrite UUID for an existing ComputeNode.")
@@ -1631,6 +1639,7 @@ class Connection(object):
                         field='UUID', value=values['uuid'])
             return network
 
+    @oslo_db_api.retry_on_deadlock
     def update_network(self, context, network_uuid, values):
         # NOTE(dtantsur): this can lead to very strange errors
         if 'uuid' in values:
@@ -1930,6 +1939,7 @@ class Connection(object):
                 return None, None
             return row.digest, row.updated_at or row.created_at
 
+    @oslo_db_api.retry_on_deadlock
     def set_image_digest(self, context, project_id, architecture, image,
                          digest):
         values = (project_id, architecture, image, digest)
