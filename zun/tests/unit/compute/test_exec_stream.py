@@ -179,9 +179,11 @@ class TestDrivers(base.TestCase):
     def test_cri_refuses_what_its_exec_has_no_room_for(self):
         driver = cri_driver.CriDriver.__new__(cri_driver.CriDriver)
 
+        # A user: nothing in every image changes it. A terminal it has
+        # had room for since 8a434f47.
         self.assertRaises(exception.Invalid, driver.execute_create_stream,
                           mock.sentinel.context, mock.Mock(), ['sh'], True,
-                          tty=True)
+                          user='www')
 
     def test_cri_asks_for_stderr_apart(self):
         driver = cri_driver.CriDriver.__new__(cri_driver.CriDriver)

@@ -122,6 +122,9 @@ class TestManagerOptions(base.TestCase):
         with mock.patch.object(self.manager, '_get_driver',
                                return_value=self.driver):
             self.driver.execute_create.return_value = 'e1'
+            # A driver that makes an exec first and starts it after, as
+            # docker's does; one that cannot has execute_left_running.
+            self.driver.execute_left_running = None
             answer = self.manager.container_exec(
                 self.context, self.container, 'sleep 9', True, False,
                 detach=True)
