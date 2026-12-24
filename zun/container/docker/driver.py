@@ -1947,6 +1947,20 @@ class DockerDriver(driver.BaseDriver, driver.ContainerDriver,
         policy = getattr(container, 'restart_policy', None) or {}
         return (policy.get('Name') or 'no') != 'no'
 
+    @staticmethod
+    def _has_returned(state):
+        """Whether the ExitCode the runtime gives is one a run returned.
+
+        Not of a container only created: docker says 0 of it, and it has
+        returned nothing. Written down, that 0 was what a container
+        removed as it ended had returned, for whoever asked before the
+        event telling of the ending had been written: an absent code is
+        asked for again, a 0 is taken.
+        """
+        if state.get('Status') == 'created':
+            return False
+        return bool(not state.get('Running') or state.get('Restarting'))
+
     def _record_exit_code(self, container, docker=None):
         """Set exit_code to what the runtime says the process ended with.
 
@@ -1961,7 +1975,7 @@ class DockerDriver(driver.BaseDriver, driver.ContainerDriver,
             else:
                 response = docker.inspect_container(container.container_id)
             state = response.get('State') or {}
-            if not state.get('Running') or state.get('Restarting'):
+            if self._has_returned(state):
                 container.exit_code = int(state['ExitCode'])
             self._populate_what_the_runtime_did(container, response,
                                                 force=True)
@@ -2260,8 +2274,7 @@ class DockerDriver(driver.BaseDriver, driver.ContainerDriver,
             # A container being restarted by its policy is `Running` to
             # docker while it is not: the code it just returned is there
             # to be read, and was being skipped as 0.
-            if 'ExitCode' in state and (not state.get('Running') or
-                                        state.get('Restarting')):
+            if 'ExitCode' in state and self._has_returned(state):
                 container.exit_code = state.get('ExitCode')
             if state.get('Error'):
                 if state.get('Status') in ('exited', 'removing'):
