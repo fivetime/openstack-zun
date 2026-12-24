@@ -755,7 +755,7 @@ class Manager(periodic_task.PeriodicTasks):
 
     @staticmethod
     def _say_not_created(message, error):
-        """Log why a container was not created.
+        """Log why a container was not created, or not started.
 
         With its stack, unless it is a pull that was refused: that is an
         answer written for the tenant, and reads in a node's log as the
@@ -1463,8 +1463,7 @@ class Manager(periodic_task.PeriodicTasks):
                         reasons.for_tenant(e, reasons.NOT_STARTED))
             except Exception as e:
                 with excutils.save_and_reraise_exception():
-                    LOG.exception("Unexpected exception: %s",
-                                  str(e))
+                    self._say_not_created("Unexpected exception: %s", e)
                     self._fail_container(
                         context, container,
                         reasons.for_tenant(e, reasons.NOT_STARTED))
@@ -1937,9 +1936,15 @@ class Manager(periodic_task.PeriodicTasks):
         def do_container_start():
             if not self._caught_up(container):
                 return
-            with utils.FinishAction(context, container_actions.START,
-                                    container.uuid):
-                self._do_container_start(context, container)
+            try:
+                with utils.FinishAction(context, container_actions.START,
+                                        container.uuid):
+                    self._do_container_start(context, container)
+            except exception.ImagePullRefused:
+                # A stopped container is made again from its image, which
+                # may have grown past its disk since. An answer, on the
+                # container and its action by now, as it is for a create.
+                pass
 
         utils.spawn_n(do_container_start)
 

@@ -70,3 +70,56 @@ class TestTheTask(base.TestCase):
 
     def test_anything_else_is_the_task_s_to_report(self):
         self.assertRaises(ValueError, self._create, ValueError('no'))
+
+
+class TestTheStart(base.TestCase):
+    """A stopped container is made again from its image by the start.
+
+    Its tag may name a larger image by then, and the start is refused for
+    it as a create would be (testbed, 2026-12-24: five lines of ERROR and
+    a stack for each such start).
+    """
+
+    def _start(self, error):
+        compute = manager.Manager.__new__(manager.Manager)
+        container = mock.Mock(uuid='u')
+        with mock.patch.object(utils, 'spawn_n',
+                               side_effect=lambda f: f()), \
+                mock.patch.object(utils, 'FinishAction') as action, \
+                mock.patch.object(compute, '_caught_up',
+                                  return_value=True), \
+                mock.patch.object(compute, '_do_container_start',
+                                  side_effect=error):
+            compute.container_start(None, container)
+        return action
+
+    def test_a_refusal_ends_it_quietly(self):
+        action = self._start(REFUSED)
+
+        # And the action still ends as one that failed, which is how
+        # whoever asked for the start learns that it did.
+        left_with = action.return_value.__exit__.call_args[0]
+        self.assertIs(exception.ImageLargerThanDisk, left_with[0])
+
+    def test_anything_else_is_the_task_s_to_report(self):
+        self.assertRaises(ValueError, self._start, ValueError('no'))
+
+    def test_the_refusal_is_said_without_a_stack(self):
+        compute = manager.Manager.__new__(manager.Manager)
+        compute.host = 'node'
+        compute.driver = mock.Mock()
+        compute.driver.start.side_effect = REFUSED
+        container = mock.Mock(uuid='u', task_state='starting')
+        start = manager.Manager._do_container_start
+        start = getattr(start, '__wrapped__', start)
+        with mock.patch.object(manager.notifications, 'lifecycle'), \
+                mock.patch.object(compute, '_attach_volumes_at_start'), \
+                mock.patch.object(compute, '_fail_container') as failed, \
+                mock.patch.object(manager.LOG, 'exception') as stack, \
+                mock.patch.object(manager.LOG, 'info') as said:
+            self.assertRaises(exception.ImageLargerThanDisk, start,
+                              compute, None, container)
+        stack.assert_not_called()
+        said.assert_called_once_with('Unexpected exception: %s',
+                                     str(REFUSED))
+        failed.assert_called_once()
