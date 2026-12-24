@@ -1244,7 +1244,11 @@ class Manager(periodic_task.PeriodicTasks):
         volmap.save(context)
 
     def _release_after_exit(self, context, uuid):
-        """The same for a container the runtime says ended by itself."""
+        """The same for a container the runtime says ended by itself.
+
+        True when it kept its volume only because it may be brought back:
+        whoever found it stopped looks again.
+        """
         @utils.synchronized(uuid)
         def release():
             container = self._fresh_record(
@@ -1253,12 +1257,13 @@ class Manager(periodic_task.PeriodicTasks):
                 return
             if container.auto_remove:
                 return
-            if (container.status != consts.STOPPED or
-                    self._may_be_started_by_the_runtime(container)):
+            if container.status != consts.STOPPED:
                 return
+            if self._may_be_started_by_the_runtime(container):
+                return True
             self._release_volumes_of_stopped(context, container)
 
-        release()
+        return release()
 
     def _release_capsules_that_finished(self, context, capsules):
         """Give back what capsules that will not run again still hold.
@@ -1352,24 +1357,34 @@ class Manager(periodic_task.PeriodicTasks):
         seen = getattr(self, '_seen_stopped', set())
         stopped = {c.uuid for c in containers
                    if getattr(c, 'status', None) == consts.STOPPED}
-        self._seen_stopped = stopped
+        self._seen_stopped = set(stopped)
         for uuid in stopped - seen:
             try:
-                self._release_after_exit(context, uuid)
+                if self._release_after_exit(context, uuid) is True:
+                    # Kept for a restart that may come. Found stopped
+                    # again at the next look, it may have run and ended
+                    # in between, for the last time.
+                    self._seen_stopped.discard(uuid)
             except Exception as e:
                 LOG.warning('Could not look at the volumes of container '
                             '%(uuid)s, found stopped: %(err)s',
                             {'uuid': uuid, 'err': e})
 
-    @staticmethod
-    def _may_be_started_by_the_runtime(container):
+    def _may_be_started_by_the_runtime(self, container):
         """Whether a restart policy can bring the container back unasked.
 
         The runtime does that without a word to this service, which then
         could not attach the volume first. Any policy counts, whatever the
         exit code was: `on-failure` after a clean exit would not restart,
         and holding the volume then is the lesser mistake.
+
+        A driver that restarts containers itself knows which it will, and
+        says (brings_back).
         """
+        brings_back = getattr(self._get_driver(container), 'brings_back',
+                              None)
+        if brings_back is not None:
+            return brings_back(container)
         policy = container.restart_policy or {}
         return (policy.get('Name') or 'no') != 'no'
 

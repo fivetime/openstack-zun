@@ -354,6 +354,28 @@ def _exec_conflict(container_id):
         'Container %s is not running') % container_id)
 
 
+def _copy_needs_it_running(copy):
+    """A copy asked of a container that has stopped is the caller's conflict.
+
+    The copy is a tar inside the container, so there is nothing to copy
+    with once it has stopped -- which docker's own copy, reading the
+    filesystem from outside, does not need. Said as that, rather than as
+    the runtime's refusal of the exec.
+    """
+    @functools.wraps(copy)
+    def wrapped(self, context, container, *args, **kwargs):
+        try:
+            return copy(self, context, container, *args, **kwargs)
+        except grpc.RpcError as e:
+            if not _not_running(e):
+                raise
+            raise exception.Conflict(_(
+                'Container %s is not running: on this host files are '
+                'copied by the container itself, so start it first')
+                % container.uuid)
+    return wrapped
+
+
 def _output_still_held(rpc_error):
     """Whether an exec failed only because a child kept its output open.
 
@@ -4212,6 +4234,30 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
     #: spent. Recorded on the container so inspect can say so; docker itself
     #: leaves no trace, and a container that just stops coming back with no
     #: word is what tickets are made of.
+    def brings_back(self, container):
+        """Whether a container that ended by itself will be started again.
+
+        What _restart_on_exit decides, without doing it: asked by
+        what lets go of a stopped container's volume, which must not while
+        a restart is still to come. An exit code not known yet counts as a
+        restart to come.
+        """
+        policy = container.restart_policy or {}
+        name = policy.get('Name')
+        if name not in self.RESTARTING_POLICIES:
+            return False
+        if container.status_detail == self.STOPPED_BY_OWNER:
+            return False
+        if name != 'on-failure':
+            return True
+        code = container.exit_code
+        if code is None:
+            return True
+        if int(code) == 0:
+            return False
+        limit = int(policy.get('MaximumRetryCount') or 0)
+        return not (limit and _restart_count(container) >= limit)
+
     RETRIES_SPENT_REASON = _(
         'This container exited with a non-zero code %(code)s and its '
         'restart policy has used all %(limit)d of its retries, so it was '
@@ -5229,6 +5275,7 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
             return '/', '.'
         return posixpath.dirname(cleaned) or '/', posixpath.basename(cleaned)
 
+    @_copy_needs_it_running
     def get_archive(self, context, container, path):
         """`docker cp` reading, as a tar stream plus what docker calls stat.
 
@@ -5278,6 +5325,7 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
     #: archive is about 44 KiB of command, half of what was seen to work.
     _PUT_CHUNK = 32 * 1024
 
+    @_copy_needs_it_running
     def put_archive(self, context, container, path, data,
                     copy_uidgid=False, no_overwrite_dir_non_dir=False):
         """`docker cp` writing.
