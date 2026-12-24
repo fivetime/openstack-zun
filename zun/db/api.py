@@ -1151,6 +1151,15 @@ def consume_console_token(context, container_uuid, kind, token,
 
 
 @profiler.trace('db')
+def size_capsule_within_quota(context, capsule_uuid, size, limits):
+    """Record what a capsule asks for, if its project's quota has it.
+
+    :raises: OverQuota
+    """
+    return _get_dbdriver_instance().size_capsule_within_quota(
+        context, capsule_uuid, size, limits)
+
+
 def count_usage(context, container_type, project_id, flag):
     return _get_dbdriver_instance().count_usage(context, container_type,
                                                 project_id, flag)

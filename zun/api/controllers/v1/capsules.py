@@ -42,9 +42,11 @@ from zun.common import exception
 from zun.common.i18n import _
 from zun.common import name_generator
 from zun.common import policy
+from zun.common import quota
 from zun.common import utils
 import zun.conf
 from zun.container import driver
+from zun.db import api as dbapi
 from zun.network import neutron
 from zun import objects
 from zun.volume import cinder_api as cinder
@@ -395,6 +397,12 @@ class CapsuleController(base.Controller):
                 self._discard(pecan.request.context, made)
 
     @staticmethod
+    def _quota_limits(context):
+        quotas = quota.QUOTAS.get_project_quotas(
+            context, context.project_id, usages=False)
+        return {name: limit['limit'] for name, limit in quotas.items()}
+
+    @staticmethod
     def _discard(context, made):
         for capsule in made:
             try:
@@ -455,7 +463,10 @@ class CapsuleController(base.Controller):
         new_capsule.project_id = context.project_id
         new_capsule.user_id = context.user_id
         new_capsule.status = consts.CREATING
-        new_capsule.create(context)
+        # Counted as one from here; what it asks for is claimed below,
+        # once its members are read.
+        quota_limits = self._quota_limits(context)
+        new_capsule.create_within(context, quota_limits)
         made.append(new_capsule)
         new_capsule.volumes = []
         capsule_need_cpu = 0
@@ -696,6 +707,13 @@ class CapsuleController(base.Controller):
                     volume['container_uuid'] = new_container.uuid
                     container_volume_requests.append(volume)
 
+        # Before a volume is made for it or anything is asked of a node: a capsule over its
+        # project's quota is refused here, and discarded with what was
+        # made for it.
+        dbapi.size_capsule_within_quota(
+            context, new_capsule.uuid,
+            {'cpu': capsule_need_cpu, 'memory': str(capsule_need_memory),
+             'disk': capsule_need_disk or 0}, quota_limits)
         # Deal with the volume support
         requested_volumes = \
             self._build_requested_volumes(context,

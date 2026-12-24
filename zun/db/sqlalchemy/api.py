@@ -305,19 +305,32 @@ class Connection(object):
             return CONF.default_disk or 0
         return 0
 
+    @staticmethod
+    def _taking_from_quota(query, project_id):
+        """The records of a project that its quota is taken by.
+
+        Its containers, and its capsules: each capsule one, with the CPU,
+        memory and disk of the whole of it, which is why its members are
+        not among them. Not a capsule that has finished and given back
+        what it held.
+        """
+        return query.filter_by(project_id=project_id).filter(sa.or_(
+            models.Container.container_type == consts.TYPE_CONTAINER,
+            sa.and_(models.Container.container_type == consts.TYPE_CAPSULE,
+                 func.coalesce(models.Container.status_detail, '') !=
+                 consts.CAPSULE_RELEASED)))
+
     def _refuse_over_quota(self, session, project_id, adding, limits):
         """Raise if the project would have more than its limits.
 
         Under the project's lock. Only what is being added to is looked
         at: a project over its limit can still make a container smaller.
         """
-        mine = session.query(
+        mine = self._taking_from_quota(session.query(
             func.count(models.Container.id),
             func.sum(models.Container.cpu),
             func.sum(models.Container.memory),
-            func.sum(models.Container.disk)).\
-            filter_by(project_id=project_id).\
-            filter_by(container_type=consts.TYPE_CONTAINER).one()
+            func.sum(models.Container.disk)), project_id).one()
         used = dict(zip(('containers', 'cpu', 'memory', 'disk'),
                         (float(value or 0) for value in mine)))
         for cpu, memory in self._resizes_reserved(session,
@@ -387,6 +400,41 @@ class Connection(object):
                 id=reservation_id).delete(synchronize_session=False)
 
     @oslo_db_api.retry_on_deadlock
+    def size_capsule_within_quota(self, context, capsule_uuid, size, limits):
+        """Record what a capsule asks for, if its project's quota has it.
+
+        A capsule's record is made first, for its id, and counted as one
+        then; what it asks for is the sum of its members', known once
+        they are read.
+
+        :param size: its cpu, memory and disk
+        :raises: OverQuota
+        """
+        with _session_for_read() as session:
+            row = session.query(models.Container.project_id).filter_by(
+                uuid=capsule_uuid).first()
+        if not row:
+            raise exception.ContainerNotFound(container=capsule_uuid)
+        self._ensure_quota_lock(row.project_id)
+        with _session_for_write() as session:
+            self._lock_quota(session, row.project_id)
+            now = session.query(models.Container).filter_by(
+                uuid=capsule_uuid).first()
+            if not now:
+                raise exception.ContainerNotFound(container=capsule_uuid)
+            more = {
+                'cpu': float(size.get('cpu') or 0) - float(now.cpu or 0),
+                'memory': (int(size.get('memory') or 0) -
+                           int(now.memory or 0)),
+                'disk': int(size.get('disk') or 0) - int(now.disk or 0)}
+            self._refuse_over_quota(
+                session, row.project_id,
+                {key: value for key, value in more.items() if value > 0},
+                limits)
+            now.update({key: value for key, value in size.items()
+                        if key in ('cpu', 'memory', 'disk')})
+
+    @oslo_db_api.retry_on_deadlock
     def create_container(self, context, values, quota_limits=None):
         if quota_limits is not None:
             self._ensure_quota_lock(values['project_id'])
@@ -398,8 +446,13 @@ class Connection(object):
                     {'containers': 1,
                      'cpu': float(values.get('cpu') or 0),
                      'memory': int(values.get('memory') or 0),
-                     'disk': (int(values.get('disk') or 0)
-                              or self._disk_not_asked_for(session))},
+                     # A capsule's is not known yet: it is the sum of its
+                     # members', claimed once they are read
+                     # (size_capsule_within_quota).
+                     'disk': (int(values.get('disk') or 0) or (
+                         self._disk_not_asked_for(session)
+                         if values.get('container_type') ==
+                         consts.TYPE_CONTAINER else 0))},
                     quota_limits)
             # ensure defaults are present for new containers
             if not values.get('uuid'):
@@ -1720,15 +1773,11 @@ class Connection(object):
     def count_usage(self, context, container_type, project_id, flag):
         with _session_for_read() as session:
             if flag == 'containers':
-                project_query = session.query(
-                    func.count(models.Container.id)). \
-                    filter_by(project_id=project_id). \
-                    filter_by(container_type=container_type)
+                project_query = self._taking_from_quota(session.query(
+                    func.count(models.Container.id)), project_id)
             elif flag in ['disk', 'cpu', 'memory']:
-                project_query = session.query(
-                    func.sum(getattr(models.Container, flag))). \
-                    filter_by(project_id=project_id). \
-                    filter_by(container_type=container_type)
+                project_query = self._taking_from_quota(session.query(
+                    func.sum(getattr(models.Container, flag))), project_id)
 
             return project_query.first()
 

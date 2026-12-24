@@ -114,6 +114,49 @@ class TestCapsuleController(api_base.FunctionalTest):
             self.assertEqual(400, response.status_int, bad)
         self.assertFalse(mock_create.called)
 
+    def _post_sized(self, cpu, expect_errors=False):
+        params = json.dumps({'template': {
+            'kind': 'capsule', 'metadata': {'name': 'capsule-example'},
+            'spec': {'containers': [{'image': 'test', 'resources': {
+                'requests': {'cpu': cpu, 'memory': 1024}}}]}}})
+        return self.post('/v1/capsules/', params=params,
+                         content_type='application/json',
+                         expect_errors=expect_errors)
+
+    @patch('zun.compute.api.API.container_create')
+    @patch('zun.network.neutron.NeutronAPI.get_available_network')
+    def test_a_capsule_over_its_project_s_quota_is_refused(
+            self, mock_neutron_get_network, mock_container_create):
+        """And leaves nothing: no record, and no node asked."""
+        CONF.set_override('cpu', 3, group='quota')
+        self.addCleanup(CONF.clear_override, 'cpu', group='quota')
+        self.assertEqual(202, self._post_sized(2).status_int)
+        mock_container_create.reset_mock()
+
+        response = self._post_sized(1.5, expect_errors=True)
+
+        self.assertEqual(403, response.status_int)
+        self.assertIn("Quota exceeded for resources: ['cpu']",
+                      response.json['errors'][0]['detail'])
+        mock_container_create.assert_not_called()
+        self.assertEqual(
+            1, len(objects.Capsule.list(self.context)))
+        self.assertEqual(202, self._post_sized(1).status_int)
+
+    @patch('zun.compute.api.API.container_create')
+    @patch('zun.network.neutron.NeutronAPI.get_available_network')
+    def test_the_capsule_too_many_is_refused(
+            self, mock_neutron_get_network, mock_container_create):
+        CONF.set_override('containers', 1, group='quota')
+        self.addCleanup(CONF.clear_override, 'containers', group='quota')
+        self.assertEqual(202, self._post_sized(1).status_int)
+
+        response = self._post_sized(1, expect_errors=True)
+
+        self.assertEqual(403, response.status_int)
+        self.assertIn("['containers']",
+                      response.json['errors'][0]['detail'])
+
     @patch('zun.compute.api.API.container_create')
     @patch('zun.network.neutron.NeutronAPI.get_available_network')
     def test_create_capsule(self, mock_neutron_get_network,
@@ -595,6 +638,11 @@ class TestCapsuleController(api_base.FunctionalTest):
     @patch('zun.network.neutron.NeutronAPI.get_available_network')
     def test_what_a_capsule_can_fill_is_placed_with_it(
             self, mock_neutron_get_network, mock_container_create):
+        # More than a project's disk by default, which is not what is
+        # looked at here.
+        CONF.set_override('disk', -1, group='quota')
+        self.addCleanup(CONF.clear_override, 'disk', group='quota')
+
         # A node's disk holds all of it, whoever asked for how much.
         def disk(volumes, requests):
             params = json.dumps({'template': {
@@ -731,6 +779,9 @@ class TestCapsuleController(api_base.FunctionalTest):
     def test_create_capsule_refuses_an_empty_dir_above_the_largest(
             self, mock_neutron_get_network, mock_container_create):
         above = {'sizeLimit': 101 * 1024 ** 3}
+        # Refused for its own size, not for the project's quota.
+        CONF.set_override('disk', -1, group='quota')
+        self.addCleanup(CONF.clear_override, 'disk', group='quota')
         response = self._post_with_mount({}, {'emptyDir': above})
         self.assertEqual(202, response.status_int)
         CONF.set_override('guest_volume_runtimes', ['kata'], group='volume')

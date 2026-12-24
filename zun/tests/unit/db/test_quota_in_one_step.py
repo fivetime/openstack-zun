@@ -69,10 +69,11 @@ class QuotaInOneStepTestCase(base.DbTestCase):
         for _ in range(5):
             self._create(unlimited, cpu=100.0)
 
-    def test_another_project_and_a_capsule_take_nothing(self):
+    def test_another_project_and_a_part_of_a_capsule_take_nothing(self):
+        # The capsule itself does (test_capsules_within_quota).
         for _ in range(3):
             self._create(project_id='other')
-            self._create(container_type=consts.TYPE_CAPSULE)
+            self._create(container_type=consts.TYPE_CAPSULE_CONTAINER)
         self._create(LIMITS)
 
     def test_a_disk_nobody_sized_is_counted(self):
