@@ -3023,6 +3023,21 @@ class Manager(periodic_task.PeriodicTasks):
 
         utils.spawn_n(do_release)
 
+    #: Seconds the record of a container its runtime removed is kept from
+    #: when it was last written, for whoever waits on the container to
+    #: read what it returned: they ask every few seconds, and what it
+    #: returned is written a moment after the mark.
+    _REMOVED_KEPT_FOR = 20
+
+    @classmethod
+    def _lately_written(cls, container):
+        written = container.updated_at or container.created_at
+        if written is None:
+            return False
+        if written.tzinfo is not None:
+            written = timeutils.normalize_time(written)
+        return not timeutils.is_older_than(written, cls._REMOVED_KEPT_FOR)
+
     @periodic_task.periodic_task(run_immediately=True)
     def delete_unused_containers(self, context):
         """Delete container with status DELETED"""
@@ -3043,6 +3058,11 @@ class Manager(periodic_task.PeriodicTasks):
 
         if containers:
             for container in containers:
+                if self._lately_written(container):
+                    # Its turn is the next one: taken the moment it was
+                    # marked, `docker run --rm` of a command that failed
+                    # was answered 0, the record gone before it was read.
+                    continue
                 try:
                     msg = ('%(behavior)s deleting container '
                            '%(container_name)s with status DELETED')
