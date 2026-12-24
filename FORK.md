@@ -115,6 +115,24 @@ Zun 容器),§4.11 以后大部分 container 侧的改动是为它做的。
   测试床实测(node-04,镜像 f3e4938f,经网关用 docker 客户端):3 个已停止容器复制进、出都得到这句原因;启动后复制正常;Docker 驱动节点上已停止容器照常能复制。
   网关侧要配合(openstack-daas `NotRunning`):Zun 的拒绝后面跟着远程调用的堆栈,网关按"泄露内部信息"整段拦掉,所以原因由网关自己说;
   `docker cp` 往里复制前先发的 HEAD 没有正文,任何拒绝都被客户端当成"no such directory",网关对它照目录回答,让客户端在随后的 PUT 里读到原因。
+- **胶囊计入租户配额**(2026-12-24,`_taking_from_quota` / `size_capsule_within_quota`):胶囊原来完全不计入配额、创建也不检查——
+  `count_usage` 只数普通容器。现在一个胶囊算 1 个 `containers`,`cpu`/`memory`/`disk` 按整个胶囊的合计(模板里各成员 `requests` 的合计,
+  `disk` 含 emptyDir 的 sizeLimit),成员不重复计;和 Container API 的普通容器共用同一组四项上限(项目在数据库里有值用它,否则用 `[quota]` 默认)。
+  用户定:合并一组、不加开关、升级后存量胶囊直接计入(超限的项目不动,只是新建被拒)。
+  - 胶囊记录是先建的(要它的 id),那时只算 1 个;成员读完后在项目的配额锁下一次认领 cpu/memory/disk,发生在建卷和找节点之前。
+    超限返回 403 `Quota exceeded for resources: ['cpu', ...]`(和普通容器同一格式),记录、成员一起丢弃。
+  - 已释放的胶囊(`status_detail = released`)不计;只是 Stopped 还没释放的仍计(约一分钟内释放)。
+  - 读用量:`GET /v1/quotas/<project>?usages=True`(admin_or_owner,租户自己可读)。
+  - ⚠️ 默认上限下 `disk` 最先撞:没写大小的容器按 `default_disk`(10 GiB)计,默认 `disk` 上限 100 GiB,约 10 个单容器胶囊就满。
+  - 测试床实测(b2fd32a7 之前的 1fcac1d0):用量正确;超 cpu、超个数 403 且不留记录;租户自己改配额 403;Never 胶囊结束并释放后额度让出。
+    kubezun 回归:配额满时 Pod 等待重试,删一个后 39 秒补上;Job 连续起 Pod 短暂撞上未释放的那个,重试后完成。
+- **每台节点的胶囊日志总预算**(2026-12-24,`[DEFAULT] cri_log_budget`,MiB,默认 0 = 不限):胶囊释放后不再占节点的任何额度,
+  就没有东西限制已结束胶囊的数量,而每个容器留着最多 `cri_log_max_size × cri_log_max_files` 的日志在节点系统盘上,直到被删除。
+  超过预算时,每次状态同步清一轮(`CriDriver.trim_logs`):只清已释放胶囊的日志,按日志最后写入时间从旧到新,一个胶囊的全部容器一起清,
+  直到回到预算内。运行中的、还会再跑的、Container API 的普通容器只计数不清;光它们就超了时每次同步记一条 WARNING。
+  - 被清的容器留一个标记文件 `<uuid>.log.gone`(随容器删除、孤儿文件清扫一起删)。读它的日志返回 **410** `LogsRemoved`:
+    "The logs of <uuid> were removed to make room on its node.",不是空内容。没打印过东西的不清,照旧 200 空内容。
+  - 测试床实测(node-04,临时设 3 MiB):四个各打印约 2 MB 后结束的胶囊依次被清并返回 410;运行中的保留;删除后标记一起删。
 - **镜像在拉取和创建之间被节点清掉时重拉一次**(2026-12-21,`_do_container_create_base`):拉完到 `docker create` 之间镜像在节点上
   没有任何容器引用,节点上回收未用镜像的程序(生产是 dockerd DaemonSet 里每 5 分钟一次的 gc 容器)可能正好把它删掉,
   创建得到 "No such image"、容器直接失败。现在这种拒绝会重新拉取并再创建一次(只一次;驱动创建失败时已自行回退)。
