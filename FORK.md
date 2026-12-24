@@ -143,7 +143,8 @@ Zun 容器),§4.11 以后大部分 container 侧的改动是为它做的。
   - 测试床实测(04 CRI/Kata、06 Docker,9331b2d7,`disk`=1):3.4 GiB 的镜像两条路径都在拉取前被拒,docker 客户端看到
     "the image is 3.4 GiB compressed, and a container's size of 1G holds its image ... ask for --storage-opt size=4G or more",不留容器;
     约 41 MB 的镜像,容器内看到的根文件系统比 2 MB 的镜像小约 39 MB(04:1011040K→971612K;06:1046424K→1006288K),写到上限即停。
-  - ⚠️ 未处理:被拒的创建在 zun-compute 里按 ERROR 带堆栈记了三处(和 `ImageTooLarge` 等其它拒绝一样,原有行为),数错误日志时要排除。
+  - 被拒的拉取(`ImagePullRefused` 一族:超 `image_size`、磁盘装不下镜像、节点没空间)原来在 zun-compute 里按 ERROR 带堆栈记三处,
+    现在各记一条 INFO、不带堆栈(`Manager._say_not_created`),后台任务安静结束;其它失败照旧。测试床 7594a9b9:4 次拒绝,两台节点 0 条 ERROR。
 - **每台节点的胶囊日志总预算**(2026-12-24,`[DEFAULT] cri_log_budget`,MiB,默认 0 = 不限):胶囊释放后不再占节点的任何额度,
   就没有东西限制已结束胶囊的数量,而每个容器留着最多 `cri_log_max_size × cri_log_max_files` 的日志在节点系统盘上,直到被删除。
   超过预算时,每次状态同步清一轮(`CriDriver.trim_logs`):只清已释放胶囊的日志,按日志最后写入时间从旧到新,一个胶囊的全部容器一起清,
