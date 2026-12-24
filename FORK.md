@@ -1687,6 +1687,9 @@ Zun→Kata direct-volume 通道,见 DESIGN §8.2 P3)。
     - 插件不在、但有别的进程持着锁(模拟检查之后插件消失):容器被删,节点上没有留下容器和沙箱。
     - tmpfs 写了名单外的选项(`context=`):插件拒绝,没有留下沙箱。
   - ⚠️ 没测:runc/gVisor 下的这五项;Kata 的 `shared_fs` 不是 virtio-fs 时 init 文件能不能挂进虚拟机;带端口映射、带卷的容器同时用这五项。
+- **docker 驱动"不存在"按状态码判断(2026-12-24,`81ebf2d3`):** `is_not_found()` 原来是 `'404' in str(e)`。docker 报错的文本带着请求的 URL,也就带着容器 ID;ID 里有 `404` 三个数字的容器(约六十五个里一个),dockerd 的任何报错都被当成"容器不在了",删除失败会被当成删除成功,记录删了、容器留在节点上。现在有状态码只看是不是 404,没有状态码的才看文本里有没有 `404 Client Error`。上游是同样的代码,已提交 <https://review.opendev.org/c/openstack/zun/+/1022063>;上游合并后这里不用再改。⚠️ 只有单测,没有用 ID 含 404 的真实容器验证。
+- **启动时拉取被拒不记成错误(2026-12-24,`16b99f82`):** `disk_holds_image` 开着时,CRI 路径上停止的容器再启动会重新拉镜像,标签换成更大的镜像会被拒。`container_start` 把 `ImagePullRefused` 接住:动作仍以 Error 结束,容器保持 Stopped,原因在 `status_reason`,节点日志只有一行 INFO。测试床 node-04 实测过。
+- **NRI 插件的部署(2026-12-24):** fork 的 chart `openstack-helm` `2e896b0e5` 加了 `container_runtime.cri.nri.enabled`(默认关),打开后 `zun-nri` 作为 `zun-compute` Pod 的第二个容器运行,并把 `zun-init` 放到宿主机 `/opt/zun/libexec`。⚠️ 跑 Zun 的节点不要打开 containerd fork 的 `rootfs_limit_annotation_prefix`:驱动已经自己从磁盘里减过镜像大小,打开后会被 containerd 覆盖。
 
 ## 八、验证
 
