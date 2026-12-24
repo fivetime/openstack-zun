@@ -17,6 +17,23 @@ docker_group = cfg.OptGroup(name='docker',
                             title='Options for docker')
 
 docker_opts = [
+    cfg.FloatOpt('show_wait',
+                 default=0, min=0,
+                 help='Seconds a show of a container gives the runtime '
+                      'before it says what the record holds instead. '
+                      'dockerd holds a container\'s lock for the whole of '
+                      'its start and an inspect asks for the same lock, so '
+                      'where a start boots a VM and makes a port, every show '
+                      'of a container being started, or restarted under its '
+                      'policy, waits those seconds out. Zero, the default, '
+                      'waits for the runtime however long it takes.'),
+    cfg.IntOpt('show_recent',
+               default=30, min=1,
+               help='Seconds since the runtime last answered for a container '
+                    'within which ``show_wait`` applies to it. Past that a '
+                    'show waits for the runtime as it does without '
+                    '``show_wait``, so that a runtime that has stopped '
+                    'answering is not shown as it was for longer than this.'),
     cfg.BoolOpt('watch_events',
                 default=True,
                 help='Listen to the runtime for containers that end, are '

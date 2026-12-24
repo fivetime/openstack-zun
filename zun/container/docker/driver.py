@@ -37,6 +37,7 @@ from oslo_utils import timeutils
 from oslo_utils import units
 from oslo_utils import uuidutils
 import psutil
+import requests
 import tenacity
 
 from zun.common import consts
@@ -1939,14 +1940,33 @@ class DockerDriver(driver.BaseDriver, driver.ContainerDriver,
             LOG.debug('No exit code for %(id)s yet: %(err)s',
                       {'id': container.container_id, 'err': e})
 
-    def show(self, context, container):
+    #: How many containers' last answers are remembered before those
+    #: too old to matter are dropped.
+    _SHOWN_KEPT = 4096
+
+    def show(self, context, container, wait=None):
+        """Bring the record up to date with what the runtime says.
+
+        :param wait: seconds to give the runtime; raises
+                     requests.exceptions.Timeout past them. None waits
+                     as every other call to the runtime does.
+        """
         with docker_utils.docker_client() as docker:
             if container.container_id is None:
                 return container
 
             response = None
             try:
-                response = docker.inspect_container(container.container_id)
+                if wait is None:
+                    response = docker.inspect_container(
+                        container.container_id)
+                else:
+                    # inspect_container has no way to be given a time of
+                    # its own; this is what it does, with one.
+                    response = docker._result(docker._get(
+                        docker._url('/containers/{0}/json',
+                                    container.container_id),
+                        timeout=wait), True)
             except errors.APIError as api_error:
                 if is_not_found(api_error):
                     handle_not_found(api_error, context, container,
@@ -1955,6 +1975,43 @@ class DockerDriver(driver.BaseDriver, driver.ContainerDriver,
                 raise
 
             self._populate_container(container, response)
+            self._note_shown(container)
+            return container
+
+    def _note_shown(self, container):
+        shown = self.__dict__.setdefault('_shown_at', {})
+        now = time.monotonic()
+        if len(shown) >= self._SHOWN_KEPT:
+            horizon = now - CONF.docker.show_recent
+            for uuid in [u for u, at in shown.items() if at < horizon]:
+                del shown[uuid]
+        shown[container.uuid] = now
+
+    def show_without_waiting(self, context, container):
+        """A show for someone asking, who is not kept behind a start.
+
+        dockerd holds a container's lock for the whole of its start, and
+        an inspect asks for the same lock. Where a start boots a VM and
+        makes a port that is seconds, at every restart under a policy,
+        and whoever asks after a container that keeps failing waits them
+        out several times over.
+
+        The runtime is given ``[docker] show_wait``; past it the record
+        is returned as it is, which the runtime's events have kept. Only
+        for a container the runtime answered for within ``show_recent``:
+        one it has said nothing of for longer is waited for, so that a
+        runtime that has stopped answering shows as that.
+        """
+        wait = CONF.docker.show_wait
+        seen = self.__dict__.get('_shown_at', {}).get(container.uuid)
+        if (not wait or seen is None or
+                time.monotonic() - seen > CONF.docker.show_recent):
+            return self.show(context, container)
+        try:
+            return self.show(context, container, wait=wait)
+        except requests.exceptions.Timeout:
+            LOG.debug('The runtime is busy with container %s; showing '
+                      'what its record holds', container.uuid)
             return container
 
     def format_status_detail(self, status_time):

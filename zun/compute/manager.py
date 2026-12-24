@@ -1680,7 +1680,11 @@ class Manager(periodic_task.PeriodicTasks):
         try:
             # NOTE(hongbin): capsule shouldn't reach here
             held = self._as_held(container)
-            container = self.driver.show(context, container)
+            # Someone is asking: not kept behind a start, where the
+            # driver can tell (see DockerDriver.show_without_waiting).
+            show = getattr(self.driver, 'show_without_waiting',
+                           self.driver.show)
+            container = show(context, container)
             self.release_volumes_of_removed(context, container)
             self._forget_what_did_not_move(container, held)
             if container.obj_what_changed():
