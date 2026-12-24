@@ -487,7 +487,7 @@ class TestDockerDriver(base.DriverTestCase):
                 '._cleanup_network_for_container')
     def test_delete_fail_no_result(self, mock_cleanup_network_for_container):
         with mock.patch.object(errors.APIError, '__str__',
-                               return_value='404 Not Found') as mock_init:
+                               return_value='404 Client Error: Not Found') as mock_init:
             self.mock_docker.remove_container = mock.Mock(
                 side_effect=errors.APIError('Error', '', ''))
             mock_container = mock.MagicMock()
@@ -742,7 +742,7 @@ class TestDockerDriver(base.DriverTestCase):
 
     def test_show_fail_container_status_error(self):
         with mock.patch.object(errors.APIError, '__str__',
-                               return_value='404 Not Found'):
+                               return_value='404 Client Error: Not Found'):
             self.mock_docker.inspect_container = mock.Mock(
                 side_effect=errors.APIError('Error', '', ''))
             mock_container = mock.MagicMock(auto_remove=False)
@@ -789,7 +789,7 @@ class TestDockerDriver(base.DriverTestCase):
 
     def test_show_status_deleting(self):
         with mock.patch.object(errors.APIError, '__str__',
-                               return_value='404 Not Found') as mock_init:
+                               return_value='404 Client Error: Not Found') as mock_init:
             self.mock_docker.inspect_container = mock.Mock(
                 side_effect=errors.APIError('Error', '', ''))
             mock_container = mock.MagicMock(status=consts.DELETING)

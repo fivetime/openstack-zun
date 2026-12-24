@@ -114,7 +114,19 @@ def _has_readings(res):
 
 
 def is_not_found(e):
-    return '404' in str(e)
+    """Whether the daemon answered that it has no such thing.
+
+    By the status it answered with. Its words carry the URL that was
+    asked, and with it the container's id: "404" anywhere in them made
+    every error about a container with those digits in its id -- one in
+    sixty-odd -- read as the container being gone. Only an error that is
+    carried on as text is read, and then for the status its text begins
+    with.
+    """
+    status = getattr(e, 'status_code', None)
+    if isinstance(status, int):
+        return status == 404
+    return '404 Client Error' in str(e)
 
 
 def is_not_connected(e):
