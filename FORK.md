@@ -1730,6 +1730,13 @@ Zun→Kata direct-volume 通道,见 DESIGN §8.2 P3)。
 - **没改**:wsproxy、跟随日志的会话(`logs?follow=true`,仍是合并的一路,留给带终端的容器和旧客户端)。
 - **滚动期间**:新 zun-api 遇到旧 zun-compute 时 `apart=true` 会因为对端没有这个 RPC 方法而失败,网关按"不支持"退回合并的读法。
 
+### 2026-12-25 创建途中被删除:409 而不是 500
+
+- 现象(kubezun-dev 测试床实测):带 PVC 的胶囊创建后 1–8 秒删除,16 个里 7 个的 DELETE 先返回 500 共 54 次(最长约 7 秒),随后成功;compute 每个这样的胶囊打出几百行带堆栈的 ERROR。没有残留卷挂载。
+- 原因:记录上的 host 是 compute 申请资源时才写的,在那之前它先等卷、挂卷,并把 volume_mapping 写在这条记录名下。host 为空时 API 的 DELETE 直接删记录,被外键(1451)挡住,直到 compute 发现记录已标记删除、把挂上的卷卸掉为止。
+- 改动:API 这一分支(`drop_unplaced`,普通容器和胶囊共用)遇到外键拒绝时回 409 "is being created on a node … try again shortly",带 force 也一样,不存在的仍是 404。compute 的 `do_container_create` 在记录已不存在(ContainerNotFound / ContainerActionNotFound / DBReferenceError)或胶囊被放弃(CapsuleCreateAbandoned)时只记一行 INFO。
+- 没有做的(评估过,用户 12-25 定只做 409):让 API 在调度时就写 host。测试床原型证实它能消掉 500,但 compute 启动时会把排队中的普通容器创建判为失败,周期核算会把未申请资源的容器算两遍,胶囊从删除到消失变成 24–36 秒,节点宕机时删不掉,共六处要改。
+
 ## 八、验证
 
 改了 capsule schema / driver 加载 / CRI 版本,需要证明 API 契约没破:

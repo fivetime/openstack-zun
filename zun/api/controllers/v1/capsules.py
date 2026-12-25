@@ -1022,9 +1022,8 @@ class CapsuleController(base.Controller):
                 list(capsule.containers)
                 + list(capsule.init_containers)
             )
-            for container in merged_containers:
-                container.destroy(context)
-            capsule.destroy(context)
+            container_controller.drop_unplaced(
+                context, *(merged_containers + [capsule]))
         pecan.response.status = 204
 
     def _generate_name_for_capsule_container(self, new_capsule, taken):

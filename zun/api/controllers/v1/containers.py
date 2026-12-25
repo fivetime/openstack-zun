@@ -19,6 +19,7 @@ import shlex
 
 import jsonschema
 from neutronclient.common import exceptions as n_exc
+from oslo_db import exception as db_exc
 from oslo_log import log as logging
 from oslo_serialization import jsonutils
 from oslo_utils import excutils
@@ -68,6 +69,26 @@ _RESIZE_HELD_SECONDS = 300
 def check_policy_on_container(container, action):
     context = pecan.request.context
     policy.enforce(context, action, container, action=action)
+
+
+def drop_unplaced(context, *records):
+    """Remove the records of a container, or a capsule, that is on no node.
+
+    No node holds it, so there is nobody to ask: the records go. Unless
+    a node is making it this moment. Its host is written when the node
+    takes the resources for it, and the volumes are attached before
+    that and written against the record -- the database then refuses to
+    let the record go, until the node, finding it marked for deletion,
+    has undone what it did. A moment to come back after: 409, where it
+    was this service failing, 500, some seconds long.
+    """
+    try:
+        for record in records:
+            record.destroy(context)
+    except db_exc.DBReferenceError:
+        raise exception.Conflict(_(
+            "%s is being created on a node and cannot be deleted this "
+            "moment; try again shortly") % records[-1].uuid)
 
 
 class ContainerCollection(collection.Collection):
@@ -1230,7 +1251,7 @@ class ContainersController(base.Controller):
         if container.host:
             compute_api.container_delete(context, container, force)
         else:
-            container.destroy(context)
+            drop_unplaced(context, container)
         pecan.response.status = 204
 
     @pecan.expose('json')

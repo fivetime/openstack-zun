@@ -2026,6 +2026,32 @@ class TestContainerController(api_base.FunctionalTest):
         mock_validate.assert_called_once()
         mock_destroy.assert_called_once()
 
+    @patch('zun.objects.Container.destroy')
+    @patch('zun.common.utils.validate_container_state')
+    @patch('zun.objects.Container.get_by_uuid')
+    def test_delete_container_a_node_is_still_making(self, mock_get_by_uuid,
+                                                     mock_validate,
+                                                     mock_destroy):
+        # No host on the record yet, and the node already at work on it:
+        # the volumes it has attached are written against the record,
+        # and the database will not let it go. That is a moment to come
+        # back after, and was answered as a failure of this service.
+        from oslo_db import exception as db_exc
+        mock_destroy.side_effect = db_exc.DBReferenceError(
+            'volume_mapping', 'volume_mapping_ibfk_1', 'container_id',
+            'container')
+        test_container = utils.get_test_container(host="")
+        mock_get_by_uuid.return_value = objects.Container(
+            self.context, **test_container)
+
+        response = self.delete(
+            '/v1/containers/%s/' % test_container.get('uuid'),
+            expect_errors=True)
+
+        self.assertEqual(409, response.status_int)
+        self.assertIn('being created',
+                      response.json['errors'][0]['detail'])
+
     @patch('zun.common.utils.validate_container_state')
     @patch('zun.compute.api.API.container_kill')
     @patch('zun.objects.Container.get_by_uuid')

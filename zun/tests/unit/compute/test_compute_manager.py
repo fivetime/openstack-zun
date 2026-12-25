@@ -401,6 +401,43 @@ class TestManager(base.TestCase):
             self.compute_manager._do_container_create_base(
                 self.context, container, [], {})
 
+    def _create_of_one_deleted_meanwhile(self, error, record):
+        container = Container(self.context, **utils.get_test_container())
+        with mock.patch("zun.common.utils.spawn_n",
+                               side_effect=lambda f, *a, **k: f()), \
+                mock.patch.object(self.compute_manager,
+                                  '_wait_for_volumes_available',
+                                  side_effect=error), \
+                mock.patch.object(self.compute_manager, '_fresh_record',
+                                  return_value=record), \
+                mock.patch.object(objects.ContainerAction, 'action_finish'), \
+                mock.patch.object(manager.LOG, 'info') as said:
+            self.compute_manager.container_create(
+                self.context, None, [], {}, container, False)
+        return said
+
+    def test_a_create_of_one_deleted_meanwhile_is_not_an_error(self):
+        # Deleted while it was being made, the create fails on whatever
+        # it next writes -- and each was logged with its stack as an
+        # unhandled error, a thousand lines for three capsules.
+        said = self._create_of_one_deleted_meanwhile(
+            exception.ContainerNotFound(container='c'), None)
+
+        self.assertIn('deleted while it was being created',
+                      said.call_args[0][0])
+
+    def test_nor_is_a_capsule_given_up_on(self):
+        said = self._create_of_one_deleted_meanwhile(
+            exception.CapsuleCreateAbandoned(capsule='c'), mock.Mock())
+
+        self.assertIn('deleted while it was being created',
+                      said.call_args[0][0])
+
+    def test_a_create_that_failed_of_itself_still_is(self):
+        self.assertRaises(
+            ValueError, self._create_of_one_deleted_meanwhile,
+            ValueError('boom'), mock.Mock())
+
     def test_container_create_through_the_image_cache(self):
         create_it = contextlib.contextmanager(self._through_the_cache)
         with create_it() as (container, images, pull, create):

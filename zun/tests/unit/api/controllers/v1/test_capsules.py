@@ -1046,6 +1046,29 @@ class TestCapsuleController(api_base.FunctionalTest):
         context = mock_capsule_save.call_args[0][0]
         self.assertIs(False, context.all_projects)
 
+    @patch('zun.objects.Capsule.destroy')
+    @patch('zun.objects.Capsule.get_by_uuid')
+    @patch('zun.objects.Capsule.save')
+    def test_delete_capsule_a_node_is_still_making(self, mock_capsule_save,
+                                                   mock_get_by_uuid,
+                                                   mock_destroy):
+        from oslo_db import exception as db_exc
+        mock_destroy.side_effect = db_exc.DBReferenceError(
+            'volume_mapping', 'volume_mapping_ibfk_1', 'container_id',
+            'container')
+        test_capsule = utils.get_test_container(host=None)
+        mock_get_by_uuid.return_value = objects.Capsule(
+            self.context, **test_capsule)
+
+        # Forced too: it is the answer to "not yet", for every caller.
+        response = self.app.delete(
+            '/v1/capsules/%s/?force=True' % test_capsule.get('uuid'),
+            expect_errors=True)
+
+        self.assertEqual(409, response.status_int)
+        self.assertIn('being created',
+                      response.json['errors'][0]['detail'])
+
     @patch('zun.compute.api.API.container_show')
     @patch('zun.objects.Capsule.list')
     @patch('zun.objects.Container.get_by_uuid')

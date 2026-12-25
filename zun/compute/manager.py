@@ -23,6 +23,7 @@ import threading
 import time
 
 from oslo_concurrency import lockutils
+from oslo_db import exception as db_exc
 from oslo_log import log as logging
 import oslo_messaging as messaging
 from oslo_service import periodic_task
@@ -744,6 +745,19 @@ class Manager(periodic_task.PeriodicTasks):
                 # An answer, on the container and its action by now, and
                 # not something the task failed at (_say_not_created).
                 pass
+            except Exception as e:
+                if not (isinstance(e, exception.CapsuleCreateAbandoned) or
+                        (isinstance(e, self._ENDS_OF_ONE_DELETED) and
+                         self._fresh_record(container) is None)):
+                    raise
+                # What the tenant asked for, and not this node failing:
+                # the create ends on whatever it next wrote to a record
+                # that is gone, and each such end was logged with its
+                # stack as an unhandled error. What it had attached was
+                # given back where it failed.
+                LOG.info('%(uuid)s was deleted while it was being created '
+                         '(%(how)s); its create ends here',
+                         {'uuid': container.uuid, 'how': type(e).__name__})
 
         # A create waits for the init containers to finish, which the tenant
         # decides. Not on the pool, or those waits are all the pool does.
@@ -753,6 +767,13 @@ class Manager(periodic_task.PeriodicTasks):
         else:
             utils.spawn_n(do_container_create)
 
+    #: What a create ends on when its record has gone from under it:
+    #: the record or its action not found, or a row written against it
+    #: refused.
+    _ENDS_OF_ONE_DELETED = (exception.ContainerNotFound,
+                            exception.ContainerActionNotFound,
+                            db_exc.DBReferenceError)
+
     @staticmethod
     def _say_not_created(message, error):
         """Log why a container was not created, or not started.
@@ -761,7 +782,9 @@ class Manager(periodic_task.PeriodicTasks):
         answer written for the tenant, and reads in a node's log as the
         node failing, three times over for every time a tenant is told.
         """
-        if isinstance(error, exception.ImagePullRefused):
+        if isinstance(error, (exception.ImagePullRefused,
+                              exception.CapsuleCreateAbandoned)):
+            # The second: deleted while it was being made, by the tenant.
             LOG.info(message, str(error))
         else:
             LOG.exception(message, str(error))
