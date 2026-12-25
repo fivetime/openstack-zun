@@ -110,6 +110,40 @@ etc. of the scheduler.
 This option is only used by the FilterScheduler; if you use a different
 scheduler, this option has no effect.
 """),
+    cfg.IntOpt("host_subset_size",
+               default=1,
+               min=1,
+               help="""
+Size of the subset of best hosts a container is placed among.
+
+A host is chosen at random from the N best hosts, where N is this value. A
+host is chosen before it is claimed, so requests weighed at the same moment
+read the same numbers and agree on the best host; a value greater than 1
+makes it less likely that they all land on it. The higher the value, the
+less optimal the chosen host may be for a given request.
+
+Hosts that already run more capsules of the same owner than the best host
+does are never part of the subset: the choice is among hosts the owner
+anti-affinity ranks alike.
+
+The name and meaning are those of nova's ``[filter_scheduler]
+host_subset_size``. This option is only used by the FilterScheduler.
+"""),
+    cfg.BoolOpt("shuffle_best_same_weighed_hosts",
+                default=False,
+                help="""
+Spread containers between hosts of the same best weight.
+
+Hosts the weighers cannot tell apart keep the order the filters produced,
+so the same one is tried first every time. Enabling this puts them in a
+random order; hosts of a lower weight are not affected. Useful when
+``host_subset_size`` is 1 and many hosts weigh the same, as idle hosts of
+one size do.
+
+The name and meaning are those of nova's ``[filter_scheduler]
+shuffle_best_same_weighed_hosts``. This option is only used by the
+FilterScheduler.
+"""),
 ]
 
 

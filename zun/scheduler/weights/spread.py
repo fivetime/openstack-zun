@@ -33,6 +33,10 @@ class FreeMemoryWeigher(object):
     hosts anti-affinity ranks equally instead of overruling it.
     """
 
+    #: Among hosts the other weighers rank alike, and not across them:
+    #: what order_hosts goes by when it lets chance pick the first host.
+    breaks_ties_only = True
+
     def weigh(self, context, host_state, container):
         # Placement's numbers first: they count a claim the moment it is
         # made, while the compute node record behind mem_free waits for the

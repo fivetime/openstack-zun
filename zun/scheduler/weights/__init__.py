@@ -32,8 +32,13 @@ two are meant to be read together, and a weigher that answers for only some
 containers is not a default for all of them.
 """
 
+import random
+
+import zun.conf
 from zun.scheduler.weights.anti_affinity import OwnerAntiAffinityWeigher
 from zun.scheduler.weights.spread import FreeMemoryWeigher
+
+CONF = zun.conf.CONF
 
 
 def all_weighers():
@@ -48,14 +53,43 @@ def order_hosts(context, hosts, container):
     which is exactly the softness a default-on policy needs.
 
     Stable sort, so hosts the weighers cannot tell apart keep the order the
-    filters produced.
+    filters produced -- unless told otherwise, see _not_all_the_same_first.
     """
     weighers = all_weighers()
     scored = []
     for host in hosts:
-        total = 0.0
+        total = rank = 0.0
         for w in weighers:
-            total += w.weigh(context, host, container)
-        scored.append((total, host))
-    scored.sort(key=lambda pair: -pair[0])
-    return [host for _, host in scored]
+            weight = w.weigh(context, host, container)
+            total += weight
+            if not getattr(w, 'breaks_ties_only', False):
+                rank += weight
+        scored.append((total, rank, host))
+    scored.sort(key=lambda entry: -entry[0])
+    return [host for _total, _rank, host in _not_all_the_same_first(scored)]
+
+
+def _not_all_the_same_first(scored):
+    """Let requests weighed at one moment differ in the host they try first.
+
+    A host is chosen here and claimed afterwards. Requests that arrive
+    together read the same numbers, agree on the best host and all claim it:
+    in production three batches of four containers made at once went whole
+    to one node each, while four made seconds apart spread over two.
+
+    Nova's two answers, under nova's names and with nova's defaults, which
+    change nothing. What is added to them: the first host is only ever one
+    that the weighers which rank -- not merely break ties -- put level with
+    the best, so a host already carrying an owner's capsule is not chosen
+    by chance over one that carries none.
+    """
+    if not scored:
+        return scored
+    if CONF.scheduler.shuffle_best_same_weighed_hosts:
+        best = [entry for entry in scored if entry[0] == scored[0][0]]
+        random.shuffle(best)
+        scored = best + scored[len(best):]
+    level = [entry for entry in scored[:CONF.scheduler.host_subset_size]
+             if entry[1] == scored[0][1]]
+    chosen = level[random.randrange(len(level))]
+    return [chosen] + [entry for entry in scored if entry is not chosen]
