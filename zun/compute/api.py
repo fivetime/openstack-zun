@@ -15,6 +15,7 @@ networking and storage of containers, and compute hosts on which they run)."""
 
 import concurrent.futures
 
+from oslo_db import exception as db_exc
 from oslo_log import log as logging
 
 from zun.common import consts
@@ -117,8 +118,18 @@ class API(object):
                 LOG.warning("Skip validation since image search failed with "
                             "unexpected exception: %s", str(e))
 
-        self._record_action_start(context, new_container,
-                                  container_actions.CREATE)
+        try:
+            self._record_action_start(context, new_container,
+                                      container_actions.CREATE)
+        except db_exc.DBReferenceError:
+            # Its record went while this request was choosing a node for
+            # it: deleted, by a request that found it on no node and
+            # dropped it. Nothing has been sent to a node. An answer,
+            # where the database's refusal was this service failing.
+            self.delete_unused_volumes(context, requested_volumes)
+            raise exception.Conflict(_(
+                "Container %s was deleted while it was being created")
+                % new_container.uuid)
         self.rpcapi.container_create(context, host_state['host'],
                                      new_container, host_state['limits'],
                                      requested_networks, requested_volumes,

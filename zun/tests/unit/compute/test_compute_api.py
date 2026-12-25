@@ -64,6 +64,36 @@ class TestAPI(base.TestCase):
         self.assertTrue(mock_image_search.called)
         self.assertTrue(mock_container_create.called)
 
+    @mock.patch('zun.compute.api.API.delete_unused_volumes')
+    @mock.patch('zun.compute.api.API._record_action_start')
+    @mock.patch('zun.compute.rpcapi.API.container_create')
+    @mock.patch('zun.compute.api.API._schedule_container')
+    def test_container_create_of_one_deleted_meanwhile(
+            self, mock_schedule_container, mock_container_create,
+            mock_record_action_start, mock_delete_unused):
+        # `docker rm -f` while `docker create` was still being answered:
+        # the record went from under the request, and the action that
+        # was to be written against it was refused by the database --
+        # 500, "Internal Server Error", ten times of ten (production,
+        # 2026-12-25).
+        from oslo_db import exception as db_exc
+        mock_schedule_container.return_value = {'host': 'Centos',
+                                                'nodename': None,
+                                                'limits': {}}
+        mock_record_action_start.side_effect = db_exc.DBReferenceError(
+            'container_actions', 'container_actions_ibfk_1',
+            'container_uuid', 'container')
+        volumes = {self.container.uuid: []}
+
+        error = self.assertRaises(
+            exception.Conflict, self.compute_api.container_create,
+            self.context, self.container, {}, None, volumes, False)
+
+        self.assertIn('deleted while it was being created', str(error))
+        # Nothing was sent to a node, and what was made for it goes.
+        mock_container_create.assert_not_called()
+        mock_delete_unused.assert_called_once_with(self.context, volumes)
+
     @mock.patch('zun.compute.api.API._record_action_start')
     @mock.patch('zun.compute.rpcapi.API.container_create')
     @mock.patch('zun.compute.rpcapi.API.image_search')
