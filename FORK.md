@@ -1712,6 +1712,13 @@ Zun→Kata direct-volume 通道,见 DESIGN §8.2 P3)。
 - 测试:`zun/tests/unit/websocket/test_followed_before_it_is_answered.py`(5 个,3 个在旧代码上失败)。
 
 
+### 2026-12-25 同一瞬间到达的请求不必都选同一台;没有终端的容器 resize 不再报错
+
+- **调度:在最优的几台里随机选(照 Nova 的两个选项)。** 调度器先选节点、后在 Placement 里占资源,同一瞬间到达的请求读到同一份数字,都选当时最空的那台;占资源失败才换下一台,而节点有余量时都能占成功。生产实测(12-25,portainer-test 报、qinling-dev 在节点核对):三批同时创建的 4 个容器每批整批落在一台,隔 7–9 秒逐个创建的 4 个分在两台。新增 `[scheduler] host_subset_size`(默认 1)和 `[scheduler] shuffle_best_same_weighed_hosts`(默认 False),名字、含义、默认值都照 Nova 的 `[filter_scheduler]` 同名选项(`nova/scheduler/manager.py` 的 `_get_sorted_hosts`):前者从权重最高的 N 台里随机取一台放到最前,其余顺序不变;后者只把权重完全并列第一的几台打乱。默认值下行为与原来完全相同。
+  - 与 Nova 不同的一点:随机只在"属主反亲和权重与第一名相同"的节点之间进行。空闲内存权重只在 [0,1] 内给反亲和排名相同的节点分先后(`breaks_ties_only`),已经带着同属主胶囊的节点不会被随机选到没有的节点前面。
+  - 规格相同的节点空闲时权重并列或接近,`host_subset_size` 保持 1 不会有改善;要起作用,部署时把它设成大于 1,或打开并列打乱。这只降低扎堆的概率,不保证副本分开;保证分开要反亲和(Nova 是服务器组过滤器加计算节点上的后置检查),fork 里没有,未做。
+- **没有终端的容器 resize 直接成功。** 客户端(Portainer)对它 attach 的任何容器都调 resize,不管有没有终端。runc 对没有终端的任务什么都不做并返回成功;Kata 返回 "resize pty … no tty",于是每次 attach 是客户端的一个 500 和节点上约 80 行 ERROR(manager 一条加 oslo.messaging 的整段堆栈),租户可以反复触发。现在 `container_resize` 对 `tty is False` 的容器直接返回,运行中和未启动的都一样;`tty` 为空(字段出现之前的旧记录)照旧交给运行时。
+
 ## 八、验证
 
 改了 capsule schema / driver 加载 / CRI 版本,需要证明 API 契约没破:

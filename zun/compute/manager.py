@@ -2309,6 +2309,12 @@ class Manager(periodic_task.PeriodicTasks):
     @translate_exception
     def container_resize(self, context, container, height, width):
         LOG.debug('Resize tty to the container: %s', container.uuid)
+        if container.tty is False:
+            # No terminal, so nothing to size, and not an error: a client
+            # sizes what it attaches to without asking whether there is
+            # one. runc succeeds at nothing; Kata refuses ("no tty"), and
+            # that was a 500 to the client and a stack here every attach.
+            return container
         try:
             # NOTE(hongbin): capsule shouldn't reach here
             if container.status != consts.RUNNING:

@@ -1724,6 +1724,40 @@ class TestManager(base.TestCase):
         mock_resize.assert_called_once_with(
             self.context, container, "100", "100")
 
+    @mock.patch.object(fake_driver, 'resize_at_start')
+    @mock.patch.object(fake_driver, 'resize')
+    def test_one_without_a_terminal_has_nothing_to_size(self, mock_resize,
+                                                        mock_at_start):
+        """Asked of the runtime, it is an error there and a 500 here.
+
+        Portainer sizes whatever it attaches to. Kata answers "no tty"
+        for a container made without one, and each attach was a 500 and
+        some eighty lines of ERROR on the node (production, 2026-12-25).
+        runc has nothing to do and says so by succeeding.
+        """
+        for status in (consts.RUNNING, consts.CREATED):
+            container = Container(
+                self.context,
+                **utils.get_test_container(tty=False, status=status))
+
+            self.assertIs(container, self.compute_manager.container_resize(
+                self.context, container, "100", "100"))
+
+        mock_resize.assert_not_called()
+        mock_at_start.assert_not_called()
+
+    @mock.patch.object(fake_driver, 'resize')
+    def test_one_that_may_have_a_terminal_is_still_sized(self, mock_resize):
+        """A record from before the field was kept says neither."""
+        container = Container(self.context,
+                              **utils.get_test_container(tty=None))
+
+        self.compute_manager.container_resize(
+            self.context, container, "100", "100")
+
+        mock_resize.assert_called_once_with(
+            self.context, container, "100", "100")
+
     @mock.patch.object(fake_driver, 'resize')
     def test_container_resize_failed(self, mock_resize):
         container = Container(self.context, **utils.get_test_container())
