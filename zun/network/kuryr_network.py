@@ -146,8 +146,10 @@ class KuryrNetwork(network.Network):
             # it. Looked for as the tenant, a row another project
             # created is invisible, so the recovery below never runs
             # and that row blocks this network on this node for good.
+            # An administrator who does not ask for all projects is
+            # narrowed to rows nobody owns, which is none of them.
             networks = objects.ZunNetwork.list(
-                zun_context.get_admin_context(),
+                zun_context.get_admin_context(all_projects=True),
                 filters={'neutron_net_id': network.neutron_net_id,
                          'host': CONF.host})
             LOG.debug("network objects with 'neutron_net_id' as '%(net_id)s'"
