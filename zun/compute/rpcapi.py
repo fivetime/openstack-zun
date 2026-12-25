@@ -76,6 +76,8 @@ class API(rpc_service.API):
         * 1.4 - Add container_exec_stream, which makes an exec for
                 zun-wsproxy to start and stream, and container_exec_kill,
                 which the proxy casts when it gives up on one.
+        * 1.5 - Add container_logs_apart: the logs with what was written
+                to each stream told apart.
     """
 
     def __init__(self, context=None, topic=None):
@@ -136,6 +138,13 @@ class API(rpc_service.API):
         return self._call(container.host, 'container_logs',
                           container=container, stdout=stdout, stderr=stderr,
                           timestamps=timestamps, tail=tail, since=since)
+
+    @check_container_host
+    def container_logs_apart(self, context, container, timestamps, tail,
+                             since):
+        return self._call(container.host, 'container_logs_apart',
+                          container=container, timestamps=timestamps,
+                          tail=tail, since=since)
 
     @check_container_host
     def container_logs_url(self, context, container, stdout, stderr):

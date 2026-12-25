@@ -210,6 +210,11 @@ class API(object):
         return self.rpcapi.container_logs(context, container, stdout, stderr,
                                           timestamps, tail, since)
 
+    def container_logs_apart(self, context, container, timestamps, tail,
+                             since):
+        return self.rpcapi.container_logs_apart(context, container,
+                                                timestamps, tail, since)
+
     def container_logs_url(self, context, container, stdout, stderr):
         answer = self.rpcapi.container_logs_url(context, container,
                                                 stdout, stderr)
@@ -310,7 +315,8 @@ class API(object):
             'uuid': container.uuid,
             'host': container.host,
             'target': data['target'],
-            'stdin': True,
+            # One made without input has nothing to write into (1.78).
+            'stdin': bool(container.interactive),
             'timeout': None,
         })
         token = console_token.wrap(console_token.STREAM, container.uuid, token,

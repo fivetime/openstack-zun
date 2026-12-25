@@ -573,3 +573,17 @@ class TestAPI(base.TestCase):
                                                      self.container)
             sealed = mock_token.seal.call_args[0][0]
             self.assertIs(early, sealed['target'].get('before_start'))
+
+    @mock.patch('zun.compute.api.console_token.wrap', return_value='t')
+    @mock.patch('zun.compute.api.exec_token')
+    @mock.patch('zun.compute.rpcapi.API.container_attach_stream')
+    def test_attach_stream_takes_no_input_for_one_made_without(
+            self, mock_rpc, mock_token, _wrap):
+        for interactive in (True, False):
+            mock_rpc.return_value = {'target': {'kind': 'docker-attach'},
+                                     'proxy_base': 'ws://p'}
+            self.container.interactive = interactive
+            self.compute_api.container_attach_stream(self.context,
+                                                     self.container)
+            sealed = mock_token.seal.call_args[0][0]
+            self.assertIs(interactive, sealed['stdin'])

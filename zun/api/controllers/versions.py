@@ -191,6 +191,8 @@ REST_API_VERSION_HISTORY = """REST API Version History:
              image may be, and how many a host pulls at once.
     * 1.77 - Add the share to a container's mounts: a Manila share of the
              project, mounted in the container by its ID.
+    * 1.78 - Attach as a stream to a container made without input, and
+             read a container's logs with its two streams apart.
 
     ⚠️ The fields this fork adds are served to every caller rather than
     gated on the requested version: a client asking for 1.40 still receives
@@ -203,7 +205,7 @@ REST_API_VERSION_HISTORY = """REST API Version History:
 """
 
 BASE_VER = '1.1'
-CURRENT_MAX_VER = '1.77'
+CURRENT_MAX_VER = '1.78'
 
 
 class Version(object):

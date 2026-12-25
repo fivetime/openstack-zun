@@ -29,6 +29,7 @@ from zun.common.i18n import _
 from zun.common import utils
 import zun.conf
 from zun.container import exec_output
+from zun.container import pieces
 from zun.image import guard as image_guard
 
 
@@ -75,6 +76,40 @@ def pull(docker, repo, tag, auth_config=None):
         for line in docker._stream_helper(response, decode=True):
             if isinstance(line, dict) and line.get('error'):
                 raise errors.APIError(line['error'])
+
+
+#: The streams the daemon numbers its frames by.
+_FRAME_STREAMS = {1: pieces.STDOUT, 2: pieces.STDERR}
+
+
+def logs_apart(docker, container_id, timestamps, tail, since):
+    """What a container wrote, each piece with the stream it wrote it to.
+
+    [[stream, data], ...] in the order written. The daemon frames what a
+    container without a terminal writes -- which stream, how long -- and
+    its client's `logs` takes the frames off and hands back one text. A
+    terminal has one stream, and what it carried is all standard output.
+    """
+    params = {'stdout': 1, 'stderr': 1, 'follow': 0,
+              'timestamps': 1 if timestamps else 0, 'tail': tail}
+    if since is not None:
+        params['since'] = since
+    response = docker._get(docker._url('/containers/{0}/logs', container_id),
+                           params=params)
+    docker._raise_for_status(response)
+    body = response.content
+    if docker._check_is_tty(container_id):
+        return pieces.gathered([(pieces.STDOUT, body)])
+    found = []
+    at = 0
+    while at + 8 <= len(body):
+        stream, length = struct.unpack_from('>BxxxL', body, at)
+        at += 8
+        # One cut short is given as far as it goes.
+        found.append((_FRAME_STREAMS.get(stream, pieces.STDOUT),
+                       body[at:at + length]))
+        at += length
+    return pieces.gathered(found)
 
 
 def start_attach(docker, container_id, logs=False):

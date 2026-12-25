@@ -1465,6 +1465,18 @@ class TestManager(base.TestCase):
         self.assertIsNotNone(mock_event_finish.call_args[1]['exc_tb'])
 
     @mock.patch.object(fake_driver, 'show_logs')
+    def test_container_logs_apart(self, mock_logs):
+        container = Container(self.context, **utils.get_test_container())
+        mock_logs.return_value = [['stderr', b'oops\n']]
+        self.assertEqual(
+            [['stderr', b'oops\n']],
+            self.compute_manager.container_logs_apart(
+                self.context, container, True, 3, None))
+        mock_logs.assert_called_once_with(
+            self.context, container, stderr=True, stdout=True,
+            timestamps=True, tail=3, since=None, apart=True)
+
+    @mock.patch.object(fake_driver, 'show_logs')
     def test_container_logs(self, mock_logs):
         container = Container(self.context, **utils.get_test_container())
         self.compute_manager.container_logs(self.context,

@@ -2280,6 +2280,27 @@ class Manager(periodic_task.PeriodicTasks):
                       str(e))
             raise
 
+    @messaging.expected_exceptions(exception.LogsRemoved)
+    @translate_exception
+    def container_logs_apart(self, context, container, timestamps, tail,
+                             since):
+        """The logs as [[stream, data], ...] in the order written (1.78)."""
+        LOG.debug('Showing container logs, streams apart: %s',
+                  container.uuid)
+        try:
+            return self._get_driver(container).show_logs(
+                context, container, stdout=True, stderr=True,
+                timestamps=timestamps, tail=tail, since=since, apart=True)
+        except exception.LogsRemoved:
+            raise
+        except exception.DockerError as e:
+            LOG.error("Error occurred while calling Docker logs API: %s",
+                      str(e))
+            raise
+        except Exception as e:
+            LOG.exception("Unexpected exception: %s", str(e))
+            raise
+
     @translate_exception
     def container_logs_url(self, context, container, stdout, stderr):
         LOG.debug('Get logs stream url for the container: %s', container.uuid)

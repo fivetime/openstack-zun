@@ -11,6 +11,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import calendar
 import collections
 import contextlib
 import datetime
@@ -2492,16 +2493,18 @@ class DockerDriver(driver.BaseDriver, driver.ContainerDriver,
     @check_container_id
     @wrap_docker_error
     def show_logs(self, context, container, stdout=True, stderr=True,
-                  timestamps=False, tail='all', since=None):
+                  timestamps=False, tail='all', since=None, apart=False):
+        """What the container wrote; with `apart`, as [[stream, data], ...]
+        in the order written rather than one text (1.78).
+        """
         with docker_utils.docker_client() as docker:
             try:
                 tail = int(tail)
-            except ValueError:
+            except (TypeError, ValueError):
                 tail = 'all'
 
             if since is None or since == 'None':
-                return docker.logs(container.container_id, stdout, stderr,
-                                   False, timestamps, tail, None)
+                since = None
             else:
                 try:
                     since = int(since)
@@ -2511,8 +2514,15 @@ class DockerDriver(driver.BaseDriver, driver.ContainerDriver,
                             since, '%Y-%m-%d %H:%M:%S,%f')
                     except Exception:
                         raise
-                return docker.logs(container.container_id, stdout, stderr,
-                                   False, timestamps, tail, since)
+            if apart:
+                if isinstance(since, datetime.datetime):
+                    since = calendar.timegm(since.utctimetuple())
+                if tail != 'all' and tail < 0:
+                    tail = 'all'
+                return docker_utils.logs_apart(
+                    docker, container.container_id, timestamps, tail, since)
+            return docker.logs(container.container_id, stdout, stderr,
+                               False, timestamps, tail, since)
 
     @check_container_id
     @wrap_docker_error

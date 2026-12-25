@@ -685,3 +685,24 @@ user documentation.
   ``volume_type``, ``attach_at_start``, the I/O limits and the ``mode``,
   ``uid`` and ``gid`` of a file do not apply to a share and are refused
   with one. A share is not deleted with its container.
+
+1.78
+----
+
+  A container's two streams, told apart where they were one.
+
+  ``GET /v1/containers/{id}/attach?stream=true`` (1.67) is answered for a
+  container made without input as well. It was refused, as the attach
+  that carries bytes each way still is: such a container has nothing to
+  type into. But its client was then left the session that follows the
+  log, in which standard output and standard error are one, and the
+  stream is the session that carries them apart. Nothing the client
+  sends on it reaches the container.
+
+  ``GET /v1/containers/{id}/logs?apart=true`` answers
+  ``[[stream, text], ...]``: what was written, in the order it was
+  written, each piece with ``stdout`` or ``stderr`` before it and
+  neighbours of one stream joined. ``timestamps``, ``tail`` and ``since``
+  mean what they do without it; ``follow``, and ``stdout`` or ``stderr``
+  set to false, are refused with it. Left out, the answer is the one text
+  it has always been, at this version as at any other.

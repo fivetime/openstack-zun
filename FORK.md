@@ -1719,6 +1719,17 @@ Zun→Kata direct-volume 通道,见 DESIGN §8.2 P3)。
   - 规格相同的节点空闲时权重并列或接近,`host_subset_size` 保持 1 不会有改善;要起作用,部署时把它设成大于 1,或打开并列打乱。这只降低扎堆的概率,不保证副本分开;保证分开要反亲和(Nova 是服务器组过滤器加计算节点上的后置检查),fork 里没有,未做。
 - **没有终端的容器 resize 直接成功。** 客户端(Portainer)对它 attach 的任何容器都调 resize,不管有没有终端。runc 对没有终端的任务什么都不做并返回成功;Kata 返回 "resize pty … no tty",于是每次 attach 是客户端的一个 500 和节点上约 80 行 ERROR(manager 一条加 oslo.messaging 的整段堆栈),租户可以反复触发。现在 `container_resize` 对 `tty is False` 的容器直接返回,运行中和未启动的都一样;`tty` 为空(字段出现之前的旧记录)照旧交给运行时。
 
+### 2026-12-25 标准输出和标准错误分开(API 1.78)
+
+- **现象**:经 DaaS 网关 `docker run`(不带 `-t`)和 `docker logs`,容器写到标准错误的内容全部出现在客户端的标准输出里,`2>/dev/null` 不起作用、`> out.txt` 会混进警告。exec 没有这个问题。
+- **原因**:两个运行时都知道每段输出属于哪一路(dockerd 给每段加帧头,CRI 日志文件每行写着 stdout/stderr),是在路上丢掉的——跟随输出用的 dockerd websocket 不带标记(moby `container_routes.go` 的 `MuxStreams: false`),历史日志经 docker-py 的 `logs()` 拼成一段文本。带标记的流式 attach(1.67/1.70)早就有,但只对带 `-i` 的容器开放,最普通的 `docker run 镜像 命令` 用不上。
+- **改动**:
+  - `GET /containers/{id}/attach?stream=true` 在 1.78 起对没有 `-i` 的容器也回答;令牌里 `stdin` 取容器的 `interactive`,客户端发来的输入不会到容器(`ExecStream` 本来就按这个字段丢弃)。不带 `stream` 的旧 attach 仍然拒绝。
+  - `GET /containers/{id}/logs?apart=true`(1.78)回答 `[[stream, text], ...]`,按写入顺序,相邻同一路的合并。Docker 驱动直接读 dockerd 的帧(`docker/utils.py` `logs_apart`),CRI 驱动用日志文件里的标记;共用 `zun/container/pieces.py`。新 RPC `container_logs_apart`(1.5)。
+  - **不带 `apart` 时任何版本的回答都和以前逐字节相同**(有单测锁住);胶囊的日志接口没有动,kubezun 不受影响。
+- **没改**:wsproxy、跟随日志的会话(`logs?follow=true`,仍是合并的一路,留给带终端的容器和旧客户端)。
+- **滚动期间**:新 zun-api 遇到旧 zun-compute 时 `apart=true` 会因为对端没有这个 RPC 方法而失败,网关按"不支持"退回合并的读法。
+
 ## 八、验证
 
 改了 capsule schema / driver 加载 / CRI 版本,需要证明 API 契约没破:

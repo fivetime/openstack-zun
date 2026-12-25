@@ -1360,7 +1360,8 @@ class ContainersController(base.Controller):
     @exception.wrap_pecan_controller_exception
     @validation.validate_query_param(pecan.request, schema.query_param_logs)
     def logs(self, container_ident, stdout=True, stderr=True,
-             timestamps=False, tail='all', since=None, follow=False):
+             timestamps=False, tail='all', since=None, follow=False,
+             apart=None):
         """Get logs of the given container.
 
         :param container_ident: UUID or Name of a container.
@@ -1373,6 +1374,9 @@ class ContainersController(base.Controller):
                      integer epoch (in seconds).
         :param follow: Return a session that carries output written from
                        now on, rather than what has been written so far.
+        :param apart: Answer [[stream, text], ...] in the order written
+                      rather than one text (1.78). Left out, the answer
+                      is the text it has always been.
         """
         container = api_utils.get_resource('Container', container_ident)
         check_policy_on_container(container.as_dict(), "container:logs")
@@ -1388,7 +1392,25 @@ class ContainersController(base.Controller):
                                          % bools)
         context = pecan.request.context
         compute_api = pecan.request.compute_api
-        if strutils.bool_from_string(follow, strict=False):
+        following = strutils.bool_from_string(follow, strict=False)
+        if apart is not None:
+            api_utils.version_check('apart', '1.78')
+            try:
+                apart = strutils.bool_from_string(apart, strict=True)
+            except ValueError:
+                raise exception.InvalidValue(_(
+                    'Valid apart values are: %s') % ', '.join(
+                        strutils.TRUE_STRINGS + strutils.FALSE_STRINGS))
+        if apart:
+            if following or not (stdout and stderr):
+                raise exception.InvalidValue(_(
+                    'apart answers both streams of what has been written; '
+                    'ask for it without follow, stdout or stderr'))
+            LOG.debug('Calling compute.container_logs_apart with %s',
+                      container.uuid)
+            return compute_api.container_logs_apart(context, container,
+                                                    timestamps, tail, since)
+        if following:
             # A stream, not a body: what has been written already is what
             # this same call without follow returns, and asking for both in
             # one answer would mean holding the request open for as long as
@@ -1547,7 +1569,12 @@ class ContainersController(base.Controller):
             '', '', '', '1.70')
         utils.validate_container_state(
             container, 'attach_stream' if early else 'attach')
-        if container.interactive:
+        # A stream carries what one made without input writes, its two
+        # streams apart, and takes nothing from the client (1.78). The
+        # other session is bytes each way and has no use without input.
+        read_only = stream and pecan.request.version >= versions.Version(
+            '', '', '', '1.78')
+        if container.interactive or read_only:
             context = pecan.request.context
             compute_api = pecan.request.compute_api
             if stream:

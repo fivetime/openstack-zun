@@ -1703,6 +1703,43 @@ class TestContainerController(api_base.FunctionalTest):
         mock_container_logs.assert_called_once_with(
             mock.ANY, test_container_obj, True, True, False, 'all', None)
 
+    @patch('zun.compute.api.API.container_logs_apart')
+    @patch('zun.compute.api.API.container_logs')
+    @patch('zun.objects.Container.get_by_uuid')
+    def test_get_logs_with_the_streams_apart(self, mock_get_by_uuid,
+                                             mock_logs, mock_apart):
+        mock_logs.return_value = "one\noops\n"
+        mock_apart.return_value = [['stdout', 'one\n'], ['stderr', 'oops\n']]
+        test_container = utils.get_test_container()
+        test_container_obj = objects.Container(self.context, **test_container)
+        mock_get_by_uuid.return_value = test_container_obj
+        url = '/v1/containers/%s/logs' % test_container['uuid']
+        new = {'OpenStack-API-Version': 'container 1.78'}
+
+        response = self.get(url + '?apart=true&timestamps=true&tail=3',
+                            headers=new)
+
+        self.assertEqual([['stdout', 'one\n'], ['stderr', 'oops\n']],
+                         response.json)
+        mock_apart.assert_called_once_with(
+            mock.ANY, test_container_obj, True, '3', None)
+        mock_logs.assert_not_called()
+        # Not asked for, it is the text it was, at this version too.
+        self.assertEqual("one\noops\n", self.get(url, headers=new).json)
+        self.assertEqual(
+            "one\noops\n", self.get(url + '?apart=false', headers=new).json)
+        self.assertEqual(1, mock_apart.call_count)
+        # One stream of the two is what the text already answers, and a
+        # stream that is followed has its own session.
+        for refused in ('?apart=true&stderr=false', '?apart=true&stdout=0',
+                        '?apart=true&follow=true'):
+            self.assertEqual(400, self.get(url + refused, headers=new,
+                                           expect_errors=True).status_int)
+        old = self.get(url + '?apart=true', expect_errors=True, headers={
+            'OpenStack-API-Version': 'container 1.77'})
+        self.assertEqual(400, old.status_int)
+        self.assertEqual(1, mock_apart.call_count)
+
     @patch('zun.compute.api.API.container_logs')
     @patch('zun.objects.Container.get_by_uuid')
     def test_get_logs_with_options_by_uuid(self, mock_get_by_uuid,
@@ -2165,6 +2202,35 @@ class TestContainerController(api_base.FunctionalTest):
                         ('Created', '1.70', ''),
                         ('Created', '1.70', '?stream=false')):
             self.assertEqual(409, attach(*refused), refused)
+            mock_stream.assert_not_called()
+
+    @patch('zun.compute.api.API.container_attach_stream')
+    @patch('zun.objects.Container.get_by_uuid')
+    def test_one_made_without_input_is_attached_to_as_a_stream(
+            self, mock_get_by_uuid, mock_stream):
+        # `docker run image command`, the plainest there is: nothing to
+        # type into, and what it writes on its two streams to be read
+        # apart. Refused, its client was left the session that follows
+        # the log, in which the two are one.
+        mock_stream.return_value = {'proxy_url': 'ws://proxy/?stream=exec'}
+        container = utils.get_test_container(status='Created',
+                                             interactive=False)
+        mock_get_by_uuid.return_value = objects.Container(self.context,
+                                                          **container)
+
+        def attach(version, query='?stream=true'):
+            mock_stream.reset_mock()
+            return self.get(
+                '/v1/containers/%s/attach/%s' % (container['uuid'], query),
+                headers={'OpenStack-API-Version': 'container %s' % version},
+                expect_errors=True).status_int
+
+        self.assertEqual(200, attach('1.78'))
+        self.assertEqual(1, mock_stream.call_count)
+        # As it was for a version that did not ask for this, and for the
+        # session that is bytes each way and has nothing to carry.
+        for refused in (('1.77',), ('1.78', '')):
+            self.assertNotEqual(200, attach(*refused), refused)
             mock_stream.assert_not_called()
 
     @patch('zun.common.utils.validate_container_state')

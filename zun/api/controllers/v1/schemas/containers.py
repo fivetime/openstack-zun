@@ -152,7 +152,9 @@ query_param_logs = {
         'timestamps': parameter_types.boolean_extended,
         'tail': parameter_types.str_and_int,
         'since': parameter_types.logs_since,
-        'follow': parameter_types.boolean_extended
+        'follow': parameter_types.boolean_extended,
+        # 1.78: each piece with the stream it was written to.
+        'apart': parameter_types.boolean_extended
     },
     'additionalProperties': False
 }

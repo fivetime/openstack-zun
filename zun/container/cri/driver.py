@@ -47,6 +47,7 @@ from zun.compute import reasons
 import zun.conf
 from zun.container import driver
 from zun.container import exec_output
+from zun.container import pieces
 from zun.container import orphan
 from zun.container.cri import commit as cri_commit
 from zun.container.cri import healthcheck
@@ -1833,8 +1834,11 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
             % {'options': options, 'applied': applied or ''})
 
     def show_logs(self, context, container, stdout=True, stderr=True,
-                  timestamps=False, tail='all', since=None):
+                  timestamps=False, tail='all', since=None, apart=False):
         """Read a capsule container's logs from the file the runtime writes.
+
+        With `apart`, as [[stream, data], ...] in the order written rather
+        than one text (1.78): the file names the stream on every line.
 
         The runtime has no API to read them back — it only writes the file it
         was told to — so this parses the CRI log format directly:
@@ -1861,7 +1865,7 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
             # nothing.
             LOG.info("No log file in %s for container %s",
                      CONF.cri_log_root, container.uuid)
-            return b''
+            return [] if apart else b''
 
         try:
             tail = int(tail)
@@ -1872,6 +1876,7 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
         lines = []
         partial = []
         partial_stamp = b''
+        last_stream = 'stdout'
         for path in paths:
             try:
                 fd = open(path, 'rb')
@@ -1897,23 +1902,27 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
                         # as two lines, the second with no timestamp.
                         partial.append(text.rstrip(b'\n'))
                         partial_stamp = raw.split(b' ', 1)[0]
+                        last_stream = stream
                         continue
                     partial.append(text)
                     line = b''.join(partial)
                     partial = []
                     if timestamps and stamp is not None:
                         line = raw.split(b' ', 1)[0] + b' ' + line
-                    lines.append(line)
+                    lines.append((stream, line))
+                    last_stream = stream
         if partial:
             # The rest of it has not been written yet.
             line = b''.join(partial) + b'\n'
             if timestamps:
                 line = partial_stamp + b' ' + line
-            lines.append(line)
+            lines.append((last_stream, line))
 
         if tail is not None and tail >= 0:
             lines = lines[-tail:] if tail else []
-        return b''.join(lines)
+        if apart:
+            return pieces.gathered(lines)
+        return b''.join(line for _stream, line in lines)
 
     def rotate_logs(self):
         """Move aside every log that has grown past the limit.
