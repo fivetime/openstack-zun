@@ -1691,6 +1691,8 @@ Zun→Kata direct-volume 通道,见 DESIGN §8.2 P3)。
 - **启动时拉取被拒不记成错误(2026-12-24,`16b99f82`):** `disk_holds_image` 开着时,CRI 路径上停止的容器再启动会重新拉镜像,标签换成更大的镜像会被拒。`container_start` 把 `ImagePullRefused` 接住:动作仍以 Error 结束,容器保持 Stopped,原因在 `status_reason`,节点日志只有一行 INFO。测试床 node-04 实测过。
 - **NRI 插件的部署(2026-12-24):** fork 的 chart `openstack-helm` `2e896b0e5` 加了 `container_runtime.cri.nri.enabled`(默认关),打开后 `zun-nri` 作为 `zun-compute` Pod 的第二个容器运行,并把 `zun-init` 放到宿主机 `/opt/zun/libexec`。⚠️ 跑 Zun 的节点不要打开 containerd fork 的 `rootfs_limit_annotation_prefix`:驱动已经自己从磁盘里减过镜像大小,打开后会被 containerd 覆盖。
 - **`--rm` 容器的记录留够时间给人读(2026-12-24,`cae55d32`):** 运行时自己移除的容器记录标为 `DELETED`,`delete_unused_containers` 每分钟删一次。等退出码的一方(DaaS 网关每 2 秒读一次)靠这条记录取结果;任务恰好在容器结束后一两秒内轮到时,记录没读到就没了,`docker run --rm` 的失败命令返回 0(生产 94 次里 4 次)。现在最近 20 秒内写过的记录留到下一轮(`Manager._REMOVED_KEPT_FOR`),卷照旧在标记时归还。测试 `test_a_removed_container_is_kept_to_be_read.py`。
+- **只创建、没运行过的容器不记退出码(2026-12-24,`bd5cabf4`):** dockerd 对刚创建的容器报 `Running=false`、`ExitCode=0`。docker 驱动原来只看"不在运行"就把这个 0 当成结果记下;带自动删除的容器若在运行前后被读到一次,`DELETED` 记录上就留着一个不是 `None` 的 0,等退出码的一方(DaaS 网关)看到就直接返回,`docker run --rm` 的失败命令返回 0(生产 156 次里 1 次,上一条的 20 秒保留并不能挡住它)。现在 `_has_returned(state)` 对 `Status == 'created'` 返回假,`_record_exit_code` 和 `_populate_container_state` 都用它。测试 `test_a_container_that_never_ran_returned_nothing.py`。
+- **胶囊的列表和详情带 `status_detail`(2026-12-24,`1332873d`):** 任务结束、虚拟机和卷已释放的胶囊在 `status_detail` 里标 `released`(`consts.CAPSULE_RELEASED`),但胶囊视图的 `_basic_keys` 没有这个字段,调用方(kubezun)分不出"已释放"和"只是停了",只能按一小时回收。现在视图带上它。测试 `test_a_released_capsule_says_so.py`。两条随镜像 `e097a006` 于 2026-12-25 00:27 UTC 上到 tk-001-002(rev 192)。
 
 ## 八、验证
 
