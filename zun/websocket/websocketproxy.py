@@ -26,6 +26,7 @@ import time
 from oslo_log import log as logging
 from oslo_utils import uuidutils
 from urllib import parse as urlparse
+import websocket
 import websockify
 from websockify import websockifyserver
 
@@ -226,6 +227,7 @@ class ZunProxyRequestHandlerBase(object):
         """
         if self.request in outs:
             # Send queued target data to the client
+            self._handed_on += sum(len(buf) for buf in self.cqueue)
             self.c_pend = self.send_frames(self.cqueue)
             self.cqueue = []
 
@@ -255,8 +257,19 @@ class ZunProxyRequestHandlerBase(object):
 
         if target in ins:
             # Receive target data, encode it and queue for client
-            buf = target.recv()
+            try:
+                buf = target.recv()
+            except websocket.WebSocketConnectionClosedException:
+                # A daemon hangs up when the container exits, with no
+                # close frame first. The same end as one that says so.
+                buf = b''
             if len(buf) == 0:
+                # What was read a turn ago is still queued when the end
+                # is found in this one: the select this runs under names
+                # one ready descriptor a call, and named this one before
+                # the client's. Ended here without it, a container that
+                # wrote a line and exited had said nothing.
+                self._send_the_rest()
                 self.msg(_("Client closed connection:"
                            "%(host)s:%(port)s") % {
                     'host': self.server.target_host,
@@ -264,6 +277,7 @@ class ZunProxyRequestHandlerBase(object):
                 raise self.CClose(1000, "Target closed")
             if isinstance(buf, str):
                 buf = buf.encode()
+            self._read += len(buf)
             unframed = getattr(self, 'unframed', None)
             if unframed is not None:
                 buf = unframed.from_runtime(buf)
@@ -279,6 +293,28 @@ class ZunProxyRequestHandlerBase(object):
         self.cqueue = []
         self.tqueue = []
         self.c_pend = 0
+        self._read = self._handed_on = 0
+        try:
+            self._proxy(target)
+        except BaseException as over:
+            self._say_how_it_went(type(over).__name__)
+            raise
+
+    def _say_how_it_went(self, ended):
+        """One line a session: what was read, and what of it was passed on.
+
+        Output that a client says never came is looked for hop by hop,
+        and this hop had nothing to show for a session but its having
+        been open. The two numbers apart are bytes that stopped here.
+        """
+        LOG.info('session of %(of)s over (%(ended)s): %(read)d bytes read '
+                 'from the runtime, %(on)d handed on, %(left)d left',
+                 {'of': getattr(self, 'session_of', '-'), 'ended': ended,
+                  'read': self._read, 'on': self._handed_on,
+                  'left': (sum(len(buf) for buf in self.cqueue)
+                           + (self.c_pend or 0))})
+
+    def _proxy(self, target):
         rlist = [self.request, target]
 
         if self.server.heartbeat:
@@ -480,6 +516,7 @@ class ZunProxyRequestHandlerBase(object):
                                 close_wait=0.5, **_target_options(raw_url))
         wscls.connect()
         self.target = wscls
+        self.session_of = uuid
         self.unframed = unframed_for(container, raw_url)
 
         # Start proxying
@@ -519,6 +556,7 @@ class ZunProxyRequestHandlerBase(object):
                                  close_wait=0.5, **_target_options(raw_url))
         client.connect()
         self.target = client
+        self.session_of = uuid
         try:
             self.do_websocket_proxy(client.ws)
         finally:
@@ -585,6 +623,14 @@ class ZunProxyRequestHandlerBase(object):
         finally:
             follower.close()
             self.vmsg(_("Closed the logs stream"))
+
+    def _send_the_rest(self):
+        """What the target gave before it ended, sent before that is said."""
+        if self.cqueue or self.c_pend:
+            self._handed_on += sum(len(buf) for buf in self.cqueue)
+            self.c_pend = self.send_frames(self.cqueue)
+            self.cqueue = []
+        self._send_what_is_queued()
 
     def _send_what_is_queued(self, timeout=5):
         deadline = time.time() + timeout
