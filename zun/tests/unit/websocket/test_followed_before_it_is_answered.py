@@ -111,3 +111,36 @@ class TestFollowedBeforeItIsAnswered(keys._Keys, keys.base.TestCase):
         self._validate(kind='attach', token='bare', query='')
 
         self.connect.assert_not_called()
+
+
+class TestADaemonThatNeverAnswers(keys.base.TestCase):
+    """The client is waiting on this dial, so it cannot wait for ever."""
+
+    @mock.patch.object(websocketclient.websocket, 'create_connection')
+    def test_the_dial_gives_up_and_the_stream_does_not(self, create):
+        client = websocketclient.WebSocketClient(host_url='ws://node/x')
+
+        client.connect(timeout=45)
+
+        self.assertEqual(45, create.call_args.kwargs['timeout'])
+        create.return_value.settimeout.assert_called_once_with(None)
+
+    @mock.patch.object(websocketclient.websocket, 'create_connection')
+    def test_one_that_gave_up_is_a_failed_connection(self, create):
+        create.side_effect = (
+            websocketclient.websocket.WebSocketTimeoutException)
+        client = websocketclient.WebSocketClient(host_url='ws://node/x')
+
+        self.assertRaises(exception.ConnectionFailed, client.connect,
+                          timeout=45)
+
+    @mock.patch.object(websocketclient.WebSocketClient, 'connect',
+                       autospec=True)
+    def test_following_dials_with_a_limit(self, connect):
+        handler = mock.Mock()
+        container = _Container()
+
+        websocketproxy.ZunProxyRequestHandlerBase._follow(handler, container)
+
+        self.assertEqual(websocketproxy.FOLLOW_DIAL_SECONDS,
+                         connect.call_args.kwargs['timeout'])

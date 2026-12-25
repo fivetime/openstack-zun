@@ -57,6 +57,13 @@ CONF = zun.conf.CONF
 V4_CHANNEL_PROTOCOL = 'v4.channel.k8s.io'
 
 
+#: How long a daemon is waited for to take a stream that follows output.
+#: It answers once it has joined, and it does not join while the container
+#: is being started, so this is longer than a start takes; the client is
+#: kept waiting meanwhile, so it is not for ever.
+FOLLOW_DIAL_SECONDS = 45
+
+
 def _target_options(url):
     """How to speak to whatever is on the other end of this url.
 
@@ -452,7 +459,7 @@ class ZunProxyRequestHandlerBase(object):
         client = WebSocketClient(host_url=_as_websocket_url(raw_url),
                                  escape="~", close_wait=0.5,
                                  **_target_options(raw_url))
-        client.connect()
+        client.connect(timeout=FOLLOW_DIAL_SECONDS)
         return client
 
     @staticmethod

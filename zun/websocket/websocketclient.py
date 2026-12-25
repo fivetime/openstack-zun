@@ -42,7 +42,12 @@ class WebSocketClient(object):
         # nothing until one it knows is offered.
         self.subprotocols = subprotocols
 
-    def connect(self):
+    def connect(self, timeout=None):
+        """Dial, giving up after `timeout` seconds where one is given.
+
+        The limit is on the dial alone: a stream that is open may say
+        nothing for as long as the container has nothing to say.
+        """
         url = self.host_url
         sslopt = None
         if url.startswith('wss'):
@@ -58,7 +63,11 @@ class WebSocketClient(object):
         try:
             self.ws = websocket.create_connection(
                 url, sslopt=sslopt, skip_utf8_validation=True,
-                subprotocols=self.subprotocols)
+                subprotocols=self.subprotocols, timeout=timeout)
+            if timeout is not None:
+                self.ws.settimeout(None)
+        except websocket.WebSocketTimeoutException as e:
+            raise exception.ConnectionFailed(e)
         except socket.error as e:
             raise exception.ConnectionFailed(e)
         except websocket.WebSocketConnectionClosedException as e:
