@@ -628,6 +628,12 @@ neutron 网络被租户删掉时节点上的 docker 网络正好空着,包装就
 (默认 900s)扫一遍本机记录的 `ZunNetwork` 行,用删除路径同一套判据;并且 **neutron 网络已不存在的,
 不管别的主机还包不包着都删**(全是垃圾)。neutron 问不到 = 不删。
 
+**2026-12-25:判据一律用服务身份问。** 原来用删容器那个租户的上下文:① `ZunNetwork` 只列得出本项目的行,
+共享网络上别的项目在别的主机还包着也看不到,会照删,又回到上面那次事故;② 租户删完容器马上删 trust 时
+(qinling 删函数就是这样),去 neutron 问网络还在不在得到 401,按"问不到"处理,包装和子网池要等下一次
+周期对账。现在 `_release_networks_left_unused` 自己取 `get_admin_context(all_projects=True)`(不带
+`all_projects` 时 `_add_project_filters` 会按 `user_id IS NULL` 过滤,一行都列不出来)。
+
 #### 4.3.1j 半接线检测:started 必须真的接了线(2026-09-02)
 
 生产事故形态:挣扎中的节点上容器"起来了",docker 说 running、neutron 端口 ACTIVE、SB binding up,

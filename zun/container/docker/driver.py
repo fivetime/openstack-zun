@@ -41,6 +41,7 @@ import requests
 import tenacity
 
 from zun.common import consts
+from zun.common import context as zun_context
 from zun.common import exception
 from zun.common.i18n import _
 from zun.common import utils
@@ -1457,7 +1458,13 @@ class DockerDriver(driver.BaseDriver, driver.ContainerDriver,
         dockerd's answer is the one that decides whether the remove
         would succeed. Under the same lock as provisioning, so a create
         on this node cannot slip in between the check and the remove.
+
+        Everything is asked as the service. The tenant sees only the rows
+        of its own project, not those that keep a shared network, and may
+        be unable to ask neutron by now: one that deletes its trust right
+        after its containers has none to ask with.
         """
+        context = zun_context.get_admin_context(all_projects=True)
         for neutron_net_id in neutron_net_ids:
             with lockutils.lock(_network_lock(neutron_net_id)):
                 try:
