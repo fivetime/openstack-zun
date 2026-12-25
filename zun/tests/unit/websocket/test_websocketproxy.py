@@ -41,6 +41,13 @@ class TestFollowLogsSession(base.TestCase):
         # come from websockify's base, which a unit test has no server to
         # give it. What is under test is the method itself.
         self.handler = mock.Mock()
+        # A bare token, so nothing was dialled before the upgrade and the
+        # method dials for itself, through the handler's own helper.
+        self.handler.followed = None
+        self.handler._follow = (
+            lambda container:
+            websocketproxy.ZunProxyRequestHandlerBase._follow(
+                self.handler, container))
 
     def _follow(self, container, token):
         return websocketproxy.ZunProxyRequestHandlerBase._new_logs_client(

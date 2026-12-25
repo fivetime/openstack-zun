@@ -372,6 +372,7 @@ class ZunProxyRequestHandlerBase(object):
         """
         self.exec_stream = None
         self.session = None
+        self.followed = None
         query = urlparse.parse_qs(urlparse.urlparse(self.path).query)
         kind = _session_kind(query)
         if kind != console_token.STREAM and not console_token.checking():
@@ -399,6 +400,8 @@ class ZunProxyRequestHandlerBase(object):
                 self._verify_origin(CONF.websocket_proxy.base_url)
                 self.session = (self._claim(kind, uuid, token, exec_id),
                                 token)
+                if kind == console_token.LOGS:
+                    self.followed = (self._follow(self.session[0]),)
         except (exception.ZunException, exec_stream.StreamRefused) as e:
             exec_stream.refuse(self, e)
             # Answered: what is left is to end the connection, which this
@@ -429,6 +432,28 @@ class ZunProxyRequestHandlerBase(object):
                 ctx, container.uuid, kind, token, exec_id or None):
             raise exception.InvalidWebsocketToken()
         return container
+
+    def _follow(self, container):
+        """The daemon's stream of what `container` writes, already joined.
+
+        Dialled before the client is answered, because the answer is what a
+        client waits for before it starts the container, and a daemon does
+        not replay: it carries what is written after it has taken this
+        connection. It also takes none while a start is under way -- the
+        start holds the container -- so one dialled after the answer was
+        taken when the start let go, level with the first thing the
+        container wrote, and a command that wrote a line and exited lost it
+        about one time in fifty. None where the log is read from its file,
+        which has everything in it whenever it is opened.
+        """
+        raw_url = container.logs_url
+        if not raw_url or log_follow.parse(raw_url):
+            return None
+        client = WebSocketClient(host_url=_as_websocket_url(raw_url),
+                                 escape="~", close_wait=0.5,
+                                 **_target_options(raw_url))
+        client.connect()
+        return client
 
     @staticmethod
     def _own_hub():
@@ -550,11 +575,13 @@ class ZunProxyRequestHandlerBase(object):
             self._follow_log_file(container, *followed[1:])
             return
 
-        raw_url = container.logs_url
-        target_url = _as_websocket_url(raw_url)
-        client = WebSocketClient(host_url=target_url, escape="~",
-                                 close_wait=0.5, **_target_options(raw_url))
-        client.connect()
+        dialled = getattr(self, 'followed', None)
+        if isinstance(dialled, tuple):
+            client = dialled[0]
+        else:
+            # A bare token: nothing was read before the upgrade, so the
+            # daemon is dialled only now (see _follow for what that costs).
+            client = self._follow(container)
         self.target = client
         self.session_of = uuid
         try:

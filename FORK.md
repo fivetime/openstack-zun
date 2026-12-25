@@ -1701,6 +1701,16 @@ Zun→Kata direct-volume 通道,见 DESIGN §8.2 P3)。
 - **胶囊的列表和详情带 `status_detail`(2026-12-24,`1332873d`):** 任务结束、虚拟机和卷已释放的胶囊在 `status_detail` 里标 `released`(`consts.CAPSULE_RELEASED`),但胶囊视图的 `_basic_keys` 没有这个字段,调用方(kubezun)分不出"已释放"和"只是停了",只能按一小时回收。现在视图带上它。测试 `test_a_released_capsule_says_so.py`。两条随镜像 `e097a006` 于 2026-12-25 00:27 UTC 上到 tk-001-002(rev 192)。
 - **挡住建网络的那一行要跨项目找(2026-12-25):** `62a9ab06` 把 `_create_network_attempt` 里查 ZunNetwork 行改成了管理员上下文,但 `get_admin_context()` 默认不带 `all_projects`,`_add_project_filters` 对没有项目的上下文按 `user_id IS NULL` 过滤,一行也找不到,那次修复等于没生效(当时的测试 mock 了 `ZunNetwork.list`,没走到过滤)。现在带 `all_projects=True`。测试 `test_the_blocking_row_is_found_across_projects.py` 走真实数据库层。qinling-dev 发现。未上生产。
 
+### 2026-12-25 跟随输出的流:先连上 dockerd,再答复客户端
+
+- **现象**(生产,Docker 驱动 + Kata):`docker run --rm image echo x` / `podman run --rm` 约每 50 次有 1 次什么都不打印,退出码正确;不带 `--rm` 时 `docker logs` 里有那一行。
+- **根因**:dockerd 的 `ContainerAttach` 要先取容器状态锁才把输出管道挂上,而 `start` 在整个启动期间(Kata 起虚拟机约 8 秒)持有这把锁。客户端是"attach 得到答复后再 start";但 wsproxy 是先答复客户端的握手、之后才去连 dockerd,于是到 dockerd 的连接在 start 进行中才到,被挡到启动结束,和容器写出第一行同时发生。容器先写,那一行就只进日志、不进这条流(`logs=0`,不补发)。抓包证据:丢失的连接 dockerd 只发了 101 和关闭帧,101 在连接结束前约 0.36 秒才发出。
+- **改动**:`zun/websocket/websocketproxy.py` 新增 `_follow()`;签名令牌模式下(`token_verify_key` 已配置)日志流在 `validate_connection` 里——也就是答复客户端握手之前——就连上 dockerd,`_new_logs_client` 直接用这条连接。连不上时客户端得到的是 HTTP 错误,不是升级后断开。读日志文件的路径(CRI)不受影响,文件里什么时候打开都是全的。
+- **没覆盖的**:裸令牌模式(未配置 `token_verify_key`)升级前不读数据库,仍是升级后才连,竞争还在;交互式 attach(`ATTACH_FLAG`)没有动。
+- **配套**:DaaS 网关要同时改成"先连通后端流,再给 docker 客户端回 101",否则网关自己先答复,这里的顺序保证传不到客户端。
+- 测试:`zun/tests/unit/websocket/test_followed_before_it_is_answered.py`(5 个,3 个在旧代码上失败)。
+
+
 ## 八、验证
 
 改了 capsule schema / driver 加载 / CRI 版本,需要证明 API 契约没破:
