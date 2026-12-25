@@ -1706,7 +1706,8 @@ Zun→Kata direct-volume 通道,见 DESIGN §8.2 P3)。
 - **现象**(生产,Docker 驱动 + Kata):`docker run --rm image echo x` / `podman run --rm` 约每 50 次有 1 次什么都不打印,退出码正确;不带 `--rm` 时 `docker logs` 里有那一行。
 - **根因**:dockerd 的 `ContainerAttach` 要先取容器状态锁才把输出管道挂上,而 `start` 在整个启动期间(Kata 起虚拟机约 8 秒)持有这把锁。客户端是"attach 得到答复后再 start";但 wsproxy 是先答复客户端的握手、之后才去连 dockerd,于是到 dockerd 的连接在 start 进行中才到,被挡到启动结束,和容器写出第一行同时发生。容器先写,那一行就只进日志、不进这条流(`logs=0`,不补发)。抓包证据:丢失的连接 dockerd 只发了 101 和关闭帧,101 在连接结束前约 0.36 秒才发出。
 - **改动**:`zun/websocket/websocketproxy.py` 新增 `_follow()`;签名令牌模式下(`token_verify_key` 已配置)日志流在 `validate_connection` 里——也就是答复客户端握手之前——就连上 dockerd,`_new_logs_client` 直接用这条连接。连不上时客户端得到的是 HTTP 错误,不是升级后断开。读日志文件的路径(CRI)不受影响,文件里什么时候打开都是全的。
-- **没覆盖的**:裸令牌模式(未配置 `token_verify_key`)升级前不读数据库,仍是升级后才连,竞争还在;交互式 attach(`ATTACH_FLAG`)没有动。
+- **两种令牌模式都覆盖**(`a1d8f080` 之后的提交):未配置 `token_verify_key` 时,日志流也在升级前查容器、核对令牌并连上 dockerd;令牌不对或容器不存在时不连,仍在升级后拒绝。连 dockerd 最多等 45 秒(`FOLLOW_DIAL_SECONDS`),要长于一次启动。
+- **没覆盖的**:交互式 attach(`ATTACH_FLAG`)没有动。
 - **配套**:DaaS 网关要同时改成"先连通后端流,再给 docker 客户端回 101",否则网关自己先答复,这里的顺序保证传不到客户端。
 - 测试:`zun/tests/unit/websocket/test_followed_before_it_is_answered.py`(5 个,3 个在旧代码上失败)。
 

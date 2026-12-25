@@ -144,3 +144,73 @@ class TestADaemonThatNeverAnswers(keys.base.TestCase):
 
         self.assertEqual(websocketproxy.FOLLOW_DIAL_SECONDS,
                          connect.call_args.kwargs['timeout'])
+
+
+class TestABareTokenIsFollowedFirstToo(keys.base.TestCase):
+    """Without signing keys the order is the same: joined, then answered."""
+
+    def setUp(self):
+        super(TestABareTokenIsFollowedFirstToo, self).setUp()
+        self.config(token_verify_key=None, group='websocket_proxy')
+        cls = websocketproxy.ZunProxyRequestHandler
+        self.handler = cls.__new__(cls)
+        self.handler.server = mock.Mock(token_plugin=None)
+        self.handler.headers = {'Host': 'proxy'}
+        self.container = _Container()
+        self.handler._find_container = mock.Mock(
+            return_value=self.container)
+        self.handler._verify_origin = mock.Mock()
+        p = mock.patch.object(websocketclient.WebSocketClient, 'connect',
+                              autospec=True)
+        self.connect = p.start()
+        self.addCleanup(p.stop)
+        p = mock.patch.object(websocketproxy.ZunProxyRequestHandlerBase,
+                              '_own_hub')
+        self.own_hub = p.start()
+        self.addCleanup(p.stop)
+
+    def _validate(self, token='bare-logs', query='&stream=logs'):
+        self.handler.path = '/?token=%s&uuid=%s%s' % (token, UUID, query)
+        self.handler.validate_connection()
+
+    def test_the_daemon_is_dialled_before_the_upgrade(self):
+        self._validate()
+
+        self.assertEqual(1, self.connect.call_count)
+        self.assertIsInstance(self.handler.followed[0],
+                              websocketclient.WebSocketClient)
+        self.assertEqual(1, self.own_hub.call_count)
+
+    def test_a_token_the_row_does_not_hold_dials_nothing(self):
+        self._validate(token='a-guess')
+
+        self.connect.assert_not_called()
+        self.assertIsNone(self.handler.followed)
+
+    def test_an_attach_session_reads_nothing_before_the_upgrade(self):
+        self._validate(token='bare', query='')
+
+        self.handler._find_container.assert_not_called()
+        self.connect.assert_not_called()
+
+    def test_a_daemon_that_cannot_be_reached_is_said_before_the_upgrade(self):
+        self.connect.side_effect = exception.ConnectionFailed('refused')
+        self.handler.send_response = mock.Mock()
+        self.handler.send_header = mock.Mock()
+        self.handler.end_headers = mock.Mock()
+        self.handler.wfile = mock.Mock()
+
+        self.assertRaises(websockifyserver.WebSockifyServer.EClose,
+                          self._validate)
+
+        self.handler.send_response.assert_called_once_with(400)
+
+    def test_the_hub_is_not_changed_under_what_was_dialled(self):
+        self._validate()
+        self.handler._new_logs_client = mock.Mock()
+
+        self.handler.new_websocket_client()
+
+        self.assertEqual(1, self.own_hub.call_count)
+        self.handler._new_logs_client.assert_called_once_with(
+            self.container, 'bare-logs', UUID)

@@ -384,6 +384,8 @@ class ZunProxyRequestHandlerBase(object):
         kind = _session_kind(query)
         if kind != console_token.STREAM and not console_token.checking():
             # A bare token is checked against its row after the upgrade.
+            if kind == console_token.LOGS:
+                self._follow_on_a_bare_token(query)
             return super(ZunProxyRequestHandlerBase,
                          self).validate_connection()
         # The database and the runtime are reached from here, so the hub has
@@ -440,6 +442,30 @@ class ZunProxyRequestHandlerBase(object):
             raise exception.InvalidWebsocketToken()
         return container
 
+    def _follow_on_a_bare_token(self, query):
+        """Join the daemon's stream before the upgrade, keys or no keys.
+
+        Only the dial is brought forward. A token the row does not hold,
+        or a container that is not there, dials nothing and is refused
+        where it always was, after the upgrade.
+        """
+        ZunProxyRequestHandlerBase._own_hub()
+        token = query.get('token', [''])[0]
+        uuid = query.get('uuid', [''])[0]
+        ctx = context.get_admin_context(all_projects=True)
+        try:
+            container = self._find_container(ctx, uuid)
+        except exception.ContainerNotFound:
+            return
+        if token not in console_token.held(container.logs_token):
+            return
+        try:
+            self.followed = (self._follow(container),)
+        except exception.ZunException as e:
+            exec_stream.refuse(self, e)
+            raise websockifyserver.WebSockifyServer.EClose(
+                'refused a logs session: %s' % e)
+
     def _follow(self, container):
         """The daemon's stream of what `container` writes, already joined.
 
@@ -480,7 +506,10 @@ class ZunProxyRequestHandlerBase(object):
             # client cannot tell from a failure.
             raise self.CClose(1000, 'exec ended')
         session = getattr(self, 'session', None)
-        if not isinstance(session, tuple):
+        dialled = isinstance(getattr(self, 'followed', None), tuple)
+        if not isinstance(session, tuple) and not dialled:
+            # Not a second time where the daemon was dialled before the
+            # upgrade: that connection lives on the hub it was dialled on.
             ZunProxyRequestHandlerBase._own_hub()
 
         # The zun expected behavior is to have token
