@@ -1753,6 +1753,18 @@ Zun→Kata direct-volume 通道,见 DESIGN §8.2 P3)。
 
 **没有做的**:chart 还没改(compute 的 Pod 加容器、两个 Pod 共用套接字目录);`Follower` 的读上限只在 gate 里用,`Direct` 仍一次读完;gate 的并发和 `logs -f` 压测没做。网关在流被拒时客户端的表现(attach 打印了原因但不结束,`logs -f` 静默返回)是网关一侧的事,另修。
 
+### 2026-12-26 CRI 节点:attach 到已在运行的终端容器,终端大小不生效
+
+**生产灰度发现**(openstack-test,zun-worker4,rev 204):`run -dt` 的容器,之后 `docker attach` 或经接口调整终端大小,HTTP 200 但容器主进程的终端始终是 0 行 0 列(`stty size` 读不到),vi、top 这类全屏程序画不对。`exec -it` 正常;`run -it`(启动前先 attach)也正常。Docker 驱动的节点正常。
+
+**根因**:attach 有两条会话。启动前 attach 走流式会话,带封好的许可,代理经 zun-stream-gate 读大小。attach 到已在运行的终端走的是老会话——地址存在 `container.websocket_url`(255 字符的列)里,代理直接读 `cri_log_root/.sizes` 下的文件。代理 Pod 是非 root、也没有挂这个目录(这正是上 zun-stream-gate 的原因),读不到就当作"没人设过大小",不报错。测试床以前代理以 root 跑在宿主机上,所以没暴露。
+
+**修复**:和跟随日志一样用短标记。`gate_permit.mark_size(uuid)`(独立的 HMAC 子密钥,只在令牌有效期内有效)由 zun-compute 在 `get_websocket_url` 里附在地址后面(`#size=<标记>`,仅终端容器、仅配置了代办密钥时);代理 `size_mark_of()` 拆出标记、拨号用不带标记的地址,`Unframed` 拿标记向代办开一个只能做 `size` 的会话。代办 `open_size` 校验后只允许读这一个容器的大小,不能 look/join/read。没有代办的部署行为不变(仍直接读文件)。
+
+**测试床**(node-04,代理非 root):从 33x111 的伪终端 attach 到运行中的 shell → `stty size` 得 `33 111`,`/dev/console` 同;接口调成 44x122 → `44 122`;窗口变 20x70 → `20 70`;`run -it` 仍是 `33 111`。修复前同样步骤始终读不到大小。
+
+⚠滚动期间新 compute 配旧代理时,旧代理会把带 `#size=` 的地址原样拿去拨号;compute 和代理要一起换。
+
 ### 2026-12-26 CRI 驱动:`podman cp` 传入(copyUIDGID)不再被拒
 
 **生产灰度发现**(openstack-test,zun-worker4,rev 204):`podman cp 本机文件 容器:路径` 在 CRI 容器上必定 400,客户端只显示 "400 Bad Request";`docker cp` 双向和 `podman cp` 传出正常。podman 每次拷入都带 copyUIDGID(它的 `-a` 默认开),docker 只有 `cp -a` 才带;CRI 驱动的 `put_archive` 见到这个选项就拒("cannot chown the files to the container's user")。

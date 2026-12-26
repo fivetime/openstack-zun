@@ -139,6 +139,46 @@ class TestPlainSessionOfARuntimeThatFrames(base.TestCase):
     and what was printed came with a byte in front.
     """
 
+    def test_the_size_is_asked_of_the_node_where_there_is_a_mark(self):
+        """The proxy cannot read where zun-compute leaves a size.
+
+        With a gate deployed the file is not the proxy's to read, and a
+        terminal attached to while it ran was never sized: full-screen
+        programs drew for no rows and no columns.
+        """
+        there = mock.Mock()
+        there.size.side_effect = [(33, 111), (33, 111), (40, 120)]
+        with mock.patch.object(websocketproxy.node, 'reach',
+                               return_value=there) as reach:
+            unframed = websocketproxy.Unframed('k', '/nowhere', mark='m')
+            first, again, news = (unframed.sized(), unframed.sized(),
+                                  unframed.sized())
+        reach.assert_called_once_with(
+            permit={'kind': 'size', 'uuid': 'k', 'mark': 'm'}, size_key='k')
+        self.assertEqual(websocketproxy.sizes.frame(33, 111), first)
+        self.assertIsNone(again)
+        self.assertEqual(websocketproxy.sizes.frame(40, 120), news)
+
+    def test_a_node_that_cannot_be_asked_is_not_asked_again(self):
+        with mock.patch.object(
+                websocketproxy.node, 'reach',
+                side_effect=websocketproxy.node.Unreachable('x')) as reach:
+            unframed = websocketproxy.Unframed('k', '/nowhere', mark='m')
+            self.assertIsNone(unframed.sized())
+            self.assertIsNone(unframed.sized())
+        reach.assert_called_once()
+
+    def test_the_mark_comes_with_the_address_and_is_not_dialled(self):
+        self.assertEqual(
+            ('http://127.0.0.1:1/attach/t', 'abc.def'),
+            websocketproxy.size_mark_of('http://127.0.0.1:1/attach/t'
+                                        '#size=abc.def'))
+        self.assertEqual(
+            ('http://127.0.0.1:1/attach/t', None),
+            websocketproxy.size_mark_of('http://127.0.0.1:1/attach/t'))
+        self.assertEqual(('ws://h/x', None),
+                         websocketproxy.size_mark_of('ws://h/x'))
+
     def test_what_is_typed_goes_to_stdin(self):
         unframed = websocketproxy.Unframed('k', '/nowhere')
         self.assertEqual(b'\x00ls\n', unframed.to_runtime(b'ls\n'))

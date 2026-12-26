@@ -277,6 +277,45 @@ class TestCriActionOptions(base.TestCase):
         self.assertRaises(exception.Invalid, self.drv.execute_resize,
                           '../etc', 1, 1)
 
+    def _attach_address(self, tty, key_file):
+        cri_driver.CONF.set_override('gate_key_file', key_file,
+                                     group='websocket_proxy')
+        self.addCleanup(cri_driver.CONF.clear_override, 'gate_key_file',
+                        group='websocket_proxy')
+        self.container.uuid = '6f1e2d3c-0000-4000-8000-aabbccddeeff'
+        self.container.container_id = 'c1'
+        self.container.tty = tty
+        self.container.interactive = True
+        self.drv.runtime_stub.Attach.return_value = mock.Mock(
+            url='http://127.0.0.1:1/attach/t')
+        return self.drv.get_websocket_url(mock.Mock(), self.container)
+
+    def test_a_terminal_s_attach_address_carries_a_mark_for_its_size(self):
+        import tempfile
+
+        from zun.websocket import gate_permit
+        root = tempfile.mkdtemp()
+        self.addCleanup(__import__('shutil').rmtree, root, True)
+        url = self._attach_address(True, root + '/key')
+
+        address, _sep, mark = url.partition('#size=')
+        self.assertEqual('http://127.0.0.1:1/attach/t', address)
+        self.assertEqual(
+            {'size_key': self.container.uuid},
+            gate_permit.open_size({'uuid': self.container.uuid,
+                                   'mark': mark})[2])
+        # Kept in a column of 255.
+        self.assertLess(len(url), 120)
+
+    def test_an_attach_address_is_as_it_was_without_a_gate_or_terminal(self):
+        import tempfile
+        root = tempfile.mkdtemp()
+        self.addCleanup(__import__('shutil').rmtree, root, True)
+        self.assertEqual('http://127.0.0.1:1/attach/t',
+                         self._attach_address(True, ''))
+        self.assertEqual('http://127.0.0.1:1/attach/t',
+                         self._attach_address(False, root + '/key'))
+
     def _unpacked_with(self, **options):
         with mock.patch.object(self.drv, '_run_or_raise') as run, \
                 mock.patch.object(self.drv, '_exec_in_container'):

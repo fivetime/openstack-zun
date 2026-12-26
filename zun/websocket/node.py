@@ -144,8 +144,15 @@ class ThroughGate(object):
             self._answers = self._peer.makefile('rb')
             # A followed log's is short and says the rest beside it: see
             # gate_permit.mark_log.
-            opened = self._ask({'log': permit} if isinstance(permit, dict)
-                               else {'permit': permit})
+            # And a terminal's, where all that is asked is its size:
+            # gate_permit.mark_size.
+            if not isinstance(permit, dict):
+                said = {'permit': permit}
+            elif permit.get('kind') == 'size':
+                said = {'size': permit}
+            else:
+                said = {'log': permit}
+            opened = self._ask(said)
         except OSError as e:
             self._peer.close()
             LOG.warning('zun-stream-gate could not be reached: %s', e)

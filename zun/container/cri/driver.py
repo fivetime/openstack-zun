@@ -6502,6 +6502,14 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
         if not response.url:
             raise exception.ZunException(_(
                 'the runtime returned no streaming url for attach'))
+        mark = (gate_permit.mark_size(container.uuid)
+                if container.tty else None)
+        if mark:
+            # The session of this address is sized from outside it, and
+            # where there is a gate the proxy asks the gate for the size:
+            # this is what lets it. Without it a terminal attached to
+            # while it ran was never sized.
+            return '%s#size=%s' % (response.url, mark)
         return response.url
 
     def get_logs_url(self, context, container, stdout=True, stderr=True):

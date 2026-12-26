@@ -115,10 +115,14 @@ class Unframed(object):
     is set by a call of its own and found where that left it: see sizes.
     """
 
-    def __init__(self, key, log_root):
+    def __init__(self, key, log_root, mark=None):
         self.key = key
         self.root = sizes.root(log_root)
         self.sent = None
+        #: zun-compute's word that this session may ask the node for the
+        #: size, where the proxy has no hands of its own to read it with.
+        self.mark = mark
+        self._there = None
 
     @staticmethod
     def to_runtime(data):
@@ -132,14 +136,41 @@ class Unframed(object):
 
     def sized(self):
         """The size as a frame for the runtime, if it is news."""
-        now = sizes.read(self.root, self.key)
+        now = self._left()
         if not now or now == self.sent:
             return None
         self.sent = now
         return sizes.frame(*now)
 
+    def _left(self):
+        if not self.mark:
+            return sizes.read(self.root, self.key)
+        if self._there is None:
+            try:
+                self._there = node.reach(
+                    permit={'kind': 'size', 'uuid': self.key,
+                            'mark': self.mark}, size_key=self.key)
+            except node.Unreachable as e:
+                LOG.warning('The size of a terminal cannot be read: %s', e)
+                self._there = False
+        return self._there.size() if self._there else None
 
-def unframed_for(container, url):
+    def close(self):
+        if self._there:
+            self._there.close()
+
+
+#: What zun-compute puts after an attach address for the session's size.
+_SIZE_MARK = '#size='
+
+
+def size_mark_of(url):
+    """(the address to dial, the mark that came with it or None)."""
+    address, found, mark = url.partition(_SIZE_MARK)
+    return address, (mark if found and mark else None)
+
+
+def unframed_for(container, url, mark=None):
     """An Unframed for a container of its own on such a runtime, or None.
 
     A capsule's member is attached to by clients that speak the channels
@@ -147,7 +178,7 @@ def unframed_for(container, url):
     """
     if (url.startswith('http')
             and container.container_type == consts.TYPE_CONTAINER):
-        return Unframed(container.uuid, CONF.cri_log_root)
+        return Unframed(container.uuid, CONF.cri_log_root, mark=mark)
     return None
 
 
@@ -571,14 +602,14 @@ class ZunProxyRequestHandlerBase(object):
         # A runtime serving its own streams answers with an http url; a docker
         # daemon answers with a websocket one. Both arrive here, and only one
         # of them is something a websocket client will dial.
-        raw_url = container.websocket_url
+        raw_url, size_mark = size_mark_of(container.websocket_url)
         target_url = _as_websocket_url(raw_url)
         wscls = WebSocketClient(host_url=target_url, escape="~",
                                 close_wait=0.5, **_target_options(raw_url))
         wscls.connect()
         self.target = wscls
         self.session_of = uuid
-        self.unframed = unframed_for(container, raw_url)
+        self.unframed = unframed_for(container, raw_url, mark=size_mark)
 
         # Start proxying
         try:
@@ -588,6 +619,9 @@ class ZunProxyRequestHandlerBase(object):
                 self.target.ws.close()
                 self.vmsg(_("Websocket client or target closed"))
             raise
+        finally:
+            if self.unframed:
+                self.unframed.close()
 
     def _new_logs_client(self, container, token, uuid):
         """Follow what the container writes from here on.

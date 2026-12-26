@@ -128,6 +128,46 @@ def open_log(said):
         'offset': offset, 'stdout': stdout, 'stderr': stderr}
 
 
+def _size_mac(uuid, until):
+    key = hashlib.sha256(
+        _key(CONF.websocket_proxy.gate_key_file) + b'/size').digest()
+    return base64.urlsafe_b64encode(hmac.new(
+        key, ('size\n%s\n%d' % (uuid, until)).encode('ascii'),
+        hashlib.sha256).digest()[:16]).decode('ascii').rstrip('=')
+
+
+def mark_size(uuid):
+    """A short permit to read one terminal's size; None with no gate.
+
+    For the session whose address is kept in a column, as a followed
+    log's is: `docker attach` to a terminal that already runs. A key of
+    its own, so that a mark for one use is not a mark for the other.
+    """
+    if not CONF.websocket_proxy.gate_key_file:
+        return None
+    until = int(time.time()) + CONF.websocket_proxy.exec_token_ttl
+    return '%x.%s' % (until, _size_mac(uuid, until))
+
+
+def open_size(said):
+    """As open_permit, of what a session that only sizes says."""
+    if not CONF.websocket_proxy.gate_key_file:
+        raise NotOne('no key file is configured')
+    try:
+        uuid, mark = said['uuid'], said['mark']
+        until, mac = mark.split('.', 1)
+        until = int(until, 16)
+    except (KeyError, TypeError, ValueError, AttributeError):
+        raise NotOne('not a permit')
+    if not isinstance(uuid, str) or not _UUID.match(uuid):
+        raise NotOne('not a container')
+    if not hmac.compare_digest(mac, _size_mac(uuid, until)):
+        raise NotOne('not a permit')
+    if until < time.time():
+        raise NotOne('not a permit')
+    return uuid, frozenset(['size']), {'size_key': uuid}
+
+
 def open_permit(text):
     """What a permit allows: (uuid or None, doings, the rest of it)."""
     path = CONF.websocket_proxy.gate_key_file

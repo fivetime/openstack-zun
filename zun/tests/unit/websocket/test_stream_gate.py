@@ -219,6 +219,48 @@ class TestWhatAPermitOpens(GateCase):
         self.addCleanup(there.close)
         self.assertEqual((40, 120), there.size())
 
+    def test_a_size_mark_reads_the_size_of_its_terminal(self):
+        """`docker attach` to a terminal that already runs.
+
+        Its session is the one whose address is kept in a column: no
+        room for a sealed permit, so the proxy -- which cannot read the
+        size where zun-compute leaves it -- never sized the terminal.
+        """
+        sizes.tell(sizes.root(self.logs), UUID, 33, 111)
+        there = node.ThroughGate({'kind': 'size', 'uuid': UUID,
+                                  'mark': gate_permit.mark_size(UUID)})
+        self.addCleanup(there.close)
+        self.assertEqual((33, 111), there.size())
+
+    def test_a_size_mark_is_for_nothing_else(self):
+        self._write_log(UUID, (b'stdout', b'not for this'))
+        there = node.ThroughGate({'kind': 'size', 'uuid': UUID,
+                                  'mark': gate_permit.mark_size(UUID)})
+        self.addCleanup(there.close)
+        self.assertEqual([], there.read_records())
+        self.assertIsNone(there.look())
+        self.assertIsNone(there.join())
+        self.assertEqual([], self.runtime.asked)
+
+    def test_a_size_mark_moved_to_another_terminal_or_use(self):
+        mark = gate_permit.mark_size(UUID)
+        self.assertRaises(node.Unreachable, node.ThroughGate,
+                          {'kind': 'size', 'uuid': OTHER, 'mark': mark})
+        # Nor is it a mark to read a log by.
+        self.assertRaises(node.Unreachable, node.ThroughGate, {
+            'uuid': UUID, 'offset': 0, 'stdout': 1, 'stderr': 1,
+            'mark': mark})
+        self.assertRaises(node.Unreachable, node.ThroughGate, {
+            'kind': 'size', 'uuid': UUID,
+            'mark': gate_permit.mark_log(UUID, 0)})
+
+    def test_a_size_mark_that_is_old(self):
+        CONF.set_override('exec_token_ttl', 1, group='websocket_proxy')
+        mark = gate_permit.mark_size(UUID)
+        time.sleep(2.1)
+        self.assertRaises(node.Unreachable, node.ThroughGate,
+                          {'kind': 'size', 'uuid': UUID, 'mark': mark})
+
 
 class TestHowOftenTheRecordIsAskedFor(GateCase):
     """A session looks several times a second for as long as it lasts.

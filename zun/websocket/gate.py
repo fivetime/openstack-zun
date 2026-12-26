@@ -227,6 +227,8 @@ class _Handler(socketserver.StreamRequestHandler):
                     allowed = gate_permit.open_permit(first['permit'])
                 elif first and isinstance(first.get('log'), dict):
                     allowed = gate_permit.open_log(first['log'])
+                elif first and isinstance(first.get('size'), dict):
+                    allowed = gate_permit.open_size(first['size'])
                 else:
                     raise gate_permit.NotOne('no permit')
                 session = _Session(
