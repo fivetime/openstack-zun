@@ -1737,6 +1737,22 @@ Zun→Kata direct-volume 通道,见 DESIGN §8.2 P3)。
 - 改动:API 这一分支(`drop_unplaced`,普通容器和胶囊共用)遇到外键拒绝时回 409 "is being created on a node … try again shortly",带 force 也一样,不存在的仍是 404。compute 的 `do_container_create` 在记录已不存在(ContainerNotFound / ContainerActionNotFound / DBReferenceError)或胶囊被放弃(CapsuleCreateAbandoned)时只记一行 INFO。
 - 没有做的(评估过,用户 12-25 定只做 409):让 API 在调度时就写 host。测试床原型证实它能消掉 500,但 compute 启动时会把排队中的普通容器创建判为失败,周期核算会把未申请资源的容器算两遍,胶囊从删除到消失变成 24–36 秒,节点宕机时删不掉,共六处要改。
 
+### 2026-12-26 zun-stream-gate:节点代理不用 root 也能 attach 和跟随日志
+
+**起因**:生产把 zun-worker4 的普通容器灰度到 CRI 驱动,落在上面的容器 `logs -f`、attach、前台 `docker run` 全部没有输出,当天回退。CRI 容器的这两类会话由节点上的 zun-wsproxy 直接向 containerd 查状态、要 attach 的流、读 `cri_log_root` 下的日志文件;生产的 zun-wsproxy 是加固过的 Pod(专用账号、去掉全部 capability、根文件系统只读、不挂宿主机目录),containerd 的套接字是 root 660,所以每次都被拒。测试床的代理一直以 root 运行,测不出来。带终端会话的窗口大小(`.sizes` 目录)也在日志目录下,同样读不到。
+
+**不给代理 root**:它是租户字节直接到达的进程。改成由 zun-compute 旁边的一个小服务代办:
+
+- `zun-stream-gate`(`zun/websocket/gate.py`,入口 `zun.cmd.stream_gate:main`):root,只开一个 unix 套接字,不监听网络端口,不 fork、不执行命令、不调运行时的 exec。只做四件事,每件只针对凭据里写明的那个容器:`look`(运行时说它是什么状态)、`join`(向运行时要一个 attach 的流地址,一次性,由代理自己去连,所以实时流不经过它)、`read`(日志新增的内容,每次最多 256 KiB)、`size`(留给终端的窗口大小)。请求里除了这四个词什么都不读:日志路径由它用凭据里的 uuid 自己算,运行时的容器 id 由它自己查库。
+- **凭据**(`zun/websocket/gate_permit.py`):会话令牌是代理拆的,代理手里有那把密钥,被攻破就能自己造令牌,所以代办进程不能信令牌。zun-compute 另用一把本节点的密钥封一份凭据放进会话里,代理只转交、拆不开也造不出。密钥是 `[websocket_proxy] gate_key_file` 指的文件,compute 和 gate 谁先启动谁创建(`O_EXCL`,0600),两者共用一个目录,代理看不到。跟随日志的会话存在 `logs_url`(255 字符的列)里,放不下封好的凭据,用短签名(`mark_log`:过期时间+HMAC,绑定 uuid、起点、哪一路)。
+- **代理侧**(`zun/websocket/node.py`):`Direct`(原来的做法,代理自己动手)和 `ThroughGate` 两种,会话代码(`CriAttachStream`、`_follow_log_file`、终端大小)只认这一层。`[websocket_proxy] gate_socket` 没配就是 `Direct`,行为和以前一样。
+- 配置:`gate_socket`(套接字路径,代理和 gate 都读)、`gate_socket_group`(套接字给哪个组,即代理的组,模式 0660)、`gate_key_file`(compute 和 gate 读)。
+- gate 不可用时:attach 被拒 502 `the container runtime could not be reached on its node`;跟随日志以 1011 关闭并说明,不再像安静的容器那样一直等。
+
+**测试床实测**(node-04,镜像 `93d7ef35` 加本改动;代理按生产的形式跑:UID 42490、capability 全空、no-new-privs、根只读、只挂配置和套接字目录):attach 两路各 6 行/6 秒;前台 `docker run` 4/4 退出码 7、两路分开;`run -i` 管道输入 2/2;`run -it` 和 `exec -it` 的窗口大小 33×111、44×122 都对;`start -a`、`logs -f` 两路都有输出。停掉 gate:attach 被拒(代理日志 40 次 `zun-stream-gate could not be reached`),恢复后正常。
+
+**没有做的**:chart 还没改(compute 的 Pod 加容器、两个 Pod 共用套接字目录);`Follower` 的读上限只在 gate 里用,`Direct` 仍一次读完;gate 的并发和 `logs -f` 压测没做。网关在流被拒时客户端的表现(attach 打印了原因但不结束,`logs -f` 静默返回)是网关一侧的事,另修。
+
 ## 八、验证
 
 改了 capsule schema / driver 加载 / CRI 版本,需要证明 API 契约没破:

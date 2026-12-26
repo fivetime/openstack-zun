@@ -30,10 +30,21 @@ from urllib import parse as urlparse
 SCHEME = 'crilog'
 
 
-def url(uuid, offset, stdout=True, stderr=True):
-    return '%s://%s?%s' % (SCHEME, uuid, urlparse.urlencode(
-        {'offset': int(offset), 'stdout': int(bool(stdout)),
-         'stderr': int(bool(stderr))}))
+def url(uuid, offset, stdout=True, stderr=True, permit=None):
+    asked = {'offset': int(offset), 'stdout': int(bool(stdout)),
+             'stderr': int(bool(stderr))}
+    if permit:
+        # For zun-stream-gate, where the proxy reads the log through it.
+        asked['permit'] = permit
+    return '%s://%s?%s' % (SCHEME, uuid, urlparse.urlencode(asked))
+
+
+def permit_of(value):
+    """The permit such a url carries, or None."""
+    parts = urlparse.urlsplit(value or '')
+    if parts.scheme != SCHEME:
+        return None
+    return (urlparse.parse_qs(parts.query).get('permit') or [None])[0]
 
 
 def parse(value):
@@ -66,8 +77,11 @@ class Follower(object):
     than one write, and half of one is not a line of the container's.
     """
 
-    def __init__(self, path, offset=0, stdout=True, stderr=True):
+    def __init__(self, path, offset=0, stdout=True, stderr=True,
+                 limit=None):
         self.path = path
+        #: Bytes read at most by one call; the rest is the next call's.
+        self.limit = limit
         self.offset = offset
         self.wanted = set()
         if stdout:
@@ -110,7 +124,7 @@ class Follower(object):
         """As read, each with the stream it was written to before it."""
         if self._fd is None and not self._open():
             return []
-        data = self._fd.read()
+        data = self._fd.read(self.limit or -1)
         if not data and self._moved_aside():
             # Rotated: what was left of the old one has been read, by the
             # read above or the one before it.
@@ -118,7 +132,7 @@ class Follower(object):
             self._fd = None
             if not self._open():
                 return []
-            data = self._fd.read()
+            data = self._fd.read(self.limit or -1)
         if not data:
             return []
         lines = (self._rest + data).split(b'\n')

@@ -104,6 +104,40 @@ Seconds a streamed exec's token may be used for once handed out. The
 command does not start until the token is used, so this bounds only how
 long a caller may take to connect.
 """),
+    cfg.StrOpt('gate_socket',
+               default='',
+               help="""
+Path of the unix socket zun-stream-gate listens on, and zun-wsproxy asks
+through, on a compute node.
+
+An attach to a CRI container, and a followed log of one, need three things
+of the node only root is given: the runtime's word on whether the container
+runs, a stream of the runtime's to join, and the container's log file.
+Unset, zun-wsproxy does them itself, which takes a proxy that can open the
+runtime's socket. Set, it asks zun-stream-gate, a small service beside
+zun-compute, and needs none of that: the proxy can then run as an account
+of its own with nothing of the host in reach. What is streamed does not
+pass the gate, only what was already written to the log.
+
+Needs ``gate_key_file`` on zun-compute and on the gate.
+"""),
+    cfg.IntOpt('gate_socket_group',
+               default=-1,
+               help="""
+Numeric group ``gate_socket`` is given to, with mode 0660: the group
+zun-wsproxy runs as. -1 leaves the socket to root alone.
+"""),
+    cfg.StrOpt('gate_key_file',
+               default='',
+               help="""
+Path of the key a permit for the gate is sealed with.
+
+zun-compute seals into every attach and followed log which container it is
+for and what may be asked of it, and zun-stream-gate opens that; the proxy
+carries it and can neither read nor make one. The file is made by whichever
+of the two starts first, readable by root only, and has to be the same file
+for both: a directory the two containers share. It is this node's alone.
+"""),
     cfg.StrOpt('token_signing_key',
                help="""
 Path to the PEM private key (EC P-256) zun-api signs a console token with.

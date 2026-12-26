@@ -12,15 +12,21 @@
 
 """API 1.54 on the CRI driver: carried where it can be, refused elsewhere."""
 
+import os
 from unittest import mock
 
 import grpc
 
 from zun.common import exception
+import zun.conf
 from zun.container.cri import commit as cri_commit
 from zun.container.cri import driver as cri_driver
 from zun.criapi import api_pb2
 from zun.tests import base
+from zun.websocket import gate_permit
+from zun.websocket import log_follow
+
+CONF = zun.conf.CONF
 
 
 class TestApplyChanges(base.TestCase):
@@ -146,6 +152,67 @@ class TestCriActionOptions(base.TestCase):
         # Named, for its terminal's size to be left under.
         self.assertEqual(target['exec_id'], target['size_key'])
         self.assertTrue(target['exec_id'])
+
+    def _a_gate_on_this_node(self):
+        import tempfile
+        where = tempfile.mkdtemp()
+        self.addCleanup(os.rmdir, where)
+        key = os.path.join(where, 'key')
+        self.addCleanup(lambda: os.path.exists(key) and os.unlink(key))
+        CONF.set_override('gate_key_file', key, group='websocket_proxy')
+        CONF.set_override('cri_log_root', where)
+        self.container.uuid = '0b0f6c4e-3c1e-4d7c-9a51-0d1f1c6b7a10'
+        self.container.tty = True
+
+    def test_an_attach_carries_a_permit_for_its_container_alone(self):
+        self._a_gate_on_this_node()
+
+        target = self.drv.attach_stream_target(mock.Mock(), self.container)
+
+        uuid, may, said = gate_permit.open_permit(target['permit'])
+        self.assertEqual(self.container.uuid, uuid)
+        self.assertEqual({'look', 'join', 'read', 'size'}, set(may))
+        self.assertTrue(said['tty'])
+        self.assertEqual(self.container.uuid, said['size_key'])
+        self.assertEqual(target['offset'], said['offset'])
+
+    def test_a_followed_log_carries_a_mark_for_that_log_and_place(self):
+        self._a_gate_on_this_node()
+        self.container.container_id = 'cri-1'
+
+        url = self.drv.get_logs_url(mock.Mock(), self.container,
+                                    stdout=True, stderr=False)
+
+        uuid, offset, stdout, stderr = log_follow.parse(url)
+        self.assertLess(len(url), 255)
+        opened = gate_permit.open_log({
+            'uuid': uuid, 'offset': offset, 'stdout': stdout,
+            'stderr': stderr, 'mark': log_follow.permit_of(url)})
+        self.assertEqual((self.container.uuid, frozenset(['read'])),
+                         opened[:2])
+        self.assertFalse(opened[2]['stderr'])
+
+    def test_a_terminal_exec_carries_a_permit_for_its_size_alone(self):
+        self._a_gate_on_this_node()
+        self.drv.runtime_stub.Exec.return_value = mock.Mock(url='http://u')
+
+        target = self.drv.execute_create_stream(
+            mock.Mock(), self.container, ['sh'], True, tty=True)
+
+        uuid, may, said = gate_permit.open_permit(target['permit'])
+        self.assertIsNone(uuid)
+        self.assertEqual({'size'}, set(may))
+        self.assertEqual(target['exec_id'], said['size_key'])
+
+    def test_with_no_gate_a_session_carries_no_permit(self):
+        self.container.uuid = '0b0f6c4e-3c1e-4d7c-9a51-0d1f1c6b7a10'
+        self.container.container_id = 'cri-1'
+
+        target = self.drv.attach_stream_target(mock.Mock(), self.container)
+        url = self.drv.get_logs_url(mock.Mock(), self.container)
+
+        self.assertIsNone(target['permit'])
+        self.assertIsNone(log_follow.permit_of(url))
 
     def test_a_streamed_exec_without_options_is_the_command_alone(self):
         self.drv.runtime_stub.Exec.return_value = mock.Mock(url='http://u')

@@ -35,7 +35,6 @@ from zun.common import context
 from zun.common import exception
 from zun.common.i18n import _
 import zun.conf
-from zun.container.cri import logfiles
 from zun.db import api as dbapi
 from zun import monkey_patch
 from zun import objects
@@ -44,6 +43,7 @@ from zun.websocket import console_token
 from zun.websocket import exec_stream
 from zun.websocket import exec_token
 from zun.websocket import log_follow
+from zun.websocket import node
 from zun.websocket import sizes
 from zun.websocket.websocketclient import WebSocketClient
 
@@ -608,7 +608,9 @@ class ZunProxyRequestHandlerBase(object):
 
         followed = log_follow.parse(container.logs_url)
         if followed:
-            self._follow_log_file(container, *followed[1:])
+            self._follow_log_file(
+                container, *followed[1:],
+                permit=log_follow.permit_of(container.logs_url))
             return
 
         dialled = getattr(self, 'followed', None)
@@ -634,16 +636,29 @@ class ZunProxyRequestHandlerBase(object):
     #: The states a container is in before it has run.
     _NOT_YET = (consts.CREATING, consts.CREATED)
 
-    def _follow_log_file(self, container, offset, stdout, stderr):
+    def _follow_log_file(self, container, offset, stdout, stderr,
+                         permit=None):
         """Send what the container writes to its log, until it has stopped.
 
         A container that has not started is waited for: its client attaches
         first and starts it next. One that had stopped before this began
         has nothing more to say, and the session ends at once.
         """
-        follower = log_follow.Follower(
-            logfiles.current(CONF.cri_log_root, container.uuid), offset,
-            stdout=stdout, stderr=stderr)
+        if permit:
+            permit = {'uuid': container.uuid, 'offset': offset,
+                      'stdout': int(stdout), 'stderr': int(stderr),
+                      'mark': permit}
+        try:
+            follower = node.reach(uuid=container.uuid, permit=permit,
+                                  offset=offset, stdout=stdout,
+                                  stderr=stderr)
+        except node.Unreachable as e:
+            LOG.warning('No way to the log of %(uuid)s: %(err)s',
+                        {'uuid': container.uuid, 'err': e})
+            # Said, and not left to look like a container that is quiet.
+            self.send_close(1011, 'the log could not be reached on its '
+                                  'node')
+            return
         ctx = context.get_admin_context(all_projects=True)
         waiting = container.status in self._NOT_YET
         looked = time.time()
@@ -659,7 +674,8 @@ class ZunProxyRequestHandlerBase(object):
                     if closed:
                         self.vmsg(_("Client left the logs stream"))
                         return
-                records = follower.read()
+                records = [text for _stream, text
+                           in follower.read_records()]
                 if records:
                     self.send_frames(records)
                 if time.time() - looked < self._FOLLOW_STATE_INTERVAL:
@@ -678,7 +694,8 @@ class ZunProxyRequestHandlerBase(object):
                     # What it wrote last may have reached the file after
                     # the read above.
                     time.sleep(self._FOLLOW_READ_INTERVAL)
-                    records = follower.read()
+                    records = [text for _stream, text
+                               in follower.read_records()]
                     if records:
                         self.send_frames(records)
                     self._send_what_is_queued()

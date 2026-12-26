@@ -42,7 +42,6 @@ import struct
 import threading
 import time
 
-import grpc
 from oslo_log import log as logging
 import websocket
 
@@ -50,13 +49,10 @@ from zun.common import context as zun_context
 from zun.common import exception
 from zun.compute import rpcapi
 import zun.conf
-from zun.container.cri import logfiles
 from zun.container.docker import utils as docker_utils
 from zun.criapi import api_pb2
-from zun.criapi import api_pb2_grpc
-from zun import objects
 from zun.websocket import channel
-from zun.websocket import log_follow
+from zun.websocket import node
 from zun.websocket import sizes
 
 CONF = zun.conf.CONF
@@ -301,10 +297,24 @@ class CriExecStream(ExecStream):
         """
         if not self._size_key:
             return
-        now = sizes.read(sizes.root(CONF.cri_log_root), self._size_key)
+        now = self._size_left()
         if now and now != self._size_sent:
             self._size_sent = now
             self._waiting.append(sizes.frame(*now))
+
+    #: The node, once it has been reached for this session; False when it
+    #: could not be, which is not tried again.
+    _there = None
+
+    def _size_left(self):
+        if self._there is None:
+            try:
+                self._there = node.reach(permit=self.target.get('permit'),
+                                         size_key=self._size_key)
+            except node.Unreachable as e:
+                LOG.warning('The size of a terminal cannot be read: %s', e)
+                self._there = False
+        return self._there.size() if self._there else None
 
     def _hand_on(self):
         """Give the runtime's writer what waits for it, as far as it takes.
@@ -415,6 +425,8 @@ class CriExecStream(ExecStream):
         return True
 
     def close(self):
+        if self._there:
+            self._there.close()
         # A writer the queue has no room to tell ends when the runtime's
         # socket is closed under it, below.
         if self._writer and not self._stdin.full():
@@ -457,57 +469,42 @@ class CriAttachStream(CriExecStream):
     def connect(self):
         self.backend = None
         self.uuid = self.target['uuid']
-        self._follower = log_follow.Follower(
-            logfiles.current(CONF.cri_log_root, self.uuid),
-            self.target.get('offset', 0))
-        self._runtime = api_pb2_grpc.RuntimeServiceStub(
-            grpc.insecure_channel(CONF.cri_containerd_address))
-        found = self._look()
+        try:
+            self._there = node.reach(
+                uuid=self.uuid, permit=self.target.get('permit'),
+                offset=self.target.get('offset', 0),
+                tty=bool(self.target.get('tty')), size_key=self._size_key)
+        except node.Unreachable as e:
+            LOG.warning('No way to the node for an attach to %(uuid)s: '
+                        '%(err)s', {'uuid': self.uuid, 'err': e})
+            self._there = False
+            raise StreamRefused(502, 'the container runtime could not be '
+                                     'reached on its node')
+        found = self._there.look()
         if found is None:
             raise StreamRefused(502, 'the container runtime could not be '
                                      'reached, or no longer has this '
                                      'container')
-        self._first = (found[0], found[1].state)
-        if (found[1].state != api_pb2.ContainerState.CONTAINER_RUNNING and
+        self._first = (found[0], found[1])
+        if (found[1] != api_pb2.ContainerState.CONTAINER_RUNNING and
                 not self.target.get('before_start')):
             raise StreamRefused(409, 'the container is not running')
 
-    def _container(self):
-        return objects.Container.get_by_uuid(
-            zun_context.get_admin_context(all_projects=True), self.uuid)
-
     def _look(self):
-        """The runtime's id for the container and what it says of it."""
-        try:
-            container_id = self._container().container_id
-            return container_id, self._runtime.ContainerStatus(
-                api_pb2.ContainerStatusRequest(container_id=container_id),
-                timeout=10).status
-        except (grpc.RpcError, exception.ZunException) as e:
-            LOG.info('No state for container %(uuid)s: %(err)s',
-                     {'uuid': self.uuid, 'err': e})
-            return None
+        """(the runtime's id for the container, its state, its code)."""
+        return self._there.look()
 
     def _send_log(self):
         frames = [channel.frame(
             channel.STDERR if stream == b'stderr' and
             not self.target.get('tty') else channel.STDOUT, text)
-            for stream, text in self._follower.read_records()]
+            for stream, text in self._there.read_records()]
         if frames:
             self._to_client(frames)
 
-    def _join(self, container_id):
-        tty = bool(self.target.get('tty'))
-        try:
-            url = self._runtime.Attach(api_pb2.AttachRequest(
-                container_id=container_id, tty=tty,
-                stdin=bool(self._container().interactive), stdout=True,
-                # A terminal merges the two, and asking for both is
-                # refused.
-                stderr=not tty), timeout=10).url
-        except grpc.RpcError as e:
-            LOG.info('Could not attach to container %(uuid)s: %(err)s',
-                     {'uuid': self.uuid, 'err': e})
+    def _join(self):
+        url = self._there.join()
+        if not url:
             return False
         self.target['url'] = url
         super(CriAttachStream, self).connect()
@@ -545,21 +542,21 @@ class CriAttachStream(CriExecStream):
                 self._end_with(channel.failure(
                     'the container is gone', reason='NotFound'))
                 return False
-            container_id, status = found
-            if status.state == api_pb2.ContainerState.CONTAINER_RUNNING:
+            container_id, state, code = found
+            if state == api_pb2.ContainerState.CONTAINER_RUNNING:
                 # Read up to here first: what comes over the stream
                 # begins where it is joined.
                 self._send_log()
-                if self._join(container_id):
+                if self._join():
                     return True
-            elif status.state == exited and self._first != (container_id,
-                                                            exited):
+            elif state == exited and self._first != (container_id,
+                                                     exited):
                 # Ran and was over before it could be joined. A container
                 # that had exited before this began is another matter: it
                 # is about to be started, as another one.
                 time.sleep(self.LOOK_INTERVAL)
                 self._send_log()
-                self._end_with(channel.exit_code(status.exit_code))
+                self._end_with(channel.exit_code(code))
                 return False
             else:
                 self._send_log()
@@ -639,12 +636,12 @@ class CriAttachStream(CriExecStream):
                 self._end_with(channel.failure(
                     'the container is gone', reason='NotFound'))
                 return
-            if found[1].state == exited:
+            if found[1] == exited:
                 # What it wrote last may reach the log after it is said
                 # to have stopped.
                 time.sleep(self.LOOK_INTERVAL)
                 self._send_log()
-                self._end_with(channel.exit_code(found[1].exit_code))
+                self._end_with(channel.exit_code(found[2]))
                 return
 
     def end_command(self):
@@ -658,8 +655,8 @@ class CriAttachStream(CriExecStream):
         exited = api_pb2.ContainerState.CONTAINER_EXITED
         while True:
             found = self._look()
-            if found is not None and found[1].state == exited:
-                self._end_with(channel.exit_code(found[1].exit_code))
+            if found is not None and found[1] == exited:
+                self._end_with(channel.exit_code(found[2]))
                 return
             if time.time() >= deadline:
                 self._end_with(channel.failure(self.NO_CODE))
@@ -667,7 +664,6 @@ class CriAttachStream(CriExecStream):
             time.sleep(0.1)
 
     def close(self):
-        self._follower.close()
         super(CriAttachStream, self).close()
 
 

@@ -79,6 +79,7 @@ from zun.volume import guest_volume
 from zun.volume import storage_link
 from zun.volume import storage_network
 from zun.volume import storage_tls
+from zun.websocket import gate_permit
 from zun.websocket import log_follow
 from zun.websocket import sizes
 
@@ -3272,7 +3273,10 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
         exec_id = (uuidutils.generate_uuid(dashed=False)
                    + uuidutils.generate_uuid(dashed=False))
         return {'kind': 'cri', 'url': url, 'exec_id': exec_id,
-                'size_key': exec_id}
+                'size_key': exec_id,
+                # Where the proxy reads the size through zun-stream-gate.
+                'permit': gate_permit.seal(
+                    {'may': ['size'], 'size_key': exec_id})}
 
     #: What a command given an environment or a directory is run by. The
     #: runtime's exec takes a command and nothing else, so a shell sets
@@ -6467,8 +6471,11 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
                 _('Container %s was never created on this host')
                 % container.uuid)
         path = logfiles.current(CONF.cri_log_root, container.uuid)
-        return log_follow.url(container.uuid, log_follow.size(path),
-                              stdout=stdout, stderr=stderr)
+        offset = log_follow.size(path)
+        return log_follow.url(
+            container.uuid, offset, stdout=stdout, stderr=stderr,
+            permit=gate_permit.mark_log(container.uuid, offset, stdout,
+                                        stderr))
 
     def attach_stream_target(self, context, container, logs=False):
         """What zun-wsproxy attaches to a container by (1.67).
@@ -6480,11 +6487,18 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
         is asked for and from where it ends now otherwise.
         """
         path = logfiles.current(CONF.cri_log_root, container.uuid)
-        return {'kind': 'cri-attach',
-                'uuid': container.uuid,
-                'tty': bool(container.tty),
-                'offset': 0 if logs else log_follow.size(path),
-                'size_key': container.uuid if container.tty else None}
+        target = {'kind': 'cri-attach',
+                  'uuid': container.uuid,
+                  'tty': bool(container.tty),
+                  'offset': 0 if logs else log_follow.size(path),
+                  'size_key': container.uuid if container.tty else None}
+        # What zun-stream-gate will do for this session, where the proxy
+        # reaches the node through it: this container and no other.
+        target['permit'] = gate_permit.seal({
+            'uuid': container.uuid, 'may': list(gate_permit.DOINGS),
+            'tty': target['tty'], 'offset': target['offset'],
+            'size_key': target['size_key']})
+        return target
 
     def pull_image(self, context, repo, tag, image_pull_policy='always',
                    driver_name=None, registry=None):
