@@ -403,13 +403,13 @@ def _output_still_held(rpc_error):
 # the capsule. It is an annotation rather than a field because only the creator
 # knows it — for a Kubernetes provider it is derived from the pod's namespace,
 # which means nothing here.
-DNS_SEARCHES_ANNOTATION = 'knaas.io/dns-searches'
+DNS_SEARCHES_ANNOTATION = 'kubezun.kubezoo.io/dns-searches'
 
 # DNS_SERVERS_ANNOTATION lets the creator name the resolver, overriding the
 # subnet's. A Kubernetes provider needs this: the tenant's own resolver is the
 # only one that answers with the names their manifests use, and it is not the
 # subnet-wide one.
-DNS_SERVERS_ANNOTATION = 'knaas.io/dns-nameservers'
+DNS_SERVERS_ANNOTATION = 'kubezun.kubezoo.io/dns-nameservers'
 
 # MAX_SIZE_LABEL is the snapshot label containerd honours for the size of a
 # container's writable layer. It travels as a container annotation: CRI has no

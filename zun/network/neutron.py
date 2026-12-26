@@ -51,8 +51,8 @@ def _managed_by(container):
     exists, and does not touch what a tenant made for its own reasons.
     """
     labels = getattr(container, 'labels', None) or {}
-    namespace = labels.get('knaas.io/pod-namespace')
-    name = labels.get('knaas.io/pod-name')
+    namespace = labels.get('kubezun.kubezoo.io/pod-namespace')
+    name = labels.get('kubezun.kubezoo.io/pod-name')
     if not namespace or not name:
         return None
     return '%skubezun %s/%s' % (PORT_OWNER_PREFIX, namespace, name)

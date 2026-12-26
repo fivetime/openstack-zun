@@ -23,7 +23,7 @@ LOG = logging.getLogger(__name__)
 # ReplicaSet). ⚠️ Not the pod name and not the pod UID: keeper-0 and keeper-1
 # have different names and different UIDs, and the whole point is that they
 # are the same thing three times.
-OWNER_LABEL = 'knaas.io/owner-uid'
+OWNER_LABEL = 'kubezun.kubezoo.io/owner-uid'
 
 
 class OwnerAntiAffinityWeigher(object):

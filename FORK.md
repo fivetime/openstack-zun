@@ -48,7 +48,7 @@ Zun 容器),§4.11 以后大部分 container 侧的改动是为它做的。
 - **探针**:CRI 路径 fork 出 ExecSync;httpGet/tcpSocket/gRPC 由调用方改写成对
   容器自身的 exec——探针没法从别处够到容器。
 - **DNS**:sandbox 的 resolver 由创建者用 annotation 指定
-  (`knaas.io/dns-searches` / `knaas.io/dns-nameservers`)。上游 CRI driver 完全
+  (`kubezun.kubezoo.io/dns-searches` / `kubezun.kubezoo.io/dns-nameservers`)。上游 CRI driver 完全
   不配 DNS,capsule 会继承子网的解析器,而那台解析器不认识集群内的名字。
 - **单字符容器名/ 卷名**:上游 schema `minLength: 2`,而 Kubernetes 允许一个
   字符。⚠️ 长度和 pattern 都要改——原 pattern `^[a-zA-Z0-9][a-zA-Z0-9_.-]+$`

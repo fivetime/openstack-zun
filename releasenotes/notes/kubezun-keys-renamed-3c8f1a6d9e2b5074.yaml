@@ -1,0 +1,8 @@
+---
+upgrade:
+  - |
+    The labels and annotations kubezun puts on a capsule are read under
+    ``kubezun.kubezoo.io/`` and no longer under ``knaas.io/``. Change kubezun
+    at the same time, and recreate the capsules it has: one with the old
+    keys has no search list or resolver of its own on a restart, and is not
+    counted when replicas are spread.
