@@ -337,7 +337,8 @@ class Manager(periodic_task.PeriodicTasks):
             return
         try:
             self._runtime_watch = runtime_watch.RuntimeWatch(
-                self.driver, self.host, ended=self._release_after_exit)
+                self.driver, self.host, ended=self._release_after_exit,
+                removed=self.release_volumes_of_removed)
             self._runtime_watch.start()
         except Exception as exc:                            # noqa: BLE001
             LOG.warning('Not listening to the runtime: %s', exc)

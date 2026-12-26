@@ -65,12 +65,15 @@ LINES = 32
 
 class RuntimeWatch(object):
 
-    def __init__(self, driver, host, ended=None):
+    def __init__(self, driver, host, ended=None, removed=None):
         self.driver = driver
         self.host = host
         # Called with the context and the uuid of a container that was
         # found stopped after it ended by itself.
         self._ended = ended
+        # Called with the context and a container made to be removed
+        # when it ends, which the runtime has removed.
+        self._removed = removed
         self._thread = None
         self._stopped = threading.Event()
         #: The time of the last thing heard, to ask again from.
@@ -213,6 +216,22 @@ class RuntimeWatch(object):
                         'ended: %(err)s',
                         {'uuid': container.uuid, 'err': exc})
 
+    def _tell_removed(self, context, container):
+        """Have what a container the runtime removed held released.
+
+        Whoever marks it removed does: a show and the state sync did, a
+        look from here did not, and the sync passes over what is marked
+        already. One nobody was asking after kept its volumes and its
+        ports until the periodic delete.
+        """
+        if self._removed is None or not container.auto_remove:
+            return
+        try:
+            self._removed(context, container)
+        except Exception as exc:                            # noqa: BLE001
+            LOG.warning('Could not release what %(uuid)s held: %(err)s',
+                        {'uuid': container.uuid, 'err': exc})
+
     def _look(self, context, event):
         try:
             container = objects.Container.get_by_uuid(context,
@@ -230,8 +249,14 @@ class RuntimeWatch(object):
         died = event.get('action') == 'die' and code is not None
         when = _moment(event.get('time'))
         if container.status in (consts.DELETED, consts.DELETING):
+            if container.status == consts.DELETED:
+                self._tell_removed(context, container)
             if died and container.status == consts.DELETED:
                 return self._returned(context, container, code, when)
+            return
+        if event.get('action') == 'destroy' and not container.auto_remove:
+            # Removed by an operation, which sees to what it held; or
+            # behind our back, which the state sync heals.
             return
         container.obj_reset_changes()
         if died and container.auto_remove and when:
@@ -243,6 +268,8 @@ class RuntimeWatch(object):
             container.exit_code = code
             container.finished_at = when
         self.driver.show(context, container)
+        if container.status == consts.DELETED:
+            self._tell_removed(context, container)
         if died and container.status == consts.DELETED:
             return self._returned(context, container, code, when)
         if died and container.status in (consts.RUNNING,

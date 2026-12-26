@@ -1805,6 +1805,12 @@ Zun→Kata direct-volume 通道,见 DESIGN §8.2 P3)。
 
 **测试床**(node-04 CRI、node-06 Docker,同别名 4 个 `--rm` 容器自己退出):改前地址在容器从列表消失后 27–85 秒才撤掉,改后 0–1 秒(3 个 CRI、1 个 Docker)。6 个并发 `run --rm` 的输出和退出码(11–16)都对;100 秒后没有残留记录、端口和沙箱,compute 日志无 Traceback。
 
+**补一条漏掉的路径(同日,生产 rev 206 复测发现)**:放卷和放端口由"把容器标成 DELETED 的那一方"触发。查看(show)和状态同步会触发;dockerd 事件监听(`runtime_watch`)标了却不触发,状态同步又跳过已标记的。有客户端在等的 `run --rm`(docker 命令行即使带 `-d` 也会发 wait,网关因此一直在查看)2–11 秒就放;Portainer 的"自动删除"容器没人查看,Docker 驱动节点上仍残留 25–83 秒(CRI 驱动走 `remove_the_ended`,不受影响)。这个缺口对卷也一直存在。
+
+改法:`RuntimeWatch` 加回调 `removed`(manager 传 `release_volumes_of_removed`),看到 auto_remove 的容器是 DELETED 就调——事件到时已被标记、或这次查看才标记,两种都调;释放本身按 uuid 只做一次。另外多订阅 dockerd 的 `destroy`:运行时在 `die` 之后片刻才删,`die` 时去看可能还在(记成 Stopped),等 `destroy` 再看一次。`destroy` 只对 auto_remove 的容器处理:别的容器是被某个操作删的(操作自己收尾),或被人背着删的(留给状态同步去修)。
+
+**测试床**(按 Portainer 的方式,create + start 直接走 API、不发 wait;同别名 8 个自动删除容器):改前 Docker 驱动的 3 个比 CRI 的晚 20 秒撤地址,改后 0–4 秒。回归:普通容器 stop/start/restart/rm、带退出码的 `run --rm`、自己退出的非自动删除容器保持 exited 可删,都正常;两台 compute 日志无 Traceback。
+
 ## 八、验证
 
 改了 capsule schema / driver 加载 / CRI 版本,需要证明 API 契约没破:

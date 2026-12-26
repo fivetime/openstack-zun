@@ -53,10 +53,13 @@ class TestWhatIsHeard(base.TestCase):
         self.assertEqual('health_status', heard['action'])
 
     def test_what_is_not_listened_for_is_passed_over(self):
-        for action in ('exec_start: sh', 'exec_die', 'create', 'kill',
-                       'destroy'):
+        for action in ('exec_start: sh', 'exec_die', 'create', 'kill'):
             self.assertIsNone(
                 docker_driver.DockerDriver._heard(_said(action)))
+
+    def test_a_removal_is_listened_for(self):
+        self.assertEqual('destroy', docker_driver.DockerDriver._heard(
+            _said('destroy'))['action'])
 
     def test_a_container_nobody_here_made_is_passed_over(self):
         self.assertIsNone(docker_driver.DockerDriver._heard(
@@ -76,7 +79,8 @@ class TestWhatIsHeard(base.TestCase):
         docker.events.assert_called_once_with(
             since=1796955200, decode=True,
             filters={'type': 'container',
-                     'event': ['die', 'start', 'oom', 'health_status']})
+                     'event': ['die', 'start', 'oom', 'health_status',
+                               'destroy']})
 
 
 class TestActingOnIt(base.TestCase):
@@ -182,6 +186,87 @@ class TestActingOnIt(base.TestCase):
 
         self.assertIsNotNone(self.container.finished_at)
         self.container.save.assert_called_once_with(mock.sentinel.context)
+
+    def _removed_is_told(self):
+        self.removed = mock.Mock()
+        self.watch = runtime_watch.RuntimeWatch(self.driver, 'node1',
+                                                removed=self.removed)
+
+    def test_one_found_removed_has_what_it_held_released(self):
+        """`--rm`, with nobody asking after it: released when it ends.
+
+        What a removed container held is released by whoever marks it
+        removed. A show and the state sync did; this look marked it and
+        released nothing, and the sync skips what is marked already --
+        so a container nobody was waiting on (Portainer's auto remove)
+        kept its ports until the periodic delete: its address was
+        resolved for 25 to 53 s after it had gone (production,
+        2026-12-26), where one whose client waited took 2 to 11.
+        """
+        self._removed_is_told()
+        self.container.auto_remove = True
+
+        def gone(context, container):
+            container.status = consts.DELETED
+        self.driver.show.side_effect = gone
+
+        self._hear(exit_code=0, time=1796984158.4)
+
+        self.removed.assert_called_once_with(mock.sentinel.context,
+                                             self.container)
+
+    def test_one_already_marked_removed_has_it_released_too(self):
+        self._removed_is_told()
+        self.container.status = consts.DELETED
+        self.container.auto_remove = True
+        self.container.exit_code = None
+        self.container.finished_at = None
+
+        self._hear(exit_code=7, time=1796984158.4)
+
+        self.removed.assert_called_once_with(mock.sentinel.context,
+                                             self.container)
+
+    def test_one_still_there_when_it_died_is_seen_to_when_it_is_removed(
+            self):
+        # The runtime removes it a moment after it ends: asked at the
+        # ending it may still be there, and is found Stopped.
+        self._removed_is_told()
+        self.container.auto_remove = True
+        self.container.status = consts.STOPPED
+
+        def gone(context, container):
+            container.status = consts.DELETED
+        self.driver.show.side_effect = gone
+
+        self._hear(action='destroy')
+
+        self.removed.assert_called_once_with(mock.sentinel.context,
+                                             self.container)
+
+    def test_the_removal_of_any_other_container_is_not_looked_into(self):
+        # Removed by an operation, which sees to it; or behind our back,
+        # which the state sync heals.
+        self._removed_is_told()
+        self.container.auto_remove = False
+        self.container.status = consts.STOPPED
+
+        self._hear(action='destroy')
+
+        self.driver.show.assert_not_called()
+        self.removed.assert_not_called()
+
+    def test_a_release_that_fails_does_not_stop_the_look(self):
+        self._removed_is_told()
+        self.removed.side_effect = Exception('no')
+        self.container.status = consts.DELETED
+        self.container.auto_remove = True
+        self.container.exit_code = None
+        self.container.finished_at = None
+
+        self._hear(exit_code=7, time=1796984158.4)
+
+        self.assertEqual(7, self.container.exit_code)
 
     def test_what_the_event_said_is_in_the_write_that_marks_it_gone(self):
         self.container.auto_remove = True

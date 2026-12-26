@@ -1908,7 +1908,10 @@ class DockerDriver(driver.BaseDriver, driver.ContainerDriver,
 
     #: What the runtime says of a container that no operation of ours
     #: brought about.
-    _HEARD = ('die', 'start', 'oom', 'health_status')
+    #: `destroy` for the container made to be removed when it ends: the
+    #: runtime removes it a moment after `die`, and asked at the ending
+    #: it may still be there.
+    _HEARD = ('die', 'start', 'oom', 'health_status', 'destroy')
 
     def runtime_events(self, since=None):
         """What the containers made here do by themselves, as it happens.
