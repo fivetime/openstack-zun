@@ -277,12 +277,30 @@ class TestCriActionOptions(base.TestCase):
         self.assertRaises(exception.Invalid, self.drv.execute_resize,
                           '../etc', 1, 1)
 
-    def test_put_archive_refuses_to_chown_before_anything_runs(self):
-        with mock.patch.object(self.drv, '_run_or_raise') as run:
-            self.assertRaises(exception.Invalid, self.drv.put_archive,
-                              mock.Mock(), self.container, '/x', b't',
-                              copy_uidgid=True)
-        run.assert_not_called()
+    def _unpacked_with(self, **options):
+        with mock.patch.object(self.drv, '_run_or_raise') as run, \
+                mock.patch.object(self.drv, '_exec_in_container'):
+            self.drv.put_archive(mock.Mock(), self.container, '/x', b't',
+                                 **options)
+        return [call[0][1] for call in run.call_args_list
+                if call[0][1][0] == 'tar'][0]
+
+    def test_put_archive_gives_the_files_to_the_container_s_user(self):
+        """What podman asks with every copy, and docker's `cp -a`.
+
+        It was refused, so no `podman cp` into a container of this driver
+        worked. The archive is unpacked by the container's own user, and
+        told not to keep the owners written in it the files are that
+        user's -- which is all the option asks.
+        """
+        argv = self._unpacked_with(copy_uidgid=True)
+
+        self.assertEqual('tar', argv[0])
+        self.assertIn('-o', argv)
+        self.assertEqual(['-C', '/x'], argv[-2:])
+
+    def test_put_archive_keeps_the_owners_in_the_archive_otherwise(self):
+        self.assertNotIn('-o', self._unpacked_with())
 
     @staticmethod
     def _archive(*members):

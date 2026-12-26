@@ -5441,12 +5441,15 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
         says which part failed rather than leaving a half-written
         archive behind.
         """
-        if copy_uidgid:
-            raise exception.Invalid(_(
-                'This host copies an archive in with tar inside the '
-                'container, which cannot chown the files to the '
-                'container\'s user; copy without that option'))
         staged = '/tmp/.zun-put-%s' % uuidutils.generate_uuid()
+        owners = []
+        if copy_uidgid:
+            # The files are to be the container's user's: podman asks it
+            # with every copy, docker with `cp -a`. tar runs here as that
+            # user, so not keeping the owners written in the archive is
+            # the whole of it. (Refused until now, which refused every
+            # `podman cp` into a container of this driver.)
+            owners = ['-o']
         try:
             if no_overwrite_dir_non_dir:
                 # What `docker cp` always asks, so refusing it refused
@@ -5457,7 +5460,7 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
                                              staged + '.lst')
             self._stage(container, staged, data, path)
             self._run_or_raise(container, [
-                'tar', '-xf', staged, '-C', path], path)
+                'tar', '-xf', staged] + owners + ['-C', path], path)
         finally:
             try:
                 self._exec_in_container(container.container_id,

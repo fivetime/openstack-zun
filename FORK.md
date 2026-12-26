@@ -1753,6 +1753,14 @@ Zun→Kata direct-volume 通道,见 DESIGN §8.2 P3)。
 
 **没有做的**:chart 还没改(compute 的 Pod 加容器、两个 Pod 共用套接字目录);`Follower` 的读上限只在 gate 里用,`Direct` 仍一次读完;gate 的并发和 `logs -f` 压测没做。网关在流被拒时客户端的表现(attach 打印了原因但不结束,`logs -f` 静默返回)是网关一侧的事,另修。
 
+### 2026-12-26 CRI 驱动:`podman cp` 传入(copyUIDGID)不再被拒
+
+**生产灰度发现**(openstack-test,zun-worker4,rev 204):`podman cp 本机文件 容器:路径` 在 CRI 容器上必定 400,客户端只显示 "400 Bad Request";`docker cp` 双向和 `podman cp` 传出正常。podman 每次拷入都带 copyUIDGID(它的 `-a` 默认开),docker 只有 `cp -a` 才带;CRI 驱动的 `put_archive` 见到这个选项就拒("cannot chown the files to the container's user")。
+
+**修复**:选项的意思是"文件归容器的用户"。解包的 tar 本来就以容器的用户在容器里执行,加 `-o`(不保留归档里写的属主)就是这个语义,GNU tar 和 busybox tar 都认。不带选项时照旧保留归档里的属主。
+
+**测试床**(node-04,归档里文件属主 1234:1234):root 容器带选项 → 0:0,不带 → 1234:1234;`--user 1000:1000` 的容器带选项 → 1000:1000;内容正确,HTTP 200。
+
 ### 2026-12-26 zun-stream-gate:容器记录不再每次 look 都读
 
 **压测发现**(测试床 node-04,代办以 root 只留 CHOWN 一个 capability 运行):12 个容器、36 路 `logs -f` 加 12 路 attach 共 48 个会话,代办就占满一个核(66 秒用了 76.9 秒 CPU);单独 36 路 `logs -f` 占 66.7%,12 路 attach 占 19.6%。`perf trace` 5 秒内 30 万次 futex、7 万次 ioctl:每个会话每 0.3 秒 look 一次,每次都从数据库读一遍容器记录(只为了拿运行时里的容器 id),48 个会话就是每秒约 160 次查询。代办是单进程 Python,一个核就是它的上限。这笔开销以前也有,分散在代理为每个连接 fork 出的子进程里,各自连数据库。
