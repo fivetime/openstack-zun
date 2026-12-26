@@ -89,33 +89,62 @@ class _Session(object):
         self.runtime = runtime
         self.find = find
         self._follower = None
+        #: The record, as it was when the container was last seen to run.
+        self._known = None
 
     def do(self, doing):
         if doing not in self.may:
             return {'refused': 'not in the permit'}
         return getattr(self, '_' + doing)()
 
-    def _container_id(self):
-        record = self.find(self.uuid)
-        return record, getattr(record, 'container_id', None)
-
-    def _look(self):
-        _record, container_id = self._container_id()
-        if not container_id:
-            return {'gone': True}
+    def _status(self, container_id):
         try:
-            status = self.runtime.ContainerStatus(
+            return self.runtime.ContainerStatus(
                 api_pb2.ContainerStatusRequest(container_id=container_id),
                 timeout=10).status
         except grpc.RpcError as e:
             LOG.info('No state for container %(uuid)s: %(err)s',
                      {'uuid': self.uuid, 'err': e})
+            return None
+
+    def _seen(self):
+        """(its record, the runtime's state of it); either may be None.
+
+        ⚠️ The record is not read for every look. A session looks several
+        times a second for as long as it lasts, and reading it each time
+        cost a node's sessions a whole processor between them. It is read
+        for the runtime's name of the container, and that is the same
+        for as long as the container runs: so it is read again only once
+        the runtime no longer says it runs. One started anew has another
+        name, and is found then.
+        """
+        if self._known is not None:
+            status = self._status(self._known.container_id)
+            if (status is not None and
+                    status.state == api_pb2.CONTAINER_RUNNING):
+                return self._known, status
+        before, self._known = self._known, None
+        record = self.find(self.uuid)
+        container_id = getattr(record, 'container_id', None)
+        if not container_id:
+            return None, None
+        if before is None or before.container_id != container_id:
+            status = self._status(container_id)
+        if status is not None and status.state == api_pb2.CONTAINER_RUNNING:
+            self._known = record
+        return record, status
+
+    def _look(self):
+        record, status = self._seen()
+        if record is None or status is None:
             return {'gone': True}
-        return {'id': container_id, 'state': int(status.state),
+        return {'id': record.container_id, 'state': int(status.state),
                 'exit_code': int(status.exit_code)}
 
     def _join(self):
-        record, container_id = self._container_id()
+        # Once a session, and so by the record as it is now.
+        record = self.find(self.uuid)
+        container_id = getattr(record, 'container_id', None)
         if not container_id:
             return {'url': None}
         tty = bool(self.said.get('tty'))

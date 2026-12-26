@@ -18,6 +18,7 @@ import threading
 import time
 from unittest import mock
 
+import grpc
 from oslo_serialization import jsonutils
 
 import zun.conf
@@ -46,10 +47,17 @@ class _Runtime(object):
     def __init__(self):
         self.asked = []
         self.state = 1
+        #: Of one container, where it is not the state of them all.
+        self.states = {}
+        #: Containers the runtime no longer has.
+        self.forgotten = set()
 
     def ContainerStatus(self, request, timeout=None):
         self.asked.append(('status', request.container_id))
-        return mock.Mock(status=_Status(self.state, 3))
+        if request.container_id in self.forgotten:
+            raise grpc.RpcError()
+        return mock.Mock(status=_Status(
+            self.states.get(request.container_id, self.state), 3))
 
     def Attach(self, request, timeout=None):
         self.asked.append(('attach', request.container_id, request.tty,
@@ -78,14 +86,20 @@ class GateCase(base.TestCase):
                           group='websocket_proxy')
         self.runtime = _Runtime()
         self.records = {UUID: _Record()}
+        #: Every time the record of a container was asked for.
+        self.found = []
         self.server = gate.Gate(CONF.websocket_proxy.gate_socket,
-                                runtime=self.runtime, find=self.records.get)
+                                runtime=self.runtime, find=self._find)
         thread = threading.Thread(target=self.server.serve_forever,
                                   kwargs={'poll_interval': 0.05},
                                   daemon=True)
         thread.start()
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
+
+    def _find(self, uuid):
+        self.found.append(uuid)
+        return self.records.get(uuid)
 
     def _clear(self):
         for root, dirs, files in os.walk(self.dir, topdown=False):
@@ -204,6 +218,79 @@ class TestWhatAPermitOpens(GateCase):
             {'may': ['size'], 'size_key': UUID}))
         self.addCleanup(there.close)
         self.assertEqual((40, 120), there.size())
+
+
+class TestHowOftenTheRecordIsAskedFor(GateCase):
+    """A session looks several times a second for as long as it lasts.
+
+    Each look read the container's record anew, and forty-eight sessions
+    of one node took a whole processor for it. What the record is read
+    for is the runtime's name of the container, which is the same for as
+    long as that container runs.
+    """
+
+    def _there(self):
+        there = node.ThroughGate(gate_permit.seal(
+            {'uuid': UUID, 'may': ['look', 'join']}))
+        self.addCleanup(there.close)
+        return there
+
+    def test_once_for_a_container_that_runs(self):
+        there = self._there()
+
+        for _again in range(5):
+            self.assertEqual(('cri-1', 1, 3), there.look())
+
+        self.assertEqual([UUID], self.found)
+        self.assertEqual([('status', 'cri-1')] * 5, self.runtime.asked)
+
+    def test_again_once_it_no_longer_runs(self):
+        there = self._there()
+        there.look()
+        self.runtime.states['cri-1'] = 2
+
+        self.assertEqual(('cri-1', 2, 3), there.look())
+
+        self.assertEqual([UUID, UUID], self.found)
+
+    def test_one_started_anew_is_the_one_looked_at(self):
+        """Under another name of the runtime's: the old one has ended."""
+        there = self._there()
+        there.look()
+        self.runtime.states['cri-1'] = 2
+        self.records[UUID] = _Record('cri-2')
+
+        self.assertEqual(('cri-2', 1, 3), there.look())
+        self.assertEqual(('cri-2', 1, 3), there.look())
+
+        self.assertEqual([UUID, UUID], self.found)
+        self.assertEqual(('status', 'cri-2'), self.runtime.asked[-1])
+
+    def test_one_the_runtime_forgot_is_asked_for_again(self):
+        there = self._there()
+        there.look()
+        self.runtime.forgotten.add('cri-1')
+        self.records[UUID] = _Record('cri-2')
+
+        self.assertEqual(('cri-2', 1, 3), there.look())
+
+    def test_one_removed_is_gone(self):
+        there = self._there()
+        there.look()
+        self.runtime.forgotten.add('cri-1')
+        del self.records[UUID]
+
+        self.assertIsNone(there.look())
+
+    def test_a_stream_is_joined_under_the_name_it_runs_by(self):
+        there = self._there()
+        there.look()
+        self.runtime.states['cri-1'] = 2
+        self.records[UUID] = _Record('cri-2')
+
+        there.join()
+
+        self.assertEqual('cri-2', self.runtime.asked[-1][1])
 
 
 class TestWhatIsRefused(GateCase):
