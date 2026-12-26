@@ -1210,6 +1210,72 @@ class TestManager(base.TestCase):
 
         mock_detach.assert_not_called()
 
+    _ADDRESSES = {'net-1': [
+        {'port': 'port-ours', 'addr': '10.0.0.5',
+         'preserve_on_delete': False},
+        {'port': 'port-theirs', 'addr': '10.0.0.6',
+         'preserve_on_delete': True}]}
+
+    @mock.patch.object(manager.neutron, 'NeutronAPI')
+    @mock.patch.object(manager.utils, 'spawn_n',
+                       side_effect=lambda f, *a, **k: f(*a, **k))
+    @mock.patch.object(manager.Manager, '_detach_volumes')
+    @mock.patch.object(manager.Manager, '_fresh_record')
+    def test_ports_of_a_container_its_runtime_removed_are_released(
+            self, mock_fresh, mock_detach, mock_spawn, mock_neutron):
+        """`--rm`: its ports at once too, not when the record's turn comes.
+
+        The record of a container its runtime removed is kept for whoever
+        reads what it returned, and its ports were kept with it: for up
+        to 80 seconds an address nothing was at any more went on being
+        resolved under the names of its port, among the addresses of the
+        containers still there (production, 2026-12-26: 42 to 66 s).
+        """
+        container = self._removed_by_its_runtime(addresses=self._ADDRESSES)
+        mock_fresh.return_value = container
+
+        self.compute_manager.release_volumes_of_removed(
+            self.context, container)
+
+        mock_neutron.return_value.delete_or_unbind_ports \
+            .assert_called_once_with({'port-ours', 'port-theirs'},
+                                     {'port-ours'})
+
+    @mock.patch.object(manager.neutron, 'NeutronAPI')
+    @mock.patch.object(manager.utils, 'spawn_n',
+                       side_effect=lambda f, *a, **k: f(*a, **k))
+    @mock.patch.object(manager.Manager, '_detach_volumes')
+    @mock.patch.object(manager.Manager, '_fresh_record')
+    def test_ports_that_cannot_be_released_are_left_to_the_delete(
+            self, mock_fresh, mock_detach, mock_spawn, mock_neutron):
+        container = self._removed_by_its_runtime(addresses=self._ADDRESSES)
+        mock_fresh.return_value = container
+        mock_neutron.return_value.delete_or_unbind_ports.side_effect = \
+            Exception('neutron is away')
+
+        self.compute_manager.release_volumes_of_removed(
+            self.context, container)
+
+        mock_detach.assert_called_once()
+
+    @mock.patch.object(manager.neutron, 'NeutronAPI')
+    @mock.patch.object(manager.utils, 'spawn_n',
+                       side_effect=lambda f, *a, **k: f(*a, **k))
+    @mock.patch.object(manager.Manager, '_detach_volumes')
+    @mock.patch.object(manager.Manager, '_fresh_record')
+    def test_ports_are_left_to_a_delete_that_got_there_first(
+            self, mock_fresh, mock_detach, mock_spawn, mock_neutron):
+        container = self._removed_by_its_runtime(addresses=self._ADDRESSES)
+        mock_fresh.return_value = self._removed_by_its_runtime(
+            addresses=self._ADDRESSES,
+            task_state=consts.CONTAINER_DELETING)
+
+        self.compute_manager.release_volumes_of_removed(
+            self.context, container)
+
+        mock_neutron.return_value.delete_or_unbind_ports \
+            .assert_not_called()
+
     @mock.patch.object(manager.utils, 'spawn_n')
     def test_volumes_of_any_other_container_are_not_touched(self, mock_spawn):
         """Not removed, or not made to be removed: nothing to release."""

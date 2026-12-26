@@ -3034,9 +3034,10 @@ class Manager(periodic_task.PeriodicTasks):
         container that no longer existed, for up to two minutes. The next
         `run --rm` with the same volume was refused all that time.
 
-        Only the volumes go here, and at once. The record is left for the
-        task below as before, because it is what a caller still waiting on
-        the container reads its exit code and its last word from.
+        Only the volumes go here, and its ports (see below), and at once.
+        The record is left for the task below as before, because it is
+        what a caller still waiting on the container reads its exit code
+        and its last word from.
         """
         if not (getattr(container, 'auto_remove', False) and
                 container.status == consts.DELETED and
@@ -3070,8 +3071,38 @@ class Manager(periodic_task.PeriodicTasks):
                 # The delete that follows detaches what is left.
                 LOG.exception('Could not release the volumes of %s',
                               container.uuid)
+            self._release_ports_of_removed(context, container)
 
         utils.spawn_n(do_release)
+
+    def _release_ports_of_removed(self, context, container):
+        """Give back the ports of a container its runtime has removed.
+
+        With its volumes and for the same reason: the record stays for
+        whoever reads what the container returned, and what it held need
+        not stay with it. A port that stays goes on answering to its
+        names: where a name is held by several ports (Neutron's DNS
+        records of same-name ports, a service of several replicas), the
+        address of a container that is gone was resolved among those of
+        the ones still there, for up to 80 seconds.
+
+        The delete that follows releases them again and finds them gone,
+        which it takes; one that could not be released here is its to
+        release.
+        """
+        every, ours = set(), set()
+        for addresses in (container.addresses or {}).values():
+            for address in addresses:
+                every.add(address['port'])
+                if not address.get('preserve_on_delete'):
+                    ours.add(address['port'])
+        if not every:
+            return
+        try:
+            neutron.NeutronAPI(context).delete_or_unbind_ports(every, ours)
+        except Exception:
+            LOG.exception('Could not release the ports of %s',
+                          container.uuid)
 
     #: Seconds the record of a container its runtime removed is kept from
     #: when it was last written, for whoever waits on the container to

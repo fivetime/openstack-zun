@@ -1793,6 +1793,18 @@ Zun→Kata direct-volume 通道,见 DESIGN §8.2 P3)。
 
 **测试床**(node-04,`docker stats` 真客户端):3 个跑满一核、限 256 MiB 的容器,CPU 99.5%–100.2%,内存 4.6–4.8 MiB / 256 MiB,PIDS 1;`docker top` 两行(sh 和 `ps -ef`),`docker top -o pid,comm` 按参数执行。
 
+### 2026-12-26 `--rm` 容器被运行时删掉后,端口立即释放
+
+**现象**(生产,openstack-test):`docker run --rm` / `podman run --rm` 的容器自己退出后,它的地址还在服务名下多留 42–66 秒,解析轮到这个已经不在的地址就超时。
+
+**原因**:这类容器由运行时自己删(Docker 驱动)或由驱动标记(CRI 驱动 `remove_the_ended`),记录只标成 DELETED,留给等退出码的客户端读;记录和 Neutron 端口要等周期任务 `delete_unused_containers`(每 60 秒一轮,且最后写入后先留 `_REMOVED_KEPT_FOR` = 20 秒)才删。端口在,它的地址就在名字下——Neutron 现在一个名字保存所有同名端口的地址(同名端口 DNS 记录的修复),所以多出来的是一个死地址。卷早就改成当场释放了(`release_volumes_of_removed`),端口没有。
+
+**改法**:`release_volumes_of_removed` 放完卷后调 `_release_ports_of_removed`,按 `container.addresses` 当场 `delete_or_unbind_ports`(`preserve_on_delete` 的只解绑)。两种驱动走同一处。记录照旧保留。放不掉只记日志,留给后面的删除。
+
+**副作用**:后面的删除会再放一次端口,发现已经没有,打一条 WARNING(`delete_or_unbind_ports` 里那句关于 libnetwork 的旧话),每个 `--rm` 容器一条,不影响结果。CRI 驱动下端口先于沙箱删除,沙箱到删除时照常清理(CNI 的删除只用本机登记,不查 Neutron)。
+
+**测试床**(node-04 CRI、node-06 Docker,同别名 4 个 `--rm` 容器自己退出):改前地址在容器从列表消失后 27–85 秒才撤掉,改后 0–1 秒(3 个 CRI、1 个 Docker)。6 个并发 `run --rm` 的输出和退出码(11–16)都对;100 秒后没有残留记录、端口和沙箱,compute 日志无 Traceback。
+
 ## 八、验证
 
 改了 capsule schema / driver 加载 / CRI 版本,需要证明 API 契约没破:
