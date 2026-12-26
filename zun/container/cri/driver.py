@@ -24,6 +24,7 @@ from grpc import _common as grpc_common
 from grpc import _utilities as grpc_utilities
 from grpc._cython import cygrpc
 import base64
+import collections
 import json
 import posixpath
 import shlex
@@ -887,6 +888,15 @@ SYSTEMD_SHOWN_AS = {
     'CPUQuota': 'CPUQuotaPerSecUSec',
     'CPUQuotaPeriodSec': 'CPUQuotaPeriodUSec',
 }
+
+
+def _memory_limit(container):
+    """Bytes of memory a container was made with, or None."""
+    try:
+        limit = float(container.memory)
+    except (TypeError, ValueError):
+        return None
+    return int(limit * 1024 * 1024) if limit > 0 else None
 
 
 class CriDriver(driver.BaseDriver, driver.ContainerDriver,
@@ -6242,7 +6252,8 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
             LOG.warning('Could not sample this host: %s', exc)
             return {}
 
-        networks = self._sandbox_networks()
+        networks, processes = self._sandbox_figures()
+        limits = {c.container_id: _memory_limit(c) for c in containers}
         online = os.cpu_count()
         found = {}
         for entry in stats:
@@ -6266,33 +6277,55 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
                         'system_ns': None,
                         'online_cpus': online},
                 'memory': {'usage': entry.memory.working_set_bytes.value,
-                           'limit': None,
+                           # Not in the runtime's statistics either, but
+                           # known: it is what the container was made
+                           # with. Without it a client has a usage and
+                           # nothing to set it against.
+                           'limit': limits.get(entry.attributes.id),
                            'cache': None},
-                # No pids in the CRI's container statistics. Left out
-                # rather than reported as none running.
             }
             sandbox = networks.get(entry.attributes.id)
             if sandbox:
                 reading['networks'] = sandbox
+            # No pids in the CRI's container statistics; its sandbox's
+            # are counted, and are this container's where it is alone
+            # in it. Left out otherwise, not reported as none running.
+            if entry.attributes.id in processes:
+                reading['pids'] = {
+                    'current': processes[entry.attributes.id]}
             found[uuid] = reading
         return found
 
     def _sandbox_networks(self):
-        """Network counters per container id, by way of their sandboxes.
+        """Network counters per container id: see _sandbox_figures."""
+        return self._sandbox_figures()[0]
 
-        The containers of one sandbox share its namespace, so the
-        figures belong to the sandbox and are attributed to each
-        container in it. Best effort: a sandbox that cannot be read
-        leaves its containers without network counters rather than
-        with zeros.
+    def _sandbox_figures(self):
+        """What only a sandbox is counted for, per container id.
+
+        (network counters, process counts). The containers of one
+        sandbox share its namespace, so the network figures belong to
+        the sandbox and are attributed to each container in it. The
+        process count is given only to a container that is alone in its
+        sandbox: shared, it is nobody's. Best effort: a sandbox that
+        cannot be read leaves its containers without, rather than with
+        zeros.
         """
         try:
             sandboxes = self._sandbox_stats()
         except grpc.RpcError as exc:
             LOG.debug('No network figures for this host: %s', exc)
-            return {}
+            return {}, {}
         by_sandbox = {}
+        counted = {}
         for sandbox in sandboxes:
+            linux = sandbox.linux
+            try:
+                if linux.HasField('process'):
+                    counted[sandbox.attributes.id] = (
+                        linux.process.process_count.value)
+            except ValueError:
+                pass
             network = sandbox.linux.network
             if not network.HasField('default_interface'):
                 continue
@@ -6303,8 +6336,8 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
                     'tx_bytes': interface.tx_bytes.value,
                     'rx_packets': None,
                     'tx_packets': None}}
-        if not by_sandbox:
-            return {}
+        if not by_sandbox and not counted:
+            return {}, {}
         # The statistics name the sandbox, and a counter has to be filed
         # under the container it is for.
         by_container = {}
@@ -6313,12 +6346,18 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
                 api_pb2.ListContainersRequest()).containers
         except grpc.RpcError as exc:
             LOG.debug('Could not map sandboxes to containers: %s', exc)
-            return {}
+            return {}, {}
+        held = collections.Counter(
+            container.pod_sandbox_id for container in listed)
+        processes = {}
         for container in listed:
             counters = by_sandbox.get(container.pod_sandbox_id)
             if counters:
                 by_container[container.id] = counters
-        return by_container
+            if (container.pod_sandbox_id in counted and
+                    held[container.pod_sandbox_id] == 1):
+                processes[container.id] = counted[container.pod_sandbox_id]
+        return by_container, processes
 
     def top(self, context, container, ps_args=None):
         """Processes, as the container itself sees them.
@@ -6333,7 +6372,12 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
         a caller reads one API, not one driver. Returning ps output raw
         left every consumer to guess the shape from what it received.
         """
-        argv = ['ps'] + shlex.split(ps_args) if ps_args else ['ps', '-ef']
+        if ps_args in (None, '', 'None'):
+            # 'None' is what a client that sends none arrives as: the
+            # API takes it from the query as it is written.
+            argv = ['ps', '-ef']
+        else:
+            argv = ['ps'] + shlex.split(ps_args)
         exit_code, out, err = self._exec_in_container(
             container.container_id, argv, CONF.cri_exec_timeout)
         if exit_code != 0:

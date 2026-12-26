@@ -214,6 +214,26 @@ class TestCriActionOptions(base.TestCase):
         self.assertIsNone(target['permit'])
         self.assertIsNone(log_follow.permit_of(url))
 
+    def test_top_with_no_arguments_said_is_ps_ef(self):
+        """Also as 'None', which is how a client that sends none arrives.
+
+        It was run as `ps None`, and a process of that name was a row of
+        every process list on this driver.
+        """
+        for said in (None, '', 'None'):
+            with mock.patch.object(self.drv, '_exec_in_container',
+                                   return_value=(0, 'PID CMD\n1 sh\n',
+                                                 '')) as ran:
+                self.drv.top(mock.Mock(), self.container, said)
+            self.assertEqual(['ps', '-ef'], ran.call_args[0][1])
+
+    def test_top_with_arguments_is_given_them(self):
+        with mock.patch.object(self.drv, '_exec_in_container',
+                               return_value=(0, 'PID CMD\n1 sh\n',
+                                             '')) as ran:
+            self.drv.top(mock.Mock(), self.container, '-o pid,comm')
+        self.assertEqual(['ps', '-o', 'pid,comm'], ran.call_args[0][1])
+
     def test_a_streamed_exec_without_options_is_the_command_alone(self):
         self.drv.runtime_stub.Exec.return_value = mock.Mock(url='http://u')
 

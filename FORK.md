@@ -1753,6 +1753,18 @@ Zun→Kata direct-volume 通道,见 DESIGN §8.2 P3)。
 
 **没有做的**:chart 还没改(compute 的 Pod 加容器、两个 Pod 共用套接字目录);`Follower` 的读上限只在 gate 里用,`Direct` 仍一次读完;gate 的并发和 `logs -f` 压测没做。网关在流被拒时客户端的表现(attach 打印了原因但不结束,`logs -f` 静默返回)是网关一侧的事,另修。
 
+### 2026-12-26 CRI 驱动的读数:内存上限、进程数、进程列表
+
+生产灰度时 portainer-test 报的三处(只在 CRI 容器上):
+
+- **内存上限为空**:运行时的统计里没有上限,`sample_counters` 一直填 `None`,客户端有用量没有分母。改为用容器创建时的 `memory`(MiB)换算成字节;没设或不是数字仍是 `None`。
+- **进程数为空**:CRI 的容器统计没有 pids,沙箱统计有 `process_count`。容器独占一个沙箱(普通容器都是)时,沙箱的数就是它的;一个沙箱里有多个容器(胶囊)时不给,不把共用的数算到谁头上。`_sandbox_networks` 拆成 `_sandbox_figures`,一次调用同时给网络和进程数。
+- **进程列表多一行 `ps None`**:客户端不带参数时,`ps_args` 经查询串到驱动是字符串 `'None'`,被当成参数执行了 `ps None`。`None`、空串、`'None'` 都按 `ps -ef`。
+
+**不改的**:收发包数。CRI 的网络统计只有字节和错误数,没有包数,仍为空。CPU 的宿主机时间计数也仍为空(虚拟机里的容器没有),由网关在 docker 形状的文档里用读数时间代替(openstack-daas `8f07ef2`)。
+
+**测试床**(node-04,`docker stats` 真客户端):3 个跑满一核、限 256 MiB 的容器,CPU 99.5%–100.2%,内存 4.6–4.8 MiB / 256 MiB,PIDS 1;`docker top` 两行(sh 和 `ps -ef`),`docker top -o pid,comm` 按参数执行。
+
 ## 八、验证
 
 改了 capsule schema / driver 加载 / CRI 版本,需要证明 API 契约没破:

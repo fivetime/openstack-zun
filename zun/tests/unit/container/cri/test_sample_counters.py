@@ -44,16 +44,18 @@ class SampleCountersTest(base.TestCase):
         super(SampleCountersTest, self).setUp()
         self.driver = cri_driver.CriDriver.__new__(cri_driver.CriDriver)
         self.driver.runtime_stub = mock.Mock()
-        self.containers = [mock.Mock(uuid='u-1', container_id='c-1'),
-                           mock.Mock(uuid='u-2', container_id='c-2')]
+        self.containers = [
+            mock.Mock(uuid='u-1', container_id='c-1', memory='256'),
+            mock.Mock(uuid='u-2', container_id='c-2', memory=None)]
 
-    def _sample(self, stats=None, networks=None):
+    def _sample(self, stats=None, networks=None, processes=None):
         if stats is None:
             stats = [_stat('c-1'), _stat('c-2', 200)]
         self.driver.runtime_stub.ListContainerStats.return_value = mock.Mock(
             stats=stats)
-        with mock.patch.object(self.driver, '_sandbox_networks',
-                               return_value=networks or {}):
+        with mock.patch.object(self.driver, '_sandbox_figures',
+                               return_value=(networks or {},
+                                             processes or {})):
             return self.driver.sample_counters({}, self.containers)
 
     def test_one_call_answers_for_every_container(self):
@@ -113,6 +115,28 @@ class SampleCountersTest(base.TestCase):
 
         self.assertIsNone(found['u-1']['cpu']['system_ns'])
 
+    def test_the_limit_is_the_one_the_container_was_made_with(self):
+        """The runtime's statistics carry none; the record does.
+
+        Left empty, a client had a usage and nothing to set it against:
+        no percentage of memory for any container on this driver.
+        """
+        found = self._sample()
+
+        self.assertEqual(256 * 1024 * 1024, found['u-1']['memory']['limit'])
+        self.assertIsNone(found['u-2']['memory']['limit'])
+
+    def test_a_limit_that_is_not_a_number_is_none(self):
+        self.containers[0].memory = 'plenty'
+
+        self.assertIsNone(self._sample()['u-1']['memory']['limit'])
+
+    def test_the_processes_of_its_sandbox_are_its_own(self):
+        found = self._sample(processes={'c-1': 7})
+
+        self.assertEqual({'current': 7}, found['u-1']['pids'])
+        self.assertNotIn('pids', found['u-2'])
+
     def test_a_container_this_host_does_not_hold_is_ignored(self):
         found = self._sample(stats=[_stat('c-1'), _stat('someone-elses')])
 
@@ -130,8 +154,8 @@ class SampleCountersTest(base.TestCase):
         self.driver.runtime_stub.ListContainerStats.side_effect = \
             cri_driver.grpc.RpcError()
 
-        with mock.patch.object(self.driver, '_sandbox_networks',
-                               return_value={}):
+        with mock.patch.object(self.driver, '_sandbox_figures',
+                               return_value=({}, {})):
             self.assertEqual({}, self.driver.sample_counters(
                 {}, self.containers))
 
@@ -155,8 +179,10 @@ class SandboxNetworksTest(base.TestCase):
         interface.name = name
         network = mock.Mock(default_interface=interface)
         network.HasField = lambda field: present
-        return mock.Mock(attributes=mock.Mock(id=sandbox_id),
-                         linux=mock.Mock(network=network))
+        linux = mock.Mock(network=network)
+        # No count of its processes, unless a test gives it one.
+        linux.HasField = lambda field: False
+        return mock.Mock(attributes=mock.Mock(id=sandbox_id), linux=linux)
 
     def test_a_sandbox_s_counters_reach_the_containers_in_it(self):
         self.driver.runtime_stub.ListPodSandboxStats.return_value = mock.Mock(
@@ -169,6 +195,25 @@ class SandboxNetworksTest(base.TestCase):
 
         self.assertEqual(11, found['c-1']['eth0']['rx_bytes'])
         self.assertNotIn('c-2', found)
+
+    def _counted(self, sandbox_id, count):
+        sandbox = self._sandbox(sandbox_id)
+        sandbox.linux.HasField = lambda field: True
+        sandbox.linux.process = mock.Mock(process_count=_value(count))
+        return sandbox
+
+    def test_a_sandbox_of_one_container_gives_it_its_process_count(self):
+        self.driver.runtime_stub.ListPodSandboxStats.return_value = mock.Mock(
+            stats=[self._counted('pod-1', 7), self._counted('pod-2', 9)])
+        self.driver.runtime_stub.ListContainers.return_value = mock.Mock(
+            containers=[mock.Mock(id='c-1', pod_sandbox_id='pod-1'),
+                        mock.Mock(id='c-2', pod_sandbox_id='pod-2'),
+                        mock.Mock(id='c-3', pod_sandbox_id='pod-2')])
+
+        _networks, processes = self.driver._sandbox_figures()
+
+        # Two share pod-2's count, and it is neither one's.
+        self.assertEqual({'c-1': 7}, processes)
 
     def test_a_sandbox_without_an_interface_is_left_out(self):
         self.driver.runtime_stub.ListPodSandboxStats.return_value = mock.Mock(
