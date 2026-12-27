@@ -69,12 +69,16 @@ def _committer(request):
 
 
 def do_commit(request):
-    digest = _committer(request).commit(
-        _Container(request), request['name'],
-        source=request.get('source'), message=request.get('message'),
-        author=request.get('author'), changes=request.get('changes'),
-        layer_image=request.get('layer_image'),
-        workdir=request.get('workdir'))
+    try:
+        digest = _committer(request).commit(
+            _Container(request), request['name'],
+            source=request.get('source'), message=request.get('message'),
+            author=request.get('author'), changes=request.get('changes'),
+            layer_image=request.get('layer_image'),
+            workdir=request.get('workdir'))
+    except cri_commit.LayersNotHere as exc:
+        # Not an error yet: the driver has them fetched (do_fetch).
+        return {'missing': exc.manifest}
     return {'digest': digest, 'name': request['name']}
 
 
@@ -93,6 +97,43 @@ def _packed(message):
         value=message.SerializeToString())
 
 
+def _registry(request):
+    """The image of a request, where a registry has it."""
+    headers = {}
+    if request.get('username'):
+        credential = '%s:%s' % (request['username'], request.get('password'))
+        headers['Authorization'] = 'Basic %s' % base64.b64encode(
+            credential.encode()).decode()
+    resolver = ctrd_transfer_types_pb2.RegistryResolver(
+        headers=headers,
+        # Where the node names a registry's own certificate authority.
+        host_dir=request.get('hosts_dir') or '',
+        default_scheme='http' if request.get('insecure') else 'https')
+    return _packed(ctrd_transfer_types_pb2.OCIRegistry(
+        reference=request['name'], resolver=resolver))
+
+
+def _transfer(request, source, destination):
+    _Stubs(request['address']).transfer_stub.Transfer(
+        ctrd_transfer_pb2.TransferRequest(source=source,
+                                          destination=destination),
+        metadata=(('containerd-namespace', request['namespace']),),
+        timeout=request['timeout'])
+    return {'name': request['name']}
+
+
+def do_fetch(request):
+    """Fetch every part of an image that is not here, and unpack nothing.
+
+    Unpacking is what a layer is left out for: see LayersNotHere.
+    """
+    return _transfer(request, _registry(request), _packed(
+        ctrd_transfer_types_pb2.ImageStore(
+            name=request['name'],
+            # As the CRI marks its own, for it to be cleaned up like them.
+            labels={'io.cri-containerd.image': 'managed'})))
+
+
 def do_push(request):
     """Hand the image to containerd and let it do the pushing.
 
@@ -105,33 +146,11 @@ def do_push(request):
     stream, which would be a second service to implement for something
     Basic already says.
     """
-    stubs = _Stubs(request['address'])
-    namespace = (('containerd-namespace', request['namespace']),)
-
-    source = _packed(ctrd_transfer_types_pb2.ImageStore(
-        name=request['name']))
-
-    headers = {}
-    if request.get('username'):
-        credential = '%s:%s' % (request['username'], request.get('password'))
-        headers['Authorization'] = 'Basic %s' % base64.b64encode(
-            credential.encode()).decode()
-    resolver = ctrd_transfer_types_pb2.RegistryResolver(
-        headers=headers,
-        # Where the node names a registry's own certificate authority.
-        host_dir=request.get('hosts_dir') or '',
-        default_scheme='http' if request.get('insecure') else 'https')
-    destination = _packed(ctrd_transfer_types_pb2.OCIRegistry(
-        reference=request['name'], resolver=resolver))
-
-    stubs.transfer_stub.Transfer(
-        ctrd_transfer_pb2.TransferRequest(source=source,
-                                          destination=destination),
-        metadata=namespace, timeout=request['timeout'])
-    return {'name': request['name']}
+    return _transfer(request, _packed(ctrd_transfer_types_pb2.ImageStore(
+        name=request['name'])), _registry(request))
 
 
-_ACTIONS = {'commit': do_commit, 'push': do_push}
+_ACTIONS = {'commit': do_commit, 'fetch': do_fetch, 'push': do_push}
 
 
 def main():

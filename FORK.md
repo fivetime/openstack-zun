@@ -445,6 +445,14 @@ gVisor 16.2–16.6 s vs kata 18.3–19.4 s(同一条 zun 路径、各 3 次)。
   ④**可写层大小取 4096 的整数倍**:开了 `disk_holds_image` 后大小是"磁盘减镜像",多半不是整块。XFS 上 `cp` 默认共享块(reflink),
   这种文件直接读写要按 4096 对齐,QEMU 报 `Image size is not a multiple of request alignment`,容器再也起不来;ext4 没有 reflink,所以测试床正常。
   已知限制:生产 CRI 路径上 CLH/Dragonball 的卷仍由节点挂载,Cinder 限速不生效(要等它们的存储也放进 VM)。
+- **镜像内容与 commit 的两处修复(2026-12-27,portainer-test/openstack-test 在生产 worker4 发现)**:
+  ①**拉取要带一个空的 `sandbox_config`**。生产的 containerd(`24c3b8d5b`,2026-10-29)在请求没有它时会忽略 `runtime_handler`,
+  镜像解包到默认快照器,建容器时再补解包到 erofs,那条路径会丢删除标记:后面的层删掉的文件(`RUN rm`)在容器里又出现。
+  新版(`e966729c6`,测试床)不看它,所以测试床一直正常。用生产那个二进制单独起一份对照过:不带→overlayfs,带→erofs 且标记都在。
+  修复前已解包错的镜像要从节点上删掉重拉,快照不会自己改正。
+  ②**commit 前先补齐基础镜像的层**。containerd 见到某层的快照已存在(别的镜像内容相同)就不下载该层,容器能跑,推送新镜像时才报
+  `content digest … not found`。现在先查,缺了就按清单摘要从租户自己的仓库取回(只取不解包),再提交。
+  另外 commit 到已在用的名字改为移动该名字(与 docker 一致),以前报 `already exists`,推送失败后重试必然失败。
 - **`stats` 的 CPU 必须采两次**。运行时给的是累计纳秒计数器。BLOCK/NET I/O 运行时
   不记,报 `-/-` 而不是 0——0 读起来是"空闲",不是"没人量过"。
 

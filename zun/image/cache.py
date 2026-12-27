@@ -283,6 +283,10 @@ class ImageCache(object):
                                self._architecture, key, found)
         self._keep(project, repository, found)
 
+    def credential(self, container):
+        """The Project the container's images are pulled from."""
+        return self._controller.project(container.project_id)
+
     @staticmethod
     def _policy(container):
         return (container.image_pull_policy or 'always').lower()

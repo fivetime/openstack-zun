@@ -379,7 +379,8 @@ class TestCriActionOptions(base.TestCase):
                          [c[0][1][:2] for c in run.call_args_list])
 
     def test_commit_passes_its_options_to_the_helper(self):
-        with mock.patch.object(self.drv, '_run_commit_cli') as cli:
+        with mock.patch.object(self.drv, '_run_commit_cli',
+                               return_value={'digest': 'd'}) as cli:
             self.drv.commit(mock.Mock(), mock.Mock(
                 container_id='cid', uuid='u', image='alpine'), 'r/app', '1',
                 message='m', author='a', changes=['ENV A=1'], pause=False)

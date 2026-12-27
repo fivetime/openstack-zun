@@ -2283,7 +2283,12 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
             api_pb2.PullImageRequest(
                 image=api_pb2.ImageSpec(
                     image=ref, runtime_handler=self._pull_handler(runtime)),
-                auth=auth))
+                auth=auth,
+                # ⚠️ Empty, and needed: containerd before 2026-11 ignores
+                # the handler of a pull that brings no sandbox config, and
+                # what _pull_handler is there to prevent happened (measured
+                # with 24c3b8d5b).
+                sandbox_config=api_pb2.PodSandboxConfig()))
         LOG.debug("image is pulled: %s", response)
 
     def _probe_helper_mount(self, container):
@@ -5253,7 +5258,7 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
             layer_image = source
             workdir = os.path.join(os.path.dirname(os.path.dirname(
                 os.path.dirname(source))), 'zun-commit')
-        self._run_commit_cli({
+        request = {
             'message': message, 'author': author,
             'changes': list(changes or []),
             'layer_image': layer_image, 'workdir': workdir,
@@ -5261,8 +5266,59 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
             'snapshotter': self._snapshotter_of(container.container_id),
             'container_id': container.container_id,
             'image': self._image_it_runs(container),
-            'source': self._source_repository(container.image)})
+            'source': self._source_repository(container.image)}
+        missing = self._run_commit_cli(dict(request)).get('missing')
+        if missing:
+            self._fetch_layers(container, request['image'], missing)
+            if self._run_commit_cli(dict(request)).get('missing'):
+                raise exception.ZunException(self._NO_LAYERS)
         return name
+
+    _NO_LAYERS = _('Cannot commit: the layers of the image the container '
+                   'runs are not on the node, and could not be fetched')
+
+    def _fetch_layers(self, container, image, manifest):
+        """Fetch what the node lacks of an image it runs.
+
+        From where it was pulled, by the digest of its manifest, so that it
+        is the same image whatever its tag names by now.
+        """
+        host = username = password = None
+        images = image_cache.for_container(container)
+        if images is not None:
+            project = images.credential(container)
+            host, username, password = (project.host, project.username,
+                                        project.password)
+        else:
+            registry = image_cache.registry_of(container)
+            if registry is not None:
+                host, username, password = (
+                    utils.registry_host(registry.domain), registry.username,
+                    registry.password)
+        known = self.image_stub.ImageStatus(api_pb2.ImageStatusRequest(
+            image=api_pb2.ImageSpec(image=image))).image
+        repositories = [name.partition('@')[0] for name in known.repo_digests]
+        # Another tenant's can be among them; this one's project comes first.
+        repositories.sort(key=lambda name: container.project_id not in name)
+        for repository in repositories:
+            # Only to the registry it is for.
+            own = host and repository.partition('/')[0] == host
+            try:
+                self._run_commit_cli({
+                    'action': 'fetch',
+                    'name': '%s@%s' % (repository, manifest),
+                    'username': username if own else None,
+                    'password': password if own else None,
+                    'insecure': CONF.cri_registry_insecure,
+                    'hosts_dir': CONF.cri_registry_hosts_dir,
+                    'timeout': CONF.cri_push_timeout})
+                return
+            except Exception as e:
+                LOG.warning('Could not fetch the layers of %(image)s from '
+                            '%(repository)s: %(err)s',
+                            {'image': manifest, 'repository': repository,
+                             'err': e})
+        raise exception.ZunException(self._NO_LAYERS)
 
     def settle_for_commit(self, context, container):
         """Have a running container put what it wrote on its disk.

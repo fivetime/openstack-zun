@@ -20,6 +20,7 @@ import "google/protobuf/empty.proto";
 service Images {
   rpc Get(GetImageRequest) returns (GetImageResponse);
   rpc Create(CreateImageRequest) returns (CreateImageResponse);
+  rpc Update(UpdateImageRequest) returns (UpdateImageResponse);
   rpc Delete(DeleteImageRequest) returns (google.protobuf.Empty);
 }
 
@@ -49,6 +50,16 @@ message CreateImageRequest {
 }
 
 message CreateImageResponse {
+  Image image = 1;
+}
+
+// Without upstream's update_mask, which leaves it empty: every field is
+// replaced.
+message UpdateImageRequest {
+  Image image = 1;
+}
+
+message UpdateImageResponse {
   Image image = 1;
 }
 

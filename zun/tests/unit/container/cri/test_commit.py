@@ -22,6 +22,7 @@ import json
 from unittest import mock
 
 from zun.container.cri import commit as cri_commit
+from zun.criapi import api_pb2
 from zun.criapi import ctrd_images_pb2
 from zun.tests import base
 
@@ -128,6 +129,61 @@ class CommitTest(base.TestCase):
         config = json.loads(self.written[0][0])
         self.assertEqual(['sha256:basediff', 'sha256:computed'],
                          config['rootfs']['diff_ids'])
+
+
+class _Refused(cri_commit.grpc.RpcError):
+    def __init__(self, code):
+        super().__init__()
+        self._code = code
+
+    def code(self):
+        return self._code
+
+
+class CommitOverANameInUseTest(CommitTest):
+    """docker's commit moves a tag that names another image already."""
+
+    def test_the_name_is_moved(self):
+        images = self.driver.ctrd_image_stub
+        images.Create.side_effect = _Refused(
+            cri_commit.grpc.StatusCode.ALREADY_EXISTS)
+
+        self.assertEqual('sha256:w2', self._commit())
+
+        image = images.Update.call_args.args[0].image
+        self.assertEqual('repo:tag', image.name)
+        self.assertEqual('sha256:w2', image.target.digest)
+
+    def test_any_other_refusal_stops_the_commit(self):
+        images = self.driver.ctrd_image_stub
+        images.Create.side_effect = _Refused(
+            cri_commit.grpc.StatusCode.UNAVAILABLE)
+
+        self.assertRaises(cri_commit.grpc.RpcError, self._commit)
+        images.Update.assert_not_called()
+
+
+class CommitOnAnImageInPartTest(CommitTest):
+    """containerd does not fetch a layer whose snapshot it has already.
+
+    The image runs, and cannot be pushed as the base of another.
+    """
+
+    def test_a_layer_that_is_not_here_is_said_before_anything_is_written(
+            self):
+        self.driver.content_stub.Info.side_effect = _Refused(
+            cri_commit.grpc.StatusCode.NOT_FOUND)
+
+        error = self.assertRaises(cri_commit.LayersNotHere, self._commit)
+
+        self.assertEqual('sha256:manifest', error.manifest)
+        self.assertEqual([], self.written)
+
+    def test_not_being_able_to_ask_is_not_an_absent_layer(self):
+        self.driver.content_stub.Info.side_effect = _Refused(
+            cri_commit.grpc.StatusCode.UNAVAILABLE)
+
+        self.assertRaises(cri_commit.grpc.RpcError, self._commit)
 
 
 class DiffLayerTest(base.TestCase):
@@ -273,6 +329,75 @@ class CommitRunsInItsOwnProcessTest(base.TestCase):
         self.assertNotIn('s3cret', ' '.join(str(a)
                                             for a in ran.call_args.args))
         self.assertIn('s3cret', ran.call_args.kwargs['process_input'])
+
+    def _commit_with(self, answers, repo_digests, project=None):
+        """Commit with these answers of the helper. Returns its requests."""
+        cri_driver, driver = self._driver()
+        driver.image_stub = mock.Mock()
+        driver.image_stub.ImageStatus.return_value = (
+            api_pb2.ImageStatusResponse(image=api_pb2.Image(
+                id='sha256:i', repo_digests=repo_digests)))
+        container = mock.Mock(uuid='u-1', container_id='c-1',
+                              project_id='p1', image='alpine:3',
+                              registry=None)
+        images = project and mock.Mock(
+            credential=mock.Mock(return_value=project))
+        requests = []
+
+        def execute(*args, **kwargs):
+            requests.append(json.loads(kwargs['process_input']))
+            return json.dumps(answers[len(requests) - 1]), ''
+
+        with mock.patch.object(cri_driver.utils, 'execute', execute), \
+                mock.patch.object(cri_driver.image_cache, 'for_container',
+                                  return_value=images):
+            try:
+                driver.commit({}, container, 'repo', 'tag')
+            except Exception as e:
+                return requests, e
+        return requests, None
+
+    def test_layers_that_are_not_here_are_fetched_and_it_is_tried_again(self):
+        project = mock.Mock(host='h', username='robot', password='s3cret')
+        requests, error = self._commit_with(
+            [{'missing': 'sha256:m'}, {'name': 'n'}, {'digest': 'sha256:x'}],
+            ['h/cache-p2/alpine@sha256:index', 'h/cache-p1/alpine@sha256:i'],
+            project)
+
+        self.assertIsNone(error)
+        self.assertEqual(['commit', 'fetch', 'commit'],
+                         [r['action'] for r in requests])
+        # The tenant's own project, and the manifest of this platform.
+        self.assertEqual('h/cache-p1/alpine@sha256:m', requests[1]['name'])
+        self.assertEqual(('robot', 's3cret'), (requests[1]['username'],
+                                               requests[1]['password']))
+
+    def test_the_credential_goes_to_its_own_registry_only(self):
+        project = mock.Mock(host='h', username='robot', password='s3cret')
+        requests, _error = self._commit_with(
+            [{'missing': 'sha256:m'}, {'name': 'n'}, {'digest': 'sha256:x'}],
+            ['other.example/alpine@sha256:i'], project)
+
+        self.assertIsNone(requests[1]['username'])
+        self.assertIsNone(requests[1]['password'])
+
+    def test_layers_nobody_has_any_more_fail_the_commit(self):
+        requests, error = self._commit_with(
+            [{'missing': 'sha256:m'}, {'error': 'not found'}],
+            ['h/cache-p1/alpine@sha256:i'],
+            mock.Mock(host='h', username='robot', password='s3cret'))
+
+        self.assertIn('layers of the image', str(error))
+        self.assertEqual(2, len(requests))
+
+    def test_it_is_not_fetched_over_and_over(self):
+        requests, error = self._commit_with(
+            [{'missing': 'sha256:m'}, {'name': 'n'},
+             {'missing': 'sha256:m'}], ['h/cache-p1/alpine@sha256:i'],
+            mock.Mock(host='h', username='robot', password='s3cret'))
+
+        self.assertIn('layers of the image', str(error))
+        self.assertEqual(3, len(requests))
 
     def test_a_refused_push_is_raised_not_logged_away(self):
         cri_driver, driver = self._driver()

@@ -229,6 +229,20 @@ def _add_directory(archive, upper, relative):
             _add_directory(archive, upper, inner)
 
 
+class LayersNotHere(Exception):
+    """The image a container runs is on this node only as snapshots.
+
+    containerd does not fetch a layer whose snapshot it has already, from
+    another image with the same files. The container runs, and an image
+    built on it could not be pushed. manifest is the digest of the one
+    whose layers have to be fetched.
+    """
+
+    def __init__(self, manifest):
+        super().__init__(manifest)
+        self.manifest = manifest
+
+
 class Committer(object):
     """One commit, against one node's containerd."""
 
@@ -400,6 +414,8 @@ class Committer(object):
     def base_manifest(self, image_name):
         """The manifest of the image a container was started from.
 
+        Returns its media type, what it says, and its digest.
+
         An image may be stored as an index over several platforms; a
         commit is of one container on one machine, so the manifest for
         this node's platform is the one to build on.
@@ -414,7 +430,7 @@ class Committer(object):
                 if (platform.get('architecture') == 'amd64'
                         and platform.get('os') == 'linux'):
                     return entry['mediaType'], json.loads(
-                        self.read_blob(entry['digest']))
+                        self.read_blob(entry['digest'])), entry['digest']
             raise exception.ZunException(_(
                 'Image %s has no manifest for this platform') % image_name)
         if target.media_type not in _MANIFEST_TYPES:
@@ -422,7 +438,35 @@ class Committer(object):
                 'Image %(image)s is stored as %(type)s, which a commit '
                 'cannot build on')
                 % {'image': image_name, 'type': target.media_type})
-        return target.media_type, json.loads(self.read_blob(target.digest))
+        return (target.media_type, json.loads(self.read_blob(target.digest)),
+                target.digest)
+
+    def _has(self, digest):
+        try:
+            self.driver.content_stub.Info(
+                ctrd_content_pb2.InfoRequest(digest=digest),
+                metadata=self.ns)
+        except grpc.RpcError as exc:
+            if exc.code() != grpc.StatusCode.NOT_FOUND:
+                raise
+            return False
+        return True
+
+    def _record(self, image):
+        """Name the image. A name in use is moved, as docker's commit does.
+
+        That includes a name left by a commit whose push failed.
+        """
+        try:
+            self.driver.ctrd_image_stub.Create(
+                ctrd_images_pb2.CreateImageRequest(image=image),
+                metadata=self.ns)
+        except grpc.RpcError as exc:
+            if exc.code() != grpc.StatusCode.ALREADY_EXISTS:
+                raise
+            self.driver.ctrd_image_stub.Update(
+                ctrd_images_pb2.UpdateImageRequest(image=image),
+                metadata=self.ns)
 
     def diff_id(self, layer):
         """The uncompressed digest of a layer, which the config names it by.
@@ -451,14 +495,20 @@ class Committer(object):
         message, author and changes are docker's commit options: the
         history entry's comment, the image's author, and Dockerfile
         instructions applied to the image's config.
+
+        Raises LayersNotHere, before anything is written.
         """
+        media_type, manifest, digest = self.base_manifest(container.image)
+        if not all(self._has(entry['digest'])
+                   for entry in manifest.get('layers', [])):
+            raise LayersNotHere(digest)
+
         if layer_image:
             layer = self.layer_of_image(layer_image, workdir)
         else:
             layer = self.diff_layer(container.container_id)
         diff_id = self.diff_id(layer)
 
-        media_type, manifest = self.base_manifest(container.image)
         config = json.loads(self.read_blob(manifest['config']['digest']))
         config.setdefault('rootfs', {}).setdefault('diff_ids', [])
         config['rootfs']['diff_ids'].append(diff_id)
@@ -493,16 +543,11 @@ class Committer(object):
                 entry['digest']
         manifest_desc = self.write_blob(manifest_blob, labels=labels)
 
-        self.driver.ctrd_image_stub.Create(
-            ctrd_images_pb2.CreateImageRequest(
-                image=ctrd_images_pb2.Image(
-                    name=name,
-                    labels={SOURCE_LABEL: source} if source else {},
-                    target=ctrd_images_pb2.Descriptor(
-                        media_type=media_type,
-                        digest=manifest_desc['digest'],
-                        size=manifest_desc['size']))),
-            metadata=self.ns)
+        self._record(ctrd_images_pb2.Image(
+            name=name, labels={SOURCE_LABEL: source} if source else {},
+            target=ctrd_images_pb2.Descriptor(
+                media_type=media_type, digest=manifest_desc['digest'],
+                size=manifest_desc['size'])))
         LOG.info('Committed container %(container)s as %(name)s (%(digest)s)',
                  {'container': container.uuid, 'name': name,
                   'digest': manifest_desc['digest']})

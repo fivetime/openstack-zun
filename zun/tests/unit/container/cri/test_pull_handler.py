@@ -73,3 +73,16 @@ class PullHandlerTest(base.TestCase):
     def test_none_is_named_with_no_runtime_at_all(self):
         self.config(container_runtime='')
         self.assertEqual('', self._pulled_for())
+
+    def test_a_sandbox_config_goes_with_the_name(self):
+        """containerd before 2026-11 reads the name only next to one.
+
+        Without it the image went to the default snapshotter, and what a
+        later layer deletes was back in the container.
+        """
+        self._pulled_for('kata-qemu')
+
+        request = self.driver.image_stub.PullImage.call_args[0][0]
+        self.assertTrue(request.HasField('sandbox_config'))
+        # Nothing in it: a field that is set can change what is pulled.
+        self.assertEqual(api_pb2.PodSandboxConfig(), request.sandbox_config)

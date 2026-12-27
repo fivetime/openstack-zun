@@ -57,6 +57,11 @@ class ImagesStub:
                 request_serializer=ctrd__images__pb2.CreateImageRequest.SerializeToString,
                 response_deserializer=ctrd__images__pb2.CreateImageResponse.FromString,
                 _registered_method=True)
+        self.Update = channel.unary_unary(
+                '/containerd.services.images.v1.Images/Update',
+                request_serializer=ctrd__images__pb2.UpdateImageRequest.SerializeToString,
+                response_deserializer=ctrd__images__pb2.UpdateImageResponse.FromString,
+                _registered_method=True)
         self.Delete = channel.unary_unary(
                 '/containerd.services.images.v1.Images/Delete',
                 request_serializer=ctrd__images__pb2.DeleteImageRequest.SerializeToString,
@@ -74,6 +79,12 @@ class ImagesServicer:
         raise NotImplementedError('Method not implemented!')
 
     def Create(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def Update(self, request, context):
         """Missing associated documentation comment in .proto file."""
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
@@ -97,6 +108,11 @@ def add_ImagesServicer_to_server(servicer, server):
                     servicer.Create,
                     request_deserializer=ctrd__images__pb2.CreateImageRequest.FromString,
                     response_serializer=ctrd__images__pb2.CreateImageResponse.SerializeToString,
+            ),
+            'Update': grpc.unary_unary_rpc_method_handler(
+                    servicer.Update,
+                    request_deserializer=ctrd__images__pb2.UpdateImageRequest.FromString,
+                    response_serializer=ctrd__images__pb2.UpdateImageResponse.SerializeToString,
             ),
             'Delete': grpc.unary_unary_rpc_method_handler(
                     servicer.Delete,
@@ -158,6 +174,33 @@ class Images:
             '/containerd.services.images.v1.Images/Create',
             ctrd__images__pb2.CreateImageRequest.SerializeToString,
             ctrd__images__pb2.CreateImageResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def Update(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/containerd.services.images.v1.Images/Update',
+            ctrd__images__pb2.UpdateImageRequest.SerializeToString,
+            ctrd__images__pb2.UpdateImageResponse.FromString,
             options,
             channel_credentials,
             insecure,

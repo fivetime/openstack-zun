@@ -1,0 +1,19 @@
+---
+fixes:
+  - |
+    CRI driver: a pull names the runtime the image is for in a way that
+    containerd builds before November 2026 read too. They ignored the runtime
+    handler of a pull without a sandbox config, and unpacked the image for the
+    default snapshotter. Where the runtime has a snapshotter of its own
+    (erofs), files that a later layer of the image deletes were back in the
+    container. Images a node unpacked before this fix have to be removed from
+    it to be unpacked again.
+  - |
+    CRI driver: a container whose image shares its files with another image on
+    the node can be committed. containerd had not fetched the layers it had
+    unpacked already, and the push of the new image failed. They are fetched
+    first now.
+  - |
+    CRI driver: committing to a name that is in use moves the name to the new
+    image, as docker does, instead of failing. That includes trying a commit
+    again whose push failed.
