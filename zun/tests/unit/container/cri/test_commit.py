@@ -18,6 +18,7 @@ delegating. What is assembled here is the config and the manifest that
 name it, and the labels that keep the pieces from being collected.
 """
 
+import datetime
 import json
 from unittest import mock
 
@@ -88,6 +89,18 @@ class CommitTest(base.TestCase):
         self.assertEqual(['sha256:basediff', 'sha256:diff'],
                          config['rootfs']['diff_ids'])
 
+    def test_the_image_says_when_it_was_made(self):
+        """And so no two commits are one image, as with docker."""
+        with mock.patch.object(cri_commit.timeutils, 'utcnow',
+                               return_value=datetime.datetime(
+                                   2026, 12, 27, 15, 30)):
+            self._commit()
+        config = json.loads(self.written[0][0])
+
+        self.assertEqual('2026-12-27T15:30:00Z', config['created'])
+        self.assertEqual('2026-12-27T15:30:00Z',
+                         config['history'][-1]['created'])
+
     def test_the_new_layer_is_appended_to_the_manifest(self):
         self._commit()
         manifest = json.loads(self.written[1][0])
@@ -138,6 +151,38 @@ class _Refused(cri_commit.grpc.RpcError):
 
     def code(self):
         return self._code
+
+
+class CommitKeepsHowItWasStartedTest(base.TestCase):
+    """docker commits the container's config, not the image's."""
+
+    def _config(self, base_config, **started_with):
+        config = {'config': dict(base_config)}
+        cri_commit.apply_container(config['config'], started_with)
+        return config['config']
+
+    def test_a_command_replaces_the_image_s(self):
+        self.assertEqual(
+            {'Entrypoint': ['/e'], 'Cmd': ['sleep', '60']},
+            self._config({'Entrypoint': ['/e'], 'Cmd': ['sh']},
+                         command=['sleep', '60']))
+
+    def test_an_entrypoint_of_its_own_does_not_keep_the_image_s_command(self):
+        self.assertEqual(
+            {'Entrypoint': ['/mine'], 'Cmd': None},
+            self._config({'Entrypoint': ['/e'], 'Cmd': ['sh']},
+                         entrypoint=['/mine']))
+
+    def test_the_rest_is_laid_over_the_image_s(self):
+        self.assertEqual(
+            {'Env': ['PATH=/bin', 'A=2'], 'WorkingDir': '/srv',
+             'User': 'web', 'Cmd': ['sh']},
+            self._config({'Env': ['A=1', 'PATH=/bin'], 'Cmd': ['sh']},
+                         environment={'A': '2'}, workdir='/srv',
+                         user='web'))
+
+    def test_nothing_asked_for_changes_nothing(self):
+        self.assertEqual({'Cmd': ['sh']}, self._config({'Cmd': ['sh']}))
 
 
 class CommitOverANameInUseTest(CommitTest):
@@ -308,14 +353,33 @@ class CommitRunsInItsOwnProcessTest(base.TestCase):
     def test_commit_goes_out_to_the_helper(self):
         cri_driver, driver = self._driver()
         container = mock.Mock(uuid='u-1', container_id='c-1',
-                              image='harbor/proj/app:v1')
+                              image='harbor/proj/app:v1', entrypoint=None,
+                              command=None, environment=None, workdir=None,
+                              user=None)
         with mock.patch.object(cri_driver.utils, 'execute',
                                return_value=('{"digest": "sha256:x"}', '')
                                ) as ran:
-            name = driver.commit({}, container, 'repo', 'tag')
+            made = driver.commit({}, container, 'repo', 'tag')
 
-        self.assertEqual('repo:tag', name)
+        # As docker answers it: the image's id, and not its name.
+        self.assertEqual({'Id': 'sha256:x'}, made)
         self.assertIn(driver._CLI, ran.call_args.args)
+
+    def test_what_the_container_was_started_with_goes_along(self):
+        cri_driver, driver = self._driver()
+        container = mock.Mock(
+            uuid='u-1', container_id='c-1', image='harbor/proj/app:v1',
+            entrypoint=None, command=['sleep', 60], workdir='/srv',
+            user=None, environment={'A': '1', 'B': None})
+        with mock.patch.object(cri_driver.utils, 'execute',
+                               return_value=('{"digest": "sha256:x"}', '')
+                               ) as ran:
+            driver.commit({}, container, 'repo', 'tag')
+
+        self.assertEqual(
+            {'command': ['sleep', '60'], 'workdir': '/srv',
+             'environment': {'A': '1'}},
+            json.loads(ran.call_args.kwargs['process_input'])['started_with'])
 
     def test_the_secret_travels_on_stdin_not_the_command_line(self):
         """A registry password on a command line is a password in ps."""
@@ -339,7 +403,8 @@ class CommitRunsInItsOwnProcessTest(base.TestCase):
                 id='sha256:i', repo_digests=repo_digests)))
         container = mock.Mock(uuid='u-1', container_id='c-1',
                               project_id='p1', image='alpine:3',
-                              registry=None)
+                              registry=None, entrypoint=None, command=None,
+                              environment=None, workdir=None, user=None)
         images = project and mock.Mock(
             credential=mock.Mock(return_value=project))
         requests = []

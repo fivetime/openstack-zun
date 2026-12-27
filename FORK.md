@@ -453,6 +453,9 @@ gVisor 16.2–16.6 s vs kata 18.3–19.4 s(同一条 zun 路径、各 3 次)。
   ②**commit 前先补齐基础镜像的层**。containerd 见到某层的快照已存在(别的镜像内容相同)就不下载该层,容器能跑,推送新镜像时才报
   `content digest … not found`。现在先查,缺了就按清单摘要从租户自己的仓库取回(只取不解包),再提交。
   另外 commit 到已在用的名字改为移动该名字(与 docker 一致),以前报 `already exists`,推送失败后重试必然失败。
+  ③**CRI 的 commit 返回镜像 ID,并保留容器的启动配置**:以前返回名字,网关把 `名字:1` 按冒号切开,podman 收到 `1` 当 ID,报
+  `decoding stream`(rc=125,镜像其实已推上去)。现在返回 `{'Id': 清单摘要}`;新镜像带上容器的 Cmd/Entrypoint/Env/WorkingDir/User 和创建时间,
+  与 dockerd 一致。每次 commit 的摘要因此都不同,网关据此判断新内容是否已推到。
 - **`stats` 的 CPU 必须采两次**。运行时给的是累计纳秒计数器。BLOCK/NET I/O 运行时
   不记,报 `-/-` 而不是 0——0 读起来是"空闲",不是"没人量过"。
 

@@ -382,7 +382,9 @@ class TestCriActionOptions(base.TestCase):
         with mock.patch.object(self.drv, '_run_commit_cli',
                                return_value={'digest': 'd'}) as cli:
             self.drv.commit(mock.Mock(), mock.Mock(
-                container_id='cid', uuid='u', image='alpine'), 'r/app', '1',
+                container_id='cid', uuid='u', image='alpine',
+                entrypoint=None, command=None, environment=None,
+                workdir=None, user=None), 'r/app', '1',
                 message='m', author='a', changes=['ENV A=1'], pause=False)
 
         request = cli.call_args[0][0]

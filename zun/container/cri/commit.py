@@ -46,6 +46,7 @@ import zlib
 
 import grpc
 from oslo_log import log as logging
+from oslo_utils import timeutils
 from oslo_utils import uuidutils
 
 from zun.common import exception
@@ -489,12 +490,15 @@ class Committer(object):
         return 'sha256:' + digest.hexdigest()
 
     def commit(self, container, name, source=None, message=None,
-               author=None, changes=None, layer_image=None, workdir=None):
+               author=None, changes=None, layer_image=None, workdir=None,
+               started_with=None):
         """Build the image and record it, returning its manifest digest.
 
         message, author and changes are docker's commit options: the
         history entry's comment, the image's author, and Dockerfile
-        instructions applied to the image's config.
+        instructions applied to the image's config. started_with is what
+        the container was given in place of the image's: see
+        apply_container.
 
         Raises LayersNotHere, before anything is written.
         """
@@ -512,7 +516,10 @@ class Committer(object):
         config = json.loads(self.read_blob(manifest['config']['digest']))
         config.setdefault('rootfs', {}).setdefault('diff_ids', [])
         config['rootfs']['diff_ids'].append(diff_id)
+        config['created'] = '%sZ' % timeutils.utcnow().replace(
+            microsecond=0).isoformat()
         entry = {
+            'created': config['created'],
             'created_by': 'zun commit %s' % container.uuid,
             'comment': message or
             'committed from container %s' % container.uuid}
@@ -520,8 +527,11 @@ class Committer(object):
             entry['author'] = author
             config['author'] = author
         config.setdefault('history', []).append(entry)
+        if not config.get('config'):
+            config['config'] = {}
+        apply_container(config['config'], started_with or {})
         if changes:
-            apply_changes(config.setdefault('config', {}), changes)
+            apply_changes(config['config'], changes)
         config_blob = json.dumps(config, separators=(',', ':')).encode()
         config_desc = self.write_blob(config_blob)
 
@@ -590,6 +600,29 @@ def _pairs(argument, legacy_space):
             raise ValueError('expected key=value, got %r' % word)
         out.append((key, value))
     return out
+
+
+def apply_container(config, started_with):
+    """Lay what a container was started with over its image's config.
+
+    As docker's commit, which keeps the container's config: the new image
+    runs what the container ran. An entrypoint of the container's own
+    leaves nothing of the image's command, as it does in the container.
+    """
+    if started_with.get('entrypoint'):
+        config['Entrypoint'] = started_with['entrypoint']
+        config['Cmd'] = started_with.get('command')
+    elif started_with.get('command'):
+        config['Cmd'] = started_with['command']
+    given = started_with.get('environment')
+    if given:
+        config['Env'] = [
+            entry for entry in (config.get('Env') or [])
+            if entry.partition('=')[0] not in given
+        ] + ['%s=%s' % pair for pair in given.items()]
+    for field, key in (('workdir', 'WorkingDir'), ('user', 'User')):
+        if started_with.get(field):
+            config[key] = started_with[field]
 
 
 def apply_changes(config, changes):

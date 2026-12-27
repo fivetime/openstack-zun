@@ -5261,18 +5261,39 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
         request = {
             'message': message, 'author': author,
             'changes': list(changes or []),
+            'started_with': self._started_with(container),
             'layer_image': layer_image, 'workdir': workdir,
             'action': 'commit', 'name': name, 'uuid': container.uuid,
             'snapshotter': self._snapshotter_of(container.container_id),
             'container_id': container.container_id,
             'image': self._image_it_runs(container),
             'source': self._source_repository(container.image)}
-        missing = self._run_commit_cli(dict(request)).get('missing')
-        if missing:
-            self._fetch_layers(container, request['image'], missing)
-            if self._run_commit_cli(dict(request)).get('missing'):
+        made = self._run_commit_cli(dict(request))
+        if made.get('missing'):
+            self._fetch_layers(container, request['image'], made['missing'])
+            made = self._run_commit_cli(dict(request))
+            if made.get('missing'):
                 raise exception.ZunException(self._NO_LAYERS)
-        return name
+        # As dockerd answers it. The digest is the registry's id of it too.
+        return {'Id': made['digest']}
+
+    @staticmethod
+    def _started_with(container):
+        """What the container was given in place of its image's config."""
+        given = {}
+        if container.entrypoint:
+            given['entrypoint'] = [str(p) for p in container.entrypoint]
+        if container.command:
+            given['command'] = [str(p) for p in container.command]
+        if container.environment:
+            given['environment'] = {
+                str(k): str(v) for k, v in container.environment.items()
+                if v is not None}
+        if container.workdir:
+            given['workdir'] = str(container.workdir)
+        if container.user:
+            given['user'] = str(container.user)
+        return given
 
     _NO_LAYERS = _('Cannot commit: the layers of the image the container '
                    'runs are not on the node, and could not be fetched')

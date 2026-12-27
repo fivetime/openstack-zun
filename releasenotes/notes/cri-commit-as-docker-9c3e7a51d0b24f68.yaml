@@ -1,0 +1,7 @@
+---
+fixes:
+  - |
+    CRI driver: a commit answers the id of the image instead of its name. The
+    image keeps what the container was started with (command, entrypoint,
+    environment, working directory, user) and says when it was made, as an
+    image of docker's commit does.

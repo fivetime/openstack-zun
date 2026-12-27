@@ -75,7 +75,8 @@ def do_commit(request):
             source=request.get('source'), message=request.get('message'),
             author=request.get('author'), changes=request.get('changes'),
             layer_image=request.get('layer_image'),
-            workdir=request.get('workdir'))
+            workdir=request.get('workdir'),
+            started_with=request.get('started_with'))
     except cri_commit.LayersNotHere as exc:
         # Not an error yet: the driver has them fetched (do_fetch).
         return {'missing': exc.manifest}
