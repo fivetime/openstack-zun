@@ -108,7 +108,8 @@ class RestartKeepsTheLayerTest(base.TestCase):
         volumes = mock.patch.object(objects.VolumeMapping,
                                     'list_by_container', return_value=[])
 
-        def created(context, capsule, container, volmaps, start, attempt):
+        def created(context, capsule, container, volmaps, start,
+                    **kwargs):
             self.assertFalse(start)
             container.container_id = 'new-id'
 
@@ -137,7 +138,8 @@ class RestartKeepsTheLayerTest(base.TestCase):
         self.assertEqual(['carry', 'start'], order)
 
     def _restart_with_stubs(self):
-        def created(context, capsule, container, volmaps, start, attempt):
+        def created(context, capsule, container, volmaps, start,
+                    **kwargs):
             container.container_id = 'new-id'
         with mock.patch.object(self.driver, '_create_container',
                                side_effect=created), \

@@ -1665,7 +1665,8 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
         return dns_servers
 
     def _create_container(self, context, capsule, container,
-                          requested_volumes, start=True, attempt=None):
+                          requested_volumes, start=True, attempt=None,
+                          instead_of=None):
         """Create one container inside a sandbox, and start it by default.
 
         A capsule's containers are started as they are made -- a capsule has
@@ -1673,7 +1674,11 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
         Container API does: the caller starts it separately, and only when it
         asked to run. Starting it anyway and stopping it again would boot a
         virtual machine under Kata for no reason.
+
+        instead_of: the container of the runtime this one replaces, whose
+        image and disk size it has.
         """
+        disk_size = None
         # A container of its own keeps no record: its healthcheck is what its
         # owner asked for, and is shown as such.
         is_member = container is not capsule
@@ -1683,7 +1688,12 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
             image = self._pull_member_image(context, container,
                                             runtime=runtime)
         else:
-            image = self._pull_image(context, container, runtime=runtime)
+            image = None
+            if instead_of is not None:
+                image = self._image_it_was_made_of(instead_of)
+                disk_size = self._disk_size_of(instead_of)
+            if image is None:
+                image = self._pull_image(context, container, runtime=runtime)
         # A pull cannot be interrupted, and can be what a delete came in
         # during. Starting the container now would run what nobody wants any
         # more, on a capsule about to be billed for having started.
@@ -1693,7 +1703,8 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
         container_config = self._get_container_config(context, capsule, container,
                                                       requested_volumes,
                                                       attempt=attempt,
-                                                      image=image)
+                                                      image=image,
+                                                      disk_size=disk_size)
         response = self.runtime_stub.CreateContainer(
             api_pb2.CreateContainerRequest(
                 pod_sandbox_id=capsule.container_id,
@@ -1727,7 +1738,7 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
 
     def _get_container_config(self, context, capsule, container,
                               requested_volumes, attempt=None,
-                              image=None):
+                              image=None, disk_size=None):
         args = []
         if container.command:
             args = [str(c) for c in container.command]
@@ -1801,7 +1812,7 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
             mounts=mounts,
             linux=linux_config,
             log_path=self._log_path(container),
-            annotations=dict(self._snapshot_annotations(container),
+            annotations=dict(self._snapshot_annotations(container, disk_size),
                              **nri.annotations(container)),
         )
 
@@ -3085,12 +3096,14 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
             return CONF.cri_snapshotter
         return self._runtime_snapshotter() or 'overlayfs'
 
-    def _snapshot_annotations(self, container):
+    def _snapshot_annotations(self, container, disk_size=None):
         """The snapshot labels containerd should prepare this rootfs with.
 
         `disk` is in GiB and the label is in bytes. A container that asked for
         nothing gets no label, and so gets whatever default the snapshotter is
         configured with -- an explicit 0 would read as "no limit" instead.
+
+        disk_size: the bytes it may write, where that is settled already.
         """
         if not getattr(container, 'disk', None):
             return {}
@@ -3103,6 +3116,8 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
                         'will be applied.',
                         {'uuid': container.uuid, 'disk': container.disk})
             return {}
+        if disk_size is not None:
+            return {MAX_SIZE_LABEL: str(disk_size)}
         # Less its image, where the disk holds that too.
         return {MAX_SIZE_LABEL: str(image_guard.writable(
             container, image_guard.packed(container)))}
@@ -5080,7 +5095,8 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
         try:
             self._create_container(context, container, container,
                                    {container.uuid: volmaps},
-                                   start=False, attempt=attempt)
+                                   start=False, attempt=attempt,
+                                   instead_of=unstarted)
         except Exception:
             with excutils.save_and_reraise_exception():
                 container.container_id = unstarted
@@ -5136,7 +5152,8 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
         try:
             self._create_container(context, container, container,
                                    {container.uuid: volmaps} if volmaps else {},
-                                   start=False, attempt=attempt)
+                                   start=False, attempt=attempt,
+                                   instead_of=dead)
         except Exception:
             with excutils.save_and_reraise_exception():
                 # The record still points at the dead container, which is a
@@ -5632,6 +5649,40 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
                         {'old': dead, 'new': replacement, 'err': e})
             return False
 
+    def _image_it_was_made_of(self, container_id):
+        """The image of a container, by its id on this node, or None.
+
+        docker starts a container again from what is there. Asking the
+        registry instead failed the start when the tag had been removed or
+        the registry was down, and ran another image under what the
+        container had written when the tag had moved on.
+
+        None if the node has it no longer, or cannot say.
+        """
+        try:
+            response = self.runtime_stub.ListContainers(
+                api_pb2.ListContainersRequest(
+                    filter=api_pb2.ContainerFilter(id=container_id)))
+            for found in response.containers:
+                if found.image_ref and self.local_image_id(found.image_ref):
+                    return found.image_ref
+        except grpc.RpcError as e:
+            LOG.warning('Could not read which image %(id)s was made of: '
+                        '%(err)s', {'id': container_id, 'err': e})
+        return None
+
+    def _disk_size_of(self, container_id):
+        """The bytes a container was allowed to write, or None.
+
+        What it wrote is carried only into a layer of the same size.
+        """
+        try:
+            return self._writable_layer_of(container_id)[1]
+        except grpc.RpcError as e:
+            LOG.warning('Could not read the disk size of %(id)s: %(err)s',
+                        {'id': container_id, 'err': e})
+            return None
+
     def _attempt_of(self, container_id):
         """Which incarnation the runtime thinks this container is."""
         try:
@@ -5859,7 +5910,7 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
             self._create_container(
                 context, container, container,
                 {container.uuid: volmaps} if volmaps else {},
-                start=False, attempt=attempt)
+                start=False, attempt=attempt, instead_of=old)
         except Exception:
             with excutils.save_and_reraise_exception():
                 if new_sandbox is not None:

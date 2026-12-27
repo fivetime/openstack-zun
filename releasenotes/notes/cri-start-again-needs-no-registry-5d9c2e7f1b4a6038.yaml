@@ -1,0 +1,8 @@
+---
+fixes:
+  - |
+    With the CRI driver, starting or restarting a container that had stopped
+    looked its image up in the registry. It failed if the tag had been removed
+    or the registry could not be reached, and ran another image if the tag had
+    moved. It now runs the image it was made of, which is pulled only if the
+    node no longer has it, and keeps the disk size it had.
