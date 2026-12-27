@@ -925,8 +925,8 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
     def __init__(self):
         super(CriDriver, self).__init__()
         self._abandoned = set()
-        # Filled on first use by _runtime_snapshotter().
-        self._snapshotter = None
+        # Filled on first use by _runtime_snapshotters().
+        self._snapshotters = None
         # Filled on first use by _can_limit_host_io()/_io_device().
         self._host_io_ok = None
         self._io_dev = None
@@ -1812,7 +1812,8 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
             mounts=mounts,
             linux=linux_config,
             log_path=self._log_path(container),
-            annotations=dict(self._snapshot_annotations(container, disk_size),
+            annotations=dict(self._snapshot_annotations(
+                                 container, disk_size, capsule),
                              **nri.annotations(container)),
         )
 
@@ -3022,26 +3023,29 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
                         {'root': CONF.cri_root_dir, 'err': e})
         return self._io_dev or None
 
-    def node_support_disk_quota(self):
+    def node_support_disk_quota(self, container=None):
         """Whether this node can hold a container to the disk it asked for.
 
-        True only when the snapshotter behind this node's runtime handler
+        Asked for the runtime of the container, or without one for the
+        runtime the node uses by default.
+
+        True only when the snapshotter behind that runtime's handler
         implements MAX_SIZE_LABEL. Anything else -- overlayfs, devmapper, a
         handler falling through to containerd's default -- reads as no quota,
         which makes the compute manager refuse a container that asks for one.
         Refusing is the point: a `disk` that is accepted and then not applied
         is worse than one that is turned down, because nothing says so.
         """
-        return self._runtime_snapshotter() in QUOTA_SNAPSHOTTERS
+        return self._runtime_snapshotter(
+            _runtime_of(container)) in QUOTA_SNAPSHOTTERS
 
-    @_found_out_once
-    def _runtime_snapshotter(self):
-        """The snapshotter containerd prepares this node's rootfs with.
+    def _runtime_snapshotter(self, runtime=None):
+        """The snapshotter containerd prepares a runtime's rootfs with.
 
         The snapshotter is set per runtime handler, not per node -- containerd
         ships `kata-fc` on devmapper beside handlers left on overlayfs -- so
-        the question only has an answer once you name the handler, and the
-        handler is the one zun is configured to ask for.
+        the question only has an answer once you name the handler: that of
+        the container, or the one zun is configured to ask for.
 
         CRI Status carries the runtime's own config, which is where this is
         written down; reading it there rather than from zun.conf is the same
@@ -3052,38 +3056,41 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
         Read once: it cannot change without restarting containerd, and this is
         asked on every container create.
         """
-        snapshotter = getattr(self, '_snapshotter', None)
-        if snapshotter is not None:
-            return snapshotter
-        self._snapshotter = ''
+        runtime = runtime or CONF.container_runtime
+        return self._runtime_snapshotters().get(runtime) or ''
+
+    @_found_out_once
+    def _runtime_snapshotters(self):
+        """The snapshotter of every runtime handler, by its name."""
+        known = getattr(self, '_snapshotters', None)
+        if known is not None:
+            return known
+        self._snapshotters = {}
         try:
             resp = self.runtime_stub.Status(
                 api_pb2.StatusRequest(verbose=True))
         except grpc.RpcError as e:
             LOG.warning('Could not read the runtime config, so this node '
                         'reports no disk quota support: %s', e)
-            return self._snapshotter
+            return self._snapshotters
         try:
             config = json.loads(resp.info.get('config', '{}'))
-            runtimes = config['containerd']['runtimes']
-            self._snapshotter = (
-                runtimes[CONF.container_runtime].get('snapshotter') or '')
+            self._snapshotters = {
+                name: runtime.get('snapshotter') or ''
+                for name, runtime in config['containerd']['runtimes'].items()}
         except (ValueError, KeyError, TypeError, AttributeError) as e:
-            LOG.warning('Could not find the snapshotter for runtime '
-                        '%(runtime)s, so this node reports no disk quota '
-                        'support: %(err)s',
-                        {'runtime': CONF.container_runtime, 'err': e})
-            return self._snapshotter
-        LOG.info('Runtime %(runtime)s uses the %(snapshotter)s snapshotter; '
-                 'per-container disk quota is %(state)s.',
-                 {'runtime': CONF.container_runtime,
-                  'snapshotter': self._snapshotter or '(default)',
-                  'state': ('supported'
-                            if self._snapshotter in QUOTA_SNAPSHOTTERS
-                            else 'not supported')})
-        return self._snapshotter
+            LOG.warning('Could not find the snapshotters of the runtimes, so '
+                        'this node reports no disk quota support: %s', e)
+            return self._snapshotters
+        LOG.info('Snapshotters of the runtimes: %(all)s. Per-container disk '
+                 'quota is supported with %(quota)s.',
+                 {'all': ', '.join('%s=%s' % (name, value or '(default)')
+                                   for name, value
+                                   in sorted(self._snapshotters.items())),
+                  'quota': ', '.join(sorted(QUOTA_SNAPSHOTTERS))})
+        return self._snapshotters
 
-    def _snapshotter_name(self):
+    def _snapshotter_name(self, runtime=None):
         """The snapshotter to address containerd's snapshot service with.
 
         The runtime's own answer by default: a second copy of the setting in
@@ -3094,9 +3101,10 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
         """
         if CONF.cri_snapshotter:
             return CONF.cri_snapshotter
-        return self._runtime_snapshotter() or 'overlayfs'
+        return self._runtime_snapshotter(runtime) or 'overlayfs'
 
-    def _snapshot_annotations(self, container, disk_size=None):
+    def _snapshot_annotations(self, container, disk_size=None,
+                              capsule=None):
         """The snapshot labels containerd should prepare this rootfs with.
 
         `disk` is in GiB and the label is in bytes. A container that asked for
@@ -3104,10 +3112,11 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
         configured with -- an explicit 0 would read as "no limit" instead.
 
         disk_size: the bytes it may write, where that is settled already.
+        capsule: the one it is a member of, whose runtime it runs under.
         """
         if not getattr(container, 'disk', None):
             return {}
-        if not self.node_support_disk_quota():
+        if not self.node_support_disk_quota(capsule or container):
             # Reached only if something set `disk` past the compute manager's
             # check. Emitting a label the snapshotter ignores would be the
             # silent drop this driver is trying not to do.
@@ -5249,6 +5258,7 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
             'changes': list(changes or []),
             'layer_image': layer_image, 'workdir': workdir,
             'action': 'commit', 'name': name, 'uuid': container.uuid,
+            'snapshotter': self._snapshotter_of(container.container_id),
             'container_id': container.container_id,
             'image': self._image_it_runs(container),
             'source': self._source_repository(container.image)})
@@ -5548,6 +5558,25 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
                                        'err': (err or out or b'').decode(
                                            'utf-8', 'replace').strip()[:200]})
 
+    def _snapshotter_of(self, container_id):
+        """The snapshotter that holds a container's writable layer.
+
+        As the runtime noted it when it made the container: runtimes on one
+        node may each have their own.
+        """
+        if CONF.cri_snapshotter:
+            return CONF.cri_snapshotter
+        try:
+            info = self.runtime_stub.ContainerStatus(
+                api_pb2.ContainerStatusRequest(container_id=container_id,
+                                               verbose=True)).info
+            named = json.loads(info['info'])['snapshotter']
+        except (grpc.RpcError, ValueError, KeyError, TypeError) as e:
+            LOG.warning('Could not read the snapshotter of %(id)s: %(err)s',
+                        {'id': container_id, 'err': e})
+            named = None
+        return named or self._snapshotter_name()
+
     def _writable_layer_of(self, snapshot_key):
         """Where a snapshot's writable layer lives, and in what shape.
 
@@ -5575,7 +5604,7 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
         """
         response = self.snapshot_stub.Mounts(
             snapshots_pb2.MountsRequest(
-                snapshotter=self._snapshotter_name(),
+                snapshotter=self._snapshotter_of(snapshot_key),
                 key=snapshot_key),
             metadata=self._CTRD_NS)
         upperdir = None
@@ -5616,7 +5645,7 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
                             'to %(new)s: snapshotter %(snap)s named neither '
                             'a directory nor an image',
                             {'old': dead, 'new': replacement,
-                             'snap': self._snapshotter_name()})
+                             'snap': self._snapshotter_of(replacement)})
                 return False
             if (source_size is None) != (target_size is None):
                 LOG.warning('Not carrying the writable layer from %(old)s to '

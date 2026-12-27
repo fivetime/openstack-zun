@@ -436,7 +436,15 @@ gVisor 16.2–16.6 s vs kata 18.3–19.4 s(同一条 zun 路径、各 3 次)。
   之前每次都按标签去仓库查:标签被删或仓库不通就起不来;标签指向新镜像时会悄悄换成新镜像,写过的内容也丢了(大小变了搬不过去),
   测试床 04 上三种情况都重现过,改后都正常。胶囊成员不变,仍按拉取策略来。②部署上 zun-compute 必须能写 containerd 的快照目录
   (`<cri_root_dir>/io.containerd.snapshotter.v1.<名>`):生产 chart 把它只读挂载,搬运一直失败(`Read-only file system`),
-  每次停止再启动都丢可写层;commit 的工作目录也在那下面。生产尚未改。
+  每次停止再启动都丢可写层;commit 的工作目录也在那下面。生产 12-27 已加 erofs 的可写挂载;
+  用 overlayfs 的运行时还要同样挂 `io.containerd.snapshotter.v1.overlayfs`。
+  **同日在生产 zun-worker4 验收时又查出两处(测试床的条件不同,没有暴露)**:
+  ③**快照器按容器问,不按节点问**:`ContainerStatus(verbose)` 的 `info.snapshotter`。worker4 上 kata-qemu 是 erofs、
+  kata-clh 和 kata-dragonball 是默认的 overlayfs,以前一律按 `container_runtime` 去找,后两种找不到快照,停止再启动就丢文件,commit 也一样。
+  磁盘限额是否支持也改成按容器(胶囊成员按胶囊)的运行时回答:以前 CLH/Dragonball 接受 `disk` 却不生效,现在拒绝。
+  ④**可写层大小取 4096 的整数倍**:开了 `disk_holds_image` 后大小是"磁盘减镜像",多半不是整块。XFS 上 `cp` 默认共享块(reflink),
+  这种文件直接读写要按 4096 对齐,QEMU 报 `Image size is not a multiple of request alignment`,容器再也起不来;ext4 没有 reflink,所以测试床正常。
+  已知限制:生产 CRI 路径上 CLH/Dragonball 的卷仍由节点挂载,Cinder 限速不生效(要等它们的存储也放进 VM)。
 - **`stats` 的 CPU 必须采两次**。运行时给的是累计纳秒计数器。BLOCK/NET I/O 运行时
   不记,报 `-/-` 而不是 0——0 读起来是"空闲",不是"没人量过"。
 

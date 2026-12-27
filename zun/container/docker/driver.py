@@ -737,7 +737,7 @@ class DockerDriver(driver.BaseDriver, driver.ContainerDriver,
                 asked.append((field, option))
         return asked
 
-    def node_support_disk_quota(self):
+    def node_support_disk_quota(self, container=None):
         return self.support_disk_quota
 
     def _apply_security_context(self, container, kwargs, host_config):

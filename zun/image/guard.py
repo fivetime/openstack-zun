@@ -231,6 +231,7 @@ def _floor(driver, ref, path):
 
 
 _PACKED = '_packed_image'
+_BLOCK = 4096
 
 
 def room(container):
@@ -269,8 +270,10 @@ def writable(container, packed):
     whole = int(disk) * GiB
     if room(container) is None or not packed:
         return whole
-    # More than nothing: pulling() refused an image this large.
-    return max(whole - int(packed), 0)
+    # More than nothing: pulling() refused an image this large. In whole
+    # blocks: the size becomes that of a file a VM opens as a disk, and an
+    # XFS copy that shares its blocks is refused with a part of one.
+    return max(whole - int(packed), 0) // _BLOCK * _BLOCK
 
 
 @contextlib.contextmanager

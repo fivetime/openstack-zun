@@ -21,6 +21,7 @@ when it does not, the driver falls back to what it always did and says
 so in the status reason.
 """
 
+import json
 from unittest import mock
 
 from zun.container.cri import driver as cri_driver
@@ -42,9 +43,15 @@ class RestartKeepsTheLayerTest(base.TestCase):
         self.driver = cri_driver.CriDriver.__new__(cri_driver.CriDriver)
         self.driver.runtime_stub = mock.Mock()
         self.driver.snapshot_stub = mock.Mock()
-        # What the runtime would answer; see _runtime_snapshotter().
-        self.driver._snapshotter = 'overlayfs'
+        # What the runtime would answer; see _snapshotter_of().
+        self._made_with('overlayfs')
         self.container = mock.Mock(uuid='u-1', container_id='old-id')
+
+    def _made_with(self, *snapshotters):
+        self.driver._snapshotters = {}
+        self.driver.runtime_stub.ContainerStatus.side_effect = [
+            mock.Mock(info={'info': json.dumps({'snapshotter': name})})
+            for name in snapshotters * 4]
 
     def _mounts(self, upper):
         response = mock.Mock()
@@ -87,6 +94,27 @@ class RestartKeepsTheLayerTest(base.TestCase):
 
         self.assertEqual((None, None),
                          self.driver._writable_layer_of('key-1'))
+
+    def test_a_layer_is_looked_up_where_its_container_was_made(self):
+        """Each runtime of a node may have a snapshotter of its own."""
+        self.config(container_runtime='kata-qemu')
+        self.driver._snapshotters = {'kata-qemu': 'erofs', 'kata-clh': ''}
+        self.driver.snapshot_stub.Mounts.return_value = self._mounts('/up/fs')
+        self.driver._writable_layer_of('key-1')
+
+        self.assertEqual(
+            'overlayfs',
+            self.driver.snapshot_stub.Mounts.call_args.args[0].snapshotter)
+        asked = self.driver.runtime_stub.ContainerStatus.call_args.args[0]
+        self.assertEqual(('key-1', True), (asked.container_id, asked.verbose))
+
+    def test_a_runtime_that_does_not_name_it_leaves_the_default(self):
+        self.config(container_runtime='kata-qemu')
+        self.driver._snapshotters = {'kata-qemu': 'erofs'}
+        self.driver.runtime_stub.ContainerStatus.side_effect = [
+            mock.Mock(info={})]
+
+        self.assertEqual('erofs', self.driver._snapshotter_of('key-1'))
 
     def test_the_lookup_names_the_configured_snapshotter(self):
         self.driver.snapshot_stub.Mounts.return_value = self._mounts('/up/fs')
@@ -180,7 +208,6 @@ class CarryingAnImageLayerTest(base.TestCase):
         super(CarryingAnImageLayerTest, self).setUp()
         self.driver = cri_driver.CriDriver.__new__(cri_driver.CriDriver)
         self.driver.snapshot_stub = mock.Mock()
-        self.driver._snapshotter = 'erofs'
 
     def _layers(self, dead, replacement):
         self.driver._writable_layer_of = mock.Mock(

@@ -1,0 +1,19 @@
+---
+fixes:
+  - |
+    CRI driver: on a node whose runtimes do not all use one snapshotter, the
+    writable layer of a container is looked for in the snapshotter it was made
+    with. It was looked for in that of ``[DEFAULT] container_runtime``, so a
+    container of another runtime lost what was written in it when it was
+    started again, and could not be committed.
+  - |
+    CRI driver: whether a node can apply ``disk`` is answered for the runtime
+    of the container. Under a runtime whose snapshotter cannot, ``disk`` was
+    accepted and not applied; the container is refused now, as it is where the
+    default runtime cannot.
+  - |
+    The writable part of a container's disk is a whole number of 4096-byte
+    blocks. With ``[DEFAULT] disk_holds_image`` it was whatever the image left,
+    and on XFS a container under Kata with QEMU could not be started again:
+    a copy of its disk that shares blocks with the original is refused by QEMU
+    unless its size is a multiple of 4096.

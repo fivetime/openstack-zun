@@ -693,14 +693,15 @@ class Manager(periodic_task.PeriodicTasks):
             raise exception.Invalid(msg)
         # NOTE(kiennt): Only raise Exception when user passes disk size and
         #               the disk quota feature isn't supported in host.
-        if not driver.node_support_disk_quota():
+        if not driver.node_support_disk_quota(container):
             if container.disk:
                 msg = _('Your host does not support disk quota feature.')
                 self._fail_container(context, container, msg, unset_host=True)
                 raise exception.Invalid(msg)
             LOG.warning("Ignore the configured default disk size because "
                         "the driver does not support disk quota.")
-        if driver.node_support_disk_quota() and not container.disk:
+        if (driver.node_support_disk_quota(container) and
+                not container.disk):
             container.disk = CONF.default_disk
             return
 
@@ -712,7 +713,7 @@ class Manager(periodic_task.PeriodicTasks):
         """
         members = (list(capsule.init_containers or []) +
                    list(capsule.containers or []))
-        if not self._get_driver(capsule).node_support_disk_quota():
+        if not self._get_driver(capsule).node_support_disk_quota(capsule):
             if any(member.disk for member in members):
                 msg = _('Your host does not support disk quota feature.')
                 self._fail_container(context, capsule, msg, unset_host=True)

@@ -242,8 +242,11 @@ class CommitRunsInItsOwnProcessTest(base.TestCase):
     def _driver(self):
         from zun.container.cri import driver as cri_driver
         driver = cri_driver.CriDriver.__new__(cri_driver.CriDriver)
-        # What the runtime would answer; see _runtime_snapshotter().
-        driver._snapshotter = 'overlayfs'
+        # What the runtime would answer; see _snapshotter_of().
+        driver._snapshotters = {}
+        driver.runtime_stub = mock.Mock()
+        driver.runtime_stub.ContainerStatus.return_value = mock.Mock(
+            info={'info': '{"snapshotter": "overlayfs"}'})
         return cri_driver, driver
 
     def test_commit_goes_out_to_the_helper(self):

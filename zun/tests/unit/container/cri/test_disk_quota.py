@@ -44,7 +44,7 @@ class _Driver(driver.CriDriver):
     def __init__(self, status):
         self.runtime_stub = mock.Mock()
         self.runtime_stub.Status.return_value = status
-        self._snapshotter = None
+        self._snapshotters = None
 
 
 class TestNodeSupportsDiskQuota(base.TestCase):
@@ -119,6 +119,16 @@ class TestNodeSupportsDiskQuota(base.TestCase):
 
         self.assertFalse(d.node_support_disk_quota())
 
+    def test_a_container_is_answered_for_its_own_runtime(self):
+        d = _Driver(_status({'kata-qemu': {'snapshotter': 'erofs'},
+                             'kata-clh': {'snapshotter': ''}}))
+
+        self.assertTrue(d.node_support_disk_quota(
+            mock.Mock(runtime='kata-qemu')))
+        self.assertTrue(d.node_support_disk_quota(mock.Mock(runtime=None)))
+        self.assertFalse(d.node_support_disk_quota(
+            mock.Mock(runtime='kata-clh')))
+
     def test_the_runtime_is_asked_once(self):
         d = _Driver(_status({'kata-qemu': {'snapshotter': 'erofs'}}))
 
@@ -136,6 +146,17 @@ class TestSnapshotAnnotations(base.TestCase):
         self.erofs = _Driver(_status({'kata-qemu': {'snapshotter': 'erofs'}}))
         self.overlay = _Driver(
             _status({'kata-qemu': {'snapshotter': 'overlayfs'}}))
+
+    def test_a_member_is_held_to_what_its_capsule_runs_under(self):
+        """Its own runtime is only noted once it is made."""
+        d = _Driver(_status({'kata-qemu': {'snapshotter': 'erofs'},
+                             'kata-clh': {'snapshotter': ''}}))
+        member = mock.Mock(disk=5, runtime=None)
+
+        self.assertEqual({}, d._snapshot_annotations(
+            member, capsule=mock.Mock(runtime='kata-clh')))
+        self.assertNotEqual({}, d._snapshot_annotations(
+            member, capsule=mock.Mock(runtime='kata-qemu')))
 
     def test_disk_becomes_the_label_in_bytes(self):
         """`disk` is GiB, the label is bytes."""

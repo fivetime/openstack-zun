@@ -298,7 +298,7 @@ class BaseDriver(object):
     def get_available_nodes(self):
         return [CONF.host]
 
-    def node_support_disk_quota(self):
+    def node_support_disk_quota(self, container=None):
         return False
 
     def unenforceable_limits(self, container):

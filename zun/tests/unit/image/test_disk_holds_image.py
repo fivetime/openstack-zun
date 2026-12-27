@@ -136,6 +136,13 @@ class TestWhatIsLeftToWrite(test_guard.GuardTestCase):
         self.config(disk_holds_image=True)
         self.assertIsNone(guard.writable(_container(disk=None), GiB))
 
+    def test_what_is_left_is_whole_blocks(self):
+        self.config(disk_holds_image=True)
+        left = guard.writable(_container(), 28806714)
+
+        self.assertEqual(0, left % 4096)
+        self.assertTrue(0 <= 6 * GiB - 28806714 - left < 4096)
+
 
 class TestTheRuntimesAreTold(test_guard.GuardTestCase):
 
