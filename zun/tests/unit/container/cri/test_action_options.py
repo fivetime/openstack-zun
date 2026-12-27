@@ -384,7 +384,8 @@ class TestCriActionOptions(base.TestCase):
             self.drv.commit(mock.Mock(), mock.Mock(
                 container_id='cid', uuid='u', image='alpine',
                 entrypoint=None, command=None, environment=None,
-                workdir=None, user=None), 'r/app', '1',
+                workdir=None, user=None, labels=None,
+                exposed_ports=None), 'r/app', '1',
                 message='m', author='a', changes=['ENV A=1'], pause=False)
 
         request = cli.call_args[0][0]

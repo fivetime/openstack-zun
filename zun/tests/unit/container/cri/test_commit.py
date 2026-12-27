@@ -181,6 +181,15 @@ class CommitKeepsHowItWasStartedTest(base.TestCase):
                          environment={'A': '2'}, workdir='/srv',
                          user='web'))
 
+    def test_labels_and_ports_are_added_to_the_image_s(self):
+        self.assertEqual(
+            {'Labels': {'a': 'image', 'b': 'mine', 'c': 'mine'},
+             'ExposedPorts': {'80/tcp': {}, '53/udp': {}}},
+            self._config({'Labels': {'a': 'image', 'b': 'image'},
+                          'ExposedPorts': {'80/tcp': {}}},
+                         labels={'b': 'mine', 'c': 'mine'},
+                         exposed_ports=['53/udp']))
+
     def test_nothing_asked_for_changes_nothing(self):
         self.assertEqual({'Cmd': ['sh']}, self._config({'Cmd': ['sh']}))
 
@@ -355,7 +364,7 @@ class CommitRunsInItsOwnProcessTest(base.TestCase):
         container = mock.Mock(uuid='u-1', container_id='c-1',
                               image='harbor/proj/app:v1', entrypoint=None,
                               command=None, environment=None, workdir=None,
-                              user=None)
+                              user=None, labels=None, exposed_ports=None)
         with mock.patch.object(cri_driver.utils, 'execute',
                                return_value=('{"digest": "sha256:x"}', '')
                                ) as ran:
@@ -370,7 +379,8 @@ class CommitRunsInItsOwnProcessTest(base.TestCase):
         container = mock.Mock(
             uuid='u-1', container_id='c-1', image='harbor/proj/app:v1',
             entrypoint=None, command=['sleep', 60], workdir='/srv',
-            user=None, environment={'A': '1', 'B': None})
+            user=None, environment={'A': '1', 'B': None},
+            labels={'l': 'v'}, exposed_ports={'80/tcp': {}})
         with mock.patch.object(cri_driver.utils, 'execute',
                                return_value=('{"digest": "sha256:x"}', '')
                                ) as ran:
@@ -378,7 +388,8 @@ class CommitRunsInItsOwnProcessTest(base.TestCase):
 
         self.assertEqual(
             {'command': ['sleep', '60'], 'workdir': '/srv',
-             'environment': {'A': '1'}},
+             'environment': {'A': '1'}, 'labels': {'l': 'v'},
+             'exposed_ports': ['80/tcp']},
             json.loads(ran.call_args.kwargs['process_input'])['started_with'])
 
     def test_the_secret_travels_on_stdin_not_the_command_line(self):
@@ -404,7 +415,8 @@ class CommitRunsInItsOwnProcessTest(base.TestCase):
         container = mock.Mock(uuid='u-1', container_id='c-1',
                               project_id='p1', image='alpine:3',
                               registry=None, entrypoint=None, command=None,
-                              environment=None, workdir=None, user=None)
+                              environment=None, workdir=None, user=None,
+                              labels=None, exposed_ports=None)
         images = project and mock.Mock(
             credential=mock.Mock(return_value=project))
         requests = []

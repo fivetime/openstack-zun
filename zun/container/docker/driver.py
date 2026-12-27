@@ -633,8 +633,10 @@ class DockerDriver(driver.BaseDriver, driver.ContainerDriver,
         host_config['privileged'] = container.privileged
         self._apply_security_context(container, kwargs, host_config)
         host_config['runtime'] = runtime
+        # Not in the container's own config as well (docker's `volumes`): a
+        # commit makes them volumes of the image, and /etc/resolv.conf below
+        # is a file, which containerd refuses to start an image with.
         host_config['binds'] = binds
-        kwargs['volumes'] = [b['bind'] for b in binds.values()]
         if block_mounts:
             host_config['mounts'] = block_mounts
         self._declare_exposed_ports(container, kwargs)
@@ -684,7 +686,6 @@ class DockerDriver(driver.BaseDriver, driver.ContainerDriver,
             binds[resolv_conf] = {'bind': '/etc/resolv.conf',
                                   'ro': True}
             host_config['binds'] = binds
-            kwargs['volumes'] = [b['bind'] for b in binds.values()]
         healthcheck = _healthcheck(container)
         if healthcheck:
             kwargs['healthcheck'] = healthcheck
@@ -3273,7 +3274,6 @@ class DockerDriver(driver.BaseDriver, driver.ContainerDriver,
             host_config['privileged'] = container.privileged
             self._apply_security_context(container, kwargs, host_config)
             host_config['binds'] = binds
-            kwargs['volumes'] = [b['bind'] for b in binds.values()]
             host_config['network_mode'] = 'container:%s' % capsule.container_id
             # TODO(hongbin): Uncomment this after docker-py add support for
             # container mode for pid namespace.

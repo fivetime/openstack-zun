@@ -620,6 +620,13 @@ def apply_container(config, started_with):
             entry for entry in (config.get('Env') or [])
             if entry.partition('=')[0] not in given
         ] + ['%s=%s' % pair for pair in given.items()]
+    if started_with.get('labels'):
+        config['Labels'] = dict(config.get('Labels') or {},
+                                **started_with['labels'])
+    if started_with.get('exposed_ports'):
+        config['ExposedPorts'] = dict(
+            config.get('ExposedPorts') or {},
+            **{port: {} for port in started_with['exposed_ports']})
     for field, key in (('workdir', 'WorkingDir'), ('user', 'User')):
         if started_with.get(field):
             config[key] = started_with[field]

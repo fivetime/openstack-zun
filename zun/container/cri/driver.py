@@ -5289,6 +5289,11 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
             given['environment'] = {
                 str(k): str(v) for k, v in container.environment.items()
                 if v is not None}
+        if container.labels:
+            given['labels'] = {str(k): str(v)
+                               for k, v in container.labels.items()}
+        if container.exposed_ports:
+            given['exposed_ports'] = [str(p) for p in container.exposed_ports]
         if container.workdir:
             given['workdir'] = str(container.workdir)
         if container.user:

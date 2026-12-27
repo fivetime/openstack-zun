@@ -455,7 +455,11 @@ gVisor 16.2–16.6 s vs kata 18.3–19.4 s(同一条 zun 路径、各 3 次)。
   另外 commit 到已在用的名字改为移动该名字(与 docker 一致),以前报 `already exists`,推送失败后重试必然失败。
   ③**CRI 的 commit 返回镜像 ID,并保留容器的启动配置**:以前返回名字,网关把 `名字:1` 按冒号切开,podman 收到 `1` 当 ID,报
   `decoding stream`(rc=125,镜像其实已推上去)。现在返回 `{'Id': 清单摘要}`;新镜像带上容器的 Cmd/Entrypoint/Env/WorkingDir/User 和创建时间,
-  与 dockerd 一致。每次 commit 的摘要因此都不同,网关据此判断新内容是否已推到。
+  与 dockerd 一致。每次 commit 的摘要因此都不同,网关据此判断新内容是否已推到。标签和声明的端口同样保留。
+  ④**Docker 驱动不再把挂载路径登记成容器的 `Volumes`**:以前创建时除了 `HostConfig.Binds` 还传了 `volumes`,其中有 Zun 自己挂的
+  `/etc/resolv.conf`。commit 时 dockerd 把它们写成镜像的卷,而 containerd 按镜像卷处理时要求源是目录,于是从 Docker 节点 commit 的镜像
+  在 CRI 节点上必定起不来(`taking runtime copy of volume: source …/etc/resolv.conf is not directory`;生产 openstack-test 发现)。
+  原生 `docker run -v` 也不登记。⚠️ 之前 commit 出来的镜像里已经有这个卷,仍会失败,要重新 commit。
 - **`stats` 的 CPU 必须采两次**。运行时给的是累计纳秒计数器。BLOCK/NET I/O 运行时
   不记,报 `-/-` 而不是 0——0 读起来是"空闲",不是"没人量过"。
 

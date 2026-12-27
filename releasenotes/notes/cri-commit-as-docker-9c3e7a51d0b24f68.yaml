@@ -3,5 +3,10 @@ fixes:
   - |
     CRI driver: a commit answers the id of the image instead of its name. The
     image keeps what the container was started with (command, entrypoint,
-    environment, working directory, user) and says when it was made, as an
+    environment, working directory, user, labels, exposed ports) and says when it was made, as an
     image of docker's commit does.
+  - |
+    Docker driver: what is mounted into a container is no longer declared as
+    volumes of its config as well. A commit made them volumes of the image,
+    ``/etc/resolv.conf`` among them, and a host of the CRI driver could not
+    start such an image. An image committed before has to be committed again.
