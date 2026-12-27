@@ -49,7 +49,8 @@ class RemadeFromItsImageTest(base.TestCase):
         self.driver.image_stub = mock.Mock()
         self.driver.image_stub.ImageStatus.return_value.image.id = IMAGE
         self.container = objects.Container(
-            uuid=uuidutils.generate_uuid(), container_id='old-id', name='c', image='repo/app:1',
+            uuid=uuidutils.generate_uuid(), container_id='old-id',
+            name='c', image='repo/app:1',
             runtime='kata', disk=10, status_reason=None)
         self.configs = []
         self.pull = self._stub('_pull_image', return_value='pulled')
