@@ -706,3 +706,18 @@ user documentation.
   mean what they do without it; ``follow``, and ``stdout`` or ``stderr``
   set to false, are refused with it. Left out, the answer is the one text
   it has always been, at this version as at any other.
+
+1.79
+----
+
+  The ``spec`` of a capsule takes two more fields of a pod's.
+
+  ``hostAliases``: ``[{"ip": <address>, "hostnames": [<name>, ...]}, ...]``,
+  written to the ``/etc/hosts`` of its containers. At most 1024 names, of
+  60000 bytes together with their addresses.
+
+  ``dnsConfig``: ``{"options": [{"name": "ndots", "value": "5"}, {"name":
+  "edns0"}]}``, the options of its resolver. At most 32; a ``value`` is a
+  number and may be left out. Any other key of ``dnsConfig`` is refused.
+
+  Both were ignored before. An older version refuses them.

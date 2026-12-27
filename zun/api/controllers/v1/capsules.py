@@ -12,6 +12,7 @@
 #    License for the specific language governing permissions and limitations
 #    under the License.
 
+import ipaddress
 import math
 import posixpath
 import re
@@ -65,6 +66,12 @@ def check_policy_on_capsule(capsule, action):
     context = pecan.request.context
     policy.enforce(context, action, capsule, action=action)
 
+
+# A name in a pod's hostAliases, as the node's hosts file takes it.
+HOST_ALIAS = re.compile(r'^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?\Z')
+# A pod may have any number. The record's column holds 64 KiB.
+MAX_HOST_ALIASES = 1024
+MAX_HOST_ALIASES_SIZE = 60000
 
 # What a capsule's spec.hostname may be. Dots are in because a pod's name may
 # hold them and a pod's hostname is its name. 63 is the kernel's limit, and the
@@ -317,6 +324,51 @@ class CapsuleController(base.Controller):
             spec['registry_id'] = found[ident]
 
     @staticmethod
+    def _extra_hosts(spec):
+        """A pod's hostAliases as the entries of extra_hosts, name:address.
+
+        Checked here, as the node writes them into a file: there, a wrong
+        one is a capsule that died after it was accepted.
+        """
+        if 'hostAliases' not in spec:
+            return None
+        api_utils.version_check('hostAliases', '1.79')
+        entries = []
+        for alias in spec['hostAliases'] or []:
+            try:
+                # Without a zone: it names an interface, and is any text.
+                if '%' in alias['ip']:
+                    raise ValueError(alias['ip'])
+                address = ipaddress.ip_address(alias['ip'])
+            except ValueError:
+                raise exception.InvalidValue(_(
+                    'spec.hostAliases: %s is not an IP address.')
+                    % alias['ip'])
+            for name in alias['hostnames']:
+                if not HOST_ALIAS.match(name):
+                    raise exception.InvalidValue(_(
+                        'spec.hostAliases: %s is not a host name.') % name)
+                entries.append('%s:%s' % (name, address))
+        if (len(entries) > MAX_HOST_ALIASES or
+                len(jsonutils.dumps(entries)) > MAX_HOST_ALIASES_SIZE):
+            raise exception.InvalidValue(_(
+                'spec.hostAliases: at most %(count)d names, of %(size)d bytes '
+                'with their addresses.') % {
+                    'count': MAX_HOST_ALIASES, 'size': MAX_HOST_ALIASES_SIZE})
+        return entries or None
+
+    @staticmethod
+    def _dns_options(spec):
+        """A pod's dnsConfig.options as resolv.conf has them, name:value."""
+        if 'dnsConfig' not in spec:
+            return None
+        api_utils.version_check('dnsConfig', '1.79')
+        options = (spec['dnsConfig'] or {}).get('options') or []
+        return [option['name'] + (':' + option['value']
+                                  if option.get('value') else '')
+                for option in options] or None
+
+    @staticmethod
     def _check_empty_dirs(volumes_spec):
         """Refuse an emptyDir larger than any that is made.
 
@@ -459,6 +511,9 @@ class CapsuleController(base.Controller):
                 "digits, hyphens and dots, starting and ending with a letter "
                 "or digit") % hostname)
 
+        extra_hosts = self._extra_hosts(spec_content)
+        dns_options = self._dns_options(spec_content)
+
         new_capsule = objects.Capsule(context, **capsule_dict)
         new_capsule.project_id = context.project_id
         new_capsule.user_id = context.user_id
@@ -513,6 +568,8 @@ class CapsuleController(base.Controller):
 
         if hostname:
             new_capsule.hostname = hostname
+        new_capsule.extra_hosts = extra_hosts
+        new_capsule.dns_options = dns_options
 
         if metadata_info:
             new_capsule.name = metadata_info.get('name', None)

@@ -1,0 +1,10 @@
+---
+features:
+  - |
+    API 1.79: the spec of a capsule takes ``hostAliases`` and
+    ``dnsConfig.options``, written as a pod writes them. Both were ignored
+    without a word.
+upgrade:
+  - |
+    A capsule whose spec has ``hostAliases`` or ``dnsConfig`` is refused below
+    API version 1.79, where it was created without them.

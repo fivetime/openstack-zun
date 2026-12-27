@@ -1835,6 +1835,15 @@ Zun→Kata direct-volume 通道,见 DESIGN §8.2 P3)。
 
 **测试床**(按 Portainer 的方式,create + start 直接走 API、不发 wait;同别名 8 个自动删除容器):改前 Docker 驱动的 3 个比 CRI 的晚 20 秒撤地址,改后 0–4 秒。回归:普通容器 stop/start/restart/rm、带退出码的 `run --rm`、自己退出的非自动删除容器保持 exited 可删,都正常;两台 compute 日志无 Traceback。
 
+### 2026-12-27 胶囊的 hostAliases 和 dnsConfig.options(API 1.79)
+
+**现象**(测试床,kubezun):Pod 的 `hostAliases` 没进 `/etc/hosts`,DNS 选项没进 `/etc/resolv.conf`,都没有报错。驱动和数据库列早就有(1.53 给普通容器加的 `extra_hosts`、`dns_options`),只差胶囊模板没读。
+
+**改法**(只改 zun-api,无迁移,无对象版本变化):
+- `spec.hostAliases: [{"ip", "hostnames": [...]}]` 展开成 `extra_hosts` 的"名字:地址"。`k8s` 没有上限,这里最多 1024 个名字、JSON 后 60000 字节(列是 TEXT,64 KiB)。IP 和名字在 API 就校验:节点把它们写进 hosts 文件,到那时才报错就是一个已接受却起不来的胶囊。带 `%zone` 的 IPv6 拒绝(Python 接受任意文本的 zone,包括换行)。
+- `spec.dnsConfig: {"options": [{"name", "value"}]}` 成为 `dns_options` 的 `ndots:5`、`edns0`,最多 32 项。`dnsConfig` 的其他键(`nameservers`、`searches`)拒绝:resolver 和搜索域仍由两个 annotation 给,静默忽略会让人以为生效了。
+- 低于 1.79 带这两个键就拒绝(以前静默忽略)。
+
 ## 八、验证
 
 改了 capsule schema / driver 加载 / CRI 版本,需要证明 API 契约没破:

@@ -978,6 +978,54 @@ capsule_init_containers_list['items']['properties']['restartPolicy'] = {
     'enum': ['Always'],
 }
 
+# 1.79 -- as a pod writes them. A key of dnsConfig that is not taken is
+# refused: ignored, it would be a resolver the capsule is thought to have.
+capsule_host_aliases = {
+    'type': ['array', 'null'],
+    'items': {
+        'type': 'object',
+        'properties': {
+            'ip': {'type': 'string', 'minLength': 2, 'maxLength': 45},
+            'hostnames': {
+                'type': 'array',
+                'minItems': 1,
+                'items': {'type': 'string', 'minLength': 1,
+                          'maxLength': 253},
+            },
+        },
+        'additionalProperties': False,
+        'required': ['ip', 'hostnames'],
+    },
+}
+
+capsule_dns_config = {
+    'type': ['object', 'null'],
+    'properties': {
+        'options': {
+            'type': ['array', 'null'],
+            'maxItems': 32,
+            'items': {
+                'type': 'object',
+                'properties': {
+                    'name': {
+                        'type': 'string',
+                        'maxLength': 64,
+                        'pattern': r'^[A-Za-z0-9_-]+\Z',
+                    },
+                    'value': {
+                        'type': ['string', 'null'],
+                        'maxLength': 10,
+                        'pattern': r'^[0-9]+\Z',
+                    },
+                },
+                'additionalProperties': False,
+                'required': ['name'],
+            },
+        },
+    },
+    'additionalProperties': False,
+}
+
 capsule_spec = {
     'type': ['object'],
     "properties": {
@@ -987,6 +1035,8 @@ capsule_spec = {
         "initContainers": capsule_init_containers_list,
         "volumes": capsule_volumes_list,
         "restartPolicy": capsule_restart_policy,
+        "hostAliases": capsule_host_aliases,
+        "dnsConfig": capsule_dns_config,
     },
     "additionalProperties": True,
     "required": ['containers']

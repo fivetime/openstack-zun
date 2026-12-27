@@ -22,6 +22,7 @@ from zun.common import consts
 from zun.common import exception
 from zun.common import policies
 import zun.conf
+from zun.container.cri import hostsfile
 from zun.db import api as db_api
 from zun import objects
 from zun.tests.unit.api import base as api_base
@@ -113,6 +114,87 @@ class TestCapsuleController(api_base.FunctionalTest):
             response = self._post_with_hostname(bad)
             self.assertEqual(400, response.status_int, bad)
         self.assertFalse(mock_create.called)
+
+    def _post_spec(self, version='1.79', **spec):
+        return self.post('/v1/capsules/', params=json.dumps({
+            'template': {
+                'kind': 'capsule', 'metadata': {'name': 'c'},
+                'spec': dict(spec, containers=[{'image': 'test'}])}}),
+            headers={'OpenStack-API-Version': 'container ' + version},
+            content_type='application/json', expect_errors=True)
+
+    @patch('zun.compute.api.API.container_create')
+    @patch('zun.network.neutron.NeutronAPI.get_available_network')
+    def test_a_capsule_s_host_aliases_and_dns_options_are_kept(
+            self, mock_network, mock_create):
+        response = self._post_spec(
+            hostAliases=[
+                {'ip': '192.0.2.7', 'hostnames': ['alias.test', 'b.test']},
+                {'ip': '2001:db8::7', 'hostnames': ['six.test']}],
+            dnsConfig={'options': [{'name': 'ndots', 'value': '5'},
+                                   {'name': 'edns0'},
+                                   {'name': 'rotate', 'value': None}]})
+        self.assertEqual(202, response.status_int)
+        stored = objects.Capsule.get_by_uuid(self.context,
+                                             response.json['uuid'])
+        self.assertEqual(['alias.test:192.0.2.7', 'b.test:192.0.2.7',
+                          'six.test:2001:db8::7'], stored.extra_hosts)
+        self.assertEqual(['ndots:5', 'edns0', 'rotate'], stored.dns_options)
+        # What the node writes of it, whichever way the address is written.
+        self.assertEqual(
+            [('192.0.2.7', 'alias.test'), ('192.0.2.7', 'b.test'),
+             ('2001:db8::7', 'six.test')],
+            hostsfile.extra(stored.extra_hosts))
+
+    @patch('zun.compute.api.API.container_create')
+    @patch('zun.network.neutron.NeutronAPI.get_available_network')
+    def test_a_capsule_may_have_more_aliases_than_a_container(
+            self, mock_network, mock_create):
+        def aliases(count, name='n%d'):
+            return [{'ip': '192.0.2.7',
+                     'hostnames': [name % i for i in range(count)]}]
+
+        self.assertEqual(
+            202, self._post_spec(hostAliases=aliases(1024)).status_int)
+        for over in (aliases(1025), aliases(600, 'n%d.' + 'x' * 200)):
+            self.assertEqual(
+                400, self._post_spec(hostAliases=over).status_int)
+
+    @patch('zun.compute.api.API.container_create')
+    @patch('zun.network.neutron.NeutronAPI.get_available_network')
+    def test_a_capsule_s_wrong_aliases_and_options_are_refused(
+            self, mock_network, mock_create):
+        def alias(ip='192.0.2.7', *names):
+            return {'hostAliases': [{'ip': ip, 'hostnames': list(names)}]}
+
+        def options(*options):
+            return {'dnsConfig': {'options': list(options)}}
+
+        for bad in (alias('192.0.2', 'a'), alias('fe80::1%x\n1.1.1.1 b', 'a'),
+                    alias('192.0.2.7'), alias('192.0.2.7', 'a b'),
+                    alias('192.0.2.7', 'a\n'), alias('192.0.2.7', '-a'),
+                    alias('192.0.2.7', 'x' * 254),
+                    {'hostAliases': [{'hostnames': ['a']}]},
+                    {'hostAliases': {'ip': '192.0.2.7'}},
+                    options({'value': '5'}), options({'name': 'a b'}),
+                    options({'name': 'ndots\n'}),
+                    options({'name': 'ndots', 'value': '5\n'}),
+                    options({'name': 'ndots', 'value': 'x'}),
+                    options(*[{'name': 'edns0'}] * 33),
+                    # Not taken here, so not to be thought taken.
+                    {'dnsConfig': {'nameservers': ['192.0.2.1']}}):
+            self.assertEqual(400, self._post_spec(**bad).status_int, bad)
+        mock_create.assert_not_called()
+        self.assertEqual([], objects.Capsule.list(self.context))
+
+    @patch('zun.compute.api.API.container_create')
+    @patch('zun.network.neutron.NeutronAPI.get_available_network')
+    def test_aliases_and_dns_options_take_1_79(self, mock_network,
+                                               mock_create):
+        for field in ({'hostAliases': []}, {'dnsConfig': {}}):
+            self.assertEqual(202, self._post_spec(**field).status_int)
+            self.assertIn(self._post_spec('1.78', **field).status_int,
+                          (400, 406))
 
     def _post_sized(self, cpu, expect_errors=False):
         params = json.dumps({'template': {

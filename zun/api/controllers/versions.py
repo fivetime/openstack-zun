@@ -193,6 +193,8 @@ REST_API_VERSION_HISTORY = """REST API Version History:
              project, mounted in the container by its ID.
     * 1.78 - Attach as a stream to a container made without input, and
              read a container's logs with its two streams apart.
+    * 1.79 - Add hostAliases and dnsConfig to a capsule's spec: names for
+             its hosts file and options for its resolver.
 
     ⚠️ The fields this fork adds are served to every caller rather than
     gated on the requested version: a client asking for 1.40 still receives
@@ -201,11 +203,11 @@ REST_API_VERSION_HISTORY = """REST API Version History:
     this list needs; they are not a promise that an older version behaves
     as it did before the field existed. Anything that must not change
     shape under an old client has to be gated where it is served, and of
-    these only 1.74 and 1.75 are.
+    these only 1.74, 1.75 and 1.79 are.
 """
 
 BASE_VER = '1.1'
-CURRENT_MAX_VER = '1.78'
+CURRENT_MAX_VER = '1.79'
 
 
 class Version(object):
