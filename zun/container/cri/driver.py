@@ -29,6 +29,7 @@ import json
 import posixpath
 import shlex
 import signal
+import stat as stat_lib
 import sys
 import tarfile
 from oslo_concurrency import lockutils
@@ -355,6 +356,13 @@ def _exec_conflict(container_id):
     # as one, it is not logged with its stack and comes back as a 409.
     return exception.Conflict(_(
         'Container %s is not running') % container_id)
+
+
+#: What a file is, in the bits docker's stat of a path says it with.
+_GO_TYPE_BITS = {stat_lib.S_IFDIR: 1 << 31, stat_lib.S_IFLNK: 1 << 27,
+                 stat_lib.S_IFIFO: 1 << 25, stat_lib.S_IFSOCK: 1 << 24,
+                 stat_lib.S_IFBLK: 1 << 26,
+                 stat_lib.S_IFCHR: 1 << 26 | 1 << 21}
 
 
 def _copy_needs_it_running(copy):
@@ -5485,7 +5493,7 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
         return posixpath.dirname(cleaned) or '/', posixpath.basename(cleaned)
 
     @_copy_needs_it_running
-    def get_archive(self, context, container, path):
+    def get_archive(self, context, container, path, stat_only=False):
         """`docker cp` reading, as a tar stream plus what docker calls stat.
 
         Bounded by what one synchronous exec can hand back in a single
@@ -5495,10 +5503,22 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
         """
         directory, name = self._split_path(path)
         stat = self._stat_in_container(container, path)
-        exit_code, out, err = self._exec_in_container(
-            container.container_id,
-            ['tar', '-cf', '-', '-C', directory, name],
-            CONF.cri_archive_timeout)
+        if stat_only:
+            return b'', stat
+        limit = CONF.compute.archive_max_mb
+        try:
+            exit_code, out, err = self._exec_in_container(
+                container.container_id,
+                ['tar', '-cf', '-', '-C', directory, name],
+                CONF.cri_archive_timeout)
+        except grpc.RpcError as e:
+            if e.code() != grpc.StatusCode.RESOURCE_EXHAUSTED:
+                raise
+            # The runtime keeps the first 16 MiB a command writes and
+            # then cannot send them: its reply may be no larger.
+            exit_code, out = None, None
+        if out is None or len(out) > limit * units.Mi:
+            raise exception.ArchiveTooLarge(path=path, limit=limit)
         if exit_code != 0:
             raise exception.Invalid(_('Could not read %(path)s: %(err)s')
                                     % {'path': path,
@@ -5520,10 +5540,16 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
         link = ''
         if len(fields) > 3 and '->' in fields[3]:
             link = fields[3].split('->', 1)[1].strip().strip("'")
+        mode = int(mode, 16)
         return {'name': posixpath.basename(path.rstrip('/')) or '/',
                 'size': int(size),
-                'mode': int(mode, 16),
-                'mtime': mtime,
+                # As docker writes a mode: the permission bits, and what
+                # the file is in bits of its own.
+                'mode': (mode & 0o777) | _GO_TYPE_BITS.get(
+                    stat_lib.S_IFMT(mode), 0),
+                'mtime': datetime.datetime.fromtimestamp(
+                    int(mtime), datetime.timezone.utc).strftime(
+                        '%Y-%m-%dT%H:%M:%SZ'),
                 'linkTarget': link}
 
     #: How much of the archive travels in one exec. The chunk rides in

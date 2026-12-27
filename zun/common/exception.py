@@ -334,6 +334,12 @@ class Invalid(ZunException):
     code = 400
 
 
+class ArchiveTooLarge(Invalid):
+    message = _("What is at %(path)s is larger than the %(limit)s MiB an "
+                "archive of it may be here.")
+    code = 413
+
+
 class InvalidValue(Invalid):
     message = _("Received value '%(value)s' is invalid for type %(type)s.")
 

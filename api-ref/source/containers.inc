@@ -910,7 +910,8 @@ Get archive from  a container
 
 .. rest_method:: GET /v1/containers/{container_ident}/get_archive
 
-Get a tar archive of a resource in the filesystem of a container.
+Get a tar archive of a resource in the filesystem of a container. An archive
+larger than the deployment allows is refused with 413.
 
 Response Codes
 --------------
@@ -933,6 +934,7 @@ Request
 
   - container_ident: container_ident
   - source_path: source_path
+  - stat_only: stat_only
 
 Response
 --------

@@ -114,7 +114,7 @@ class ArchiveThroughTarTest(base.TestCase):
             stat = self.driver._stat_in_container(self.container, '/x')
 
         self.assertEqual(12, stat['size'])
-        self.assertEqual(0o100644, stat['mode'])
+        self.assertEqual(0o644, stat['mode'])
         self.assertEqual('x', stat['name'])
 
     def test_a_missing_path_is_refused_rather_than_guessed(self):

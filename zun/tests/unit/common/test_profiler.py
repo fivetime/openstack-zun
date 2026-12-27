@@ -39,8 +39,11 @@ class TestProfiler(base.TestCase):
         for clsname in classes:
             # give the metaclass and trace_cls() decorator a chance to patch
             # methods of the classes above
-            importlib.reload(
-                importutils.import_module(clsname.rsplit('.', 1)[0]))
+            module = importutils.import_module(clsname.rsplit('.', 1)[0])
+            # Put back afterwards: what other tests in this process have
+            # imported, and patch, are the classes of before.
+            self.addCleanup(module.__dict__.update, dict(module.__dict__))
+            importlib.reload(module)
             cls = importutils.import_class(clsname)
 
             for attr, obj in cls.__dict__.items():

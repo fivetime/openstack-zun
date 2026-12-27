@@ -1659,7 +1659,7 @@ class ContainersController(base.Controller):
         kwargs['encode_data'] = False
         return self._get_archive(container_ident, **kwargs)
 
-    @base.Controller.api_version("1.25")  # noqa
+    @base.Controller.api_version("1.25", "1.79")  # noqa
     @pecan.expose('json')
     @exception.wrap_pecan_controller_exception
     def get_archive(self, container_ident, **kwargs):  # noqa
@@ -1672,6 +1672,23 @@ class ContainersController(base.Controller):
         kwargs['encode_data'] = True
         return self._get_archive(container_ident, **kwargs)
 
+    @base.Controller.api_version("1.80")  # noqa
+    @pecan.expose('json')
+    @exception.wrap_pecan_controller_exception
+    def get_archive(self, container_ident, **kwargs):  # noqa
+        """Retrieve a file/folder from a container
+
+        :param container_ident: UUID or Name of a container.
+        :param stat_only: only what is at the path, and none of it.
+        """
+        kwargs['encode_data'] = True
+        try:
+            kwargs['stat_only'] = strutils.bool_from_string(
+                kwargs.get('stat_only', False), strict=True)
+        except ValueError as exc:
+            raise exception.InvalidValue(str(exc))
+        return self._get_archive(container_ident, **kwargs)
+
     def _get_archive(self, container_ident, **kwargs):
         container = api_utils.get_resource('Container', container_ident)
         check_policy_on_container(container.as_dict(), "container:get_archive")
@@ -1681,8 +1698,10 @@ class ContainersController(base.Controller):
                   {'uuid': container.uuid, 'path': kwargs['path']})
         context = pecan.request.context
         compute_api = pecan.request.compute_api
+        extra = {'stat_only': True} if kwargs.get('stat_only') is True else {}
         data, stat = compute_api.container_get_archive(
-            context, container, kwargs['path'], kwargs['encode_data'])
+            context, container, kwargs['path'], kwargs['encode_data'],
+            **extra)
         return {"data": data, "stat": stat}
 
     @base.Controller.api_version("1.1", "1.24")

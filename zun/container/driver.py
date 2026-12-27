@@ -788,7 +788,7 @@ class ContainerDriver(object):
         """Display the running processes inside the container."""
         raise NotImplementedError()
 
-    def get_archive(self, context, container, path):
+    def get_archive(self, context, container, path, stat_only=False):
         """Copy resource from a container."""
         raise NotImplementedError()
 

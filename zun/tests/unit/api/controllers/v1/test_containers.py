@@ -2468,6 +2468,30 @@ class TestContainerController(api_base.FunctionalTest):
         container_get_archive.assert_called_once_with(
             mock.ANY, test_container_obj, cmd['path'], mock.ANY)
 
+    @patch('zun.common.utils.validate_container_state')
+    @patch('zun.compute.api.API.container_get_archive')
+    @patch('zun.objects.Container.get_by_uuid')
+    def test_get_archive_stat_only(self, mock_get_by_uuid,
+                                   container_get_archive, mock_validate):
+        container_get_archive.return_value = ("", {})
+        test_container_obj = objects.Container(self.context,
+                                               **utils.get_test_container())
+        mock_get_by_uuid.return_value = test_container_obj
+        url = '/v1/containers/%s/get_archive/' % test_container_obj.uuid
+        cmd = {'path': '/f', 'stat_only': 'true'}
+        headers = {'OpenStack-API-Version': 'container 1.80'}
+        self.get(url, cmd, headers=headers)
+        container_get_archive.assert_called_once_with(
+            mock.ANY, test_container_obj, '/f', True, stat_only=True)
+
+        container_get_archive.reset_mock()
+        self.get(url, {'path': '/f'})
+        container_get_archive.assert_called_once_with(
+            mock.ANY, test_container_obj, '/f', True)
+        with self.assertRaisesRegex(AppError, '400'):
+            self.get(url, {'path': '/f', 'stat_only': 'perhaps'},
+                     headers=headers)
+
     def test_get_archive_by_uuid_invalid_state(self):
         uuid = uuidutils.generate_uuid()
         test_object = utils.create_test_container(context=self.context,

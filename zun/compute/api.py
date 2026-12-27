@@ -357,8 +357,9 @@ class API(object):
     def container_top(self, context, container, *args):
         return self.rpcapi.container_top(context, container, *args)
 
-    def container_get_archive(self, context, container, *args):
-        return self.rpcapi.container_get_archive(context, container, *args)
+    def container_get_archive(self, context, container, *args, **kwargs):
+        return self.rpcapi.container_get_archive(context, container, *args,
+                                                 **kwargs)
 
     def add_security_group(self, context, container, *args):
         self._record_action_start(context, container,

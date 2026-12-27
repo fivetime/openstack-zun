@@ -283,6 +283,26 @@ def _stop_with_signal(docker, container_id, timeout, signal):
     docker._raise_for_status(res)
 
 
+def _read_archive(stream, path):
+    """The archive docker sends, up to what one may be.
+
+    Counted as it is read and left there: this process has the node's
+    memory, and a directory in a container may be larger than that.
+    """
+    limit = CONF.compute.archive_max_mb * units.Mi
+    pieces = (stream if isinstance(stream, types.GeneratorType)
+              else iter(lambda: stream.read(units.Mi), b''))
+    held, size = [], 0
+    for piece in pieces:
+        size += len(piece)
+        if size > limit:
+            stream.close()
+            raise exception.ArchiveTooLarge(
+                path=path, limit=CONF.compute.archive_max_mb)
+        held.append(piece)
+    return b''.join(held)
+
+
 def _put_archive_with(docker, container_id, path, data, copy_uidgid,
                       no_overwrite_dir_non_dir):
     """put_archive with docker's two options, which docker-py cannot send.
@@ -2879,17 +2899,17 @@ class DockerDriver(driver.BaseDriver, driver.ContainerDriver,
 
     @check_container_id
     @wrap_docker_error
-    def get_archive(self, context, container, path):
+    def get_archive(self, context, container, path, stat_only=False):
         self._refuse_archive_on_passed_volume(context, container, path)
         with docker_utils.docker_client() as docker:
             try:
                 stream, stat = docker.get_archive(
                     container.container_id, path)
-                if isinstance(stream, types.GeneratorType):
-                    filedata = ''.encode("latin-1").join(stream)
-                else:
-                    filedata = stream.read()
-                return filedata, stat
+                if stat_only:
+                    # It comes in a header, before any of the archive.
+                    stream.close()
+                    return b'', stat
+                return _read_archive(stream, path), stat
             except errors.APIError as api_error:
                 if is_not_found(api_error):
                     raise exception.Invalid(_("%s") % str(api_error))

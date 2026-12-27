@@ -2392,11 +2392,14 @@ class Manager(periodic_task.PeriodicTasks):
 
     @messaging.expected_exceptions(exception.Conflict, exception.Invalid)
     @translate_exception
-    def container_get_archive(self, context, container, path, encode_data):
+    def container_get_archive(self, context, container, path, encode_data,
+                              stat_only=False):
         LOG.debug('Copying resource from the container: %s', container.uuid)
         try:
             # NOTE(hongbin): capsule shouldn't reach here
-            filedata, stat = self.driver.get_archive(context, container, path)
+            extra = {'stat_only': True} if stat_only else {}
+            filedata, stat = self.driver.get_archive(context, container, path,
+                                                     **extra)
             if encode_data:
                 filedata = utils.encode_file_data(filedata)
             return filedata, stat

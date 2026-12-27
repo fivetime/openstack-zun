@@ -1848,6 +1848,25 @@ Zun→Kata direct-volume 通道,见 DESIGN §8.2 P3)。
 - `spec.dnsConfig: {"options": [{"name", "value"}]}` 成为 `dns_options` 的 `ndots:5`、`edns0`,最多 32 项。`dnsConfig` 的其他键(`nameservers`、`searches`)拒绝:resolver 和搜索域仍由两个 annotation 给,静默忽略会让人以为生效了。
 - 低于 1.79 带这两个键就拒绝(以前静默忽略)。
 
+### 2026-12-27 `get_archive` 有上限,并能只问路径上是什么(API 1.80)
+
+**现象**(生产,openstack-test 和 portainer-test):`docker cp` 拷出约 12 MB 以上必定失败,多数等满 60 秒 RPC 超时。`podman cp` 拷入 300 MB 失败,实际失败的是拷入前查看目标目录的请求。
+
+**原因**:
+- 整个归档放进一条 RPC 回复,base64 后超过 RabbitMQ 的 `max_message_size`(16 MiB),回复发不出去,调用方只能等超时。CRI 节点还有一处:containerd 的 ExecSync 回复同样最多 16 MiB,报 `RESOURCE_EXHAUSTED`,到 API 是 500。
+- Docker 驱动先把整个归档读进 zun-compute 的内存再发。zun-compute 没有内存上限,**租户拷一个大目录就能耗尽宿主机内存**。
+- 客户端每次拷贝前的 HEAD 也走同一条路,为了看一个目录的属性把里面的文件全读一遍。
+
+**改法**:
+- `[compute] archive_max_mb`(默认也是最大 11):边读边数,超过就停止并关闭对 dockerd 的读取,回 413(`ArchiveTooLarge`)。更大的由调用方用流式 exec 在容器里跑 tar。所有 API 版本都生效。
+- 1.80 `stat_only=true`:只回 `stat`,不读内容。
+- CRI 驱动的 `stat` 改成 docker 的写法(文件类型用 Go 的位,时间用 RFC3339),原来是裸的 st_mode 和秒数。
+- 创建时某个字段超过数据库列(例如环境变量 64 KiB)回 400 并写明是哪个字段,原来是 500。
+
+无数据库迁移、无对象版本变化。API 要在 compute 之后或同时换:新 API 把 `stat_only` 发给旧 compute 会失败,只影响滚动那几分钟里的 `docker cp`。
+
+**测试床**(node-04 CRI、node-06 Docker,配合网关):1–60 MB 文件、104 MB 目录拷出校验一致;1.2 GB 目录 88 秒,大小正确,zun-compute 内存只涨约 12 MB。
+
 ## 八、验证
 
 改了 capsule schema / driver 加载 / CRI 版本,需要证明 API 契约没破:

@@ -721,3 +721,13 @@ user documentation.
   number and may be left out. Any other key of ``dnsConfig`` is refused.
 
   Both were ignored before. An older version refuses them.
+
+1.80
+----
+
+  ``GET /v1/containers/<id>/get_archive`` takes ``stat_only=true``: ``stat``
+  is what is at the path and ``data`` is empty. Nothing of it is read, however
+  large.
+
+  At every version, an archive larger than ``[compute] archive_max_mb`` is
+  refused with 413. It was a 500 or a 504 before, after it had been read whole.

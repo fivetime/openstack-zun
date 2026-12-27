@@ -15,6 +15,7 @@
 """SQLAlchemy storage backend."""
 
 import hashlib
+import re
 import threading
 
 from oslo_db import api as oslo_db_api
@@ -44,6 +45,9 @@ profiler_sqlalchemy = importutils.try_import('osprofiler.sqlalchemy')
 CONF = zun.conf.CONF
 
 _CONTEXT = threading.local()
+
+#: What the database says of a value its column cannot hold.
+_TOO_LONG = re.compile(r"Data too long for column '(\w+)'")
 
 #: What update_container reports a container held before the write.
 _PREVIOUS_FIELDS = ('status', 'task_state', 'container_id', 'exit_code',
@@ -472,6 +476,13 @@ class Connection(object):
             except db_exc.DBDuplicateEntry:
                 raise exception.ContainerAlreadyExists(field='UUID',
                                                        value=values['uuid'])
+            except db_exc.DBDataError as exc:
+                too_long = _TOO_LONG.search(str(exc))
+                if not too_long:
+                    raise
+                raise exception.Invalid(_(
+                    'The %s of the container is larger than can be kept: '
+                    'at most 64 KiB, written as JSON') % too_long.group(1))
             return container
 
     def get_container_by_uuid(self, context, container_type, container_uuid):

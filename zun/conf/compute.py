@@ -242,6 +242,19 @@ Possible values:
              '(RabbitMQ\'s max_message_size, 16 MiB by default). Exec '
              'output is a channel for a command\'s result, not for files: '
              'copy files with the archive API.'),
+    cfg.IntOpt(
+        'archive_max_mb',
+        default=11,
+        min=1,
+        max=11,
+        help='Largest archive, in MiB, get_archive reads out of a container. '
+             'A larger one is refused with 413 as soon as that much has been '
+             'read. The archive is held by the compute node and the API '
+             'worker and travels in one RPC reply, in base64, which has to '
+             'fit in one message of the RPC broker (RabbitMQ\'s '
+             'max_message_size, 16 MiB by default) -- hence the most this '
+             'may be. More than that is streamed: tar run in the container '
+             'with execute and stream=true.'),
 ]
 
 service_opts = [

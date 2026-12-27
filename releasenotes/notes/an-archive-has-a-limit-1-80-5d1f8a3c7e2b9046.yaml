@@ -1,0 +1,20 @@
+---
+features:
+  - |
+    API 1.80: ``get_archive`` takes ``stat_only=true`` and answers what is at
+    the path without reading it.
+security:
+  - |
+    ``get_archive`` on a Docker host read the whole archive into the memory of
+    ``zun-compute``, however large, so one request could take the memory of the
+    node. It reads at most ``[compute] archive_max_mb`` now, and answers 413.
+fixes:
+  - |
+    An archive larger than one message of the RPC broker carries is refused
+    with 413. The caller got a 504 after the RPC timeout, or a 500.
+  - |
+    A container whose environment, or another of its fields, is larger than the
+    database keeps is refused with 400 and the name of the field. It was a 500.
+  - |
+    ``stat`` of ``get_archive`` on a CRI host is in the form Docker answers it:
+    the file type in the bits Docker uses, and the time as a date.

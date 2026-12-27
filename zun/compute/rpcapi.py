@@ -224,10 +224,12 @@ class API(rpc_service.API):
                           container=container, ps_args=ps_args)
 
     @check_container_host
-    def container_get_archive(self, context, container, path, encode_data):
+    def container_get_archive(self, context, container, path, encode_data,
+                              stat_only=False):
+        extra = {'stat_only': True} if stat_only else {}
         return self._call(container.host, 'container_get_archive',
                           container=container, path=path,
-                          encode_data=encode_data)
+                          encode_data=encode_data, **extra)
 
     @check_container_host
     def container_put_archive(self, context, container, path, data,

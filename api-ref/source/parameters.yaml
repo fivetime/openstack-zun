@@ -341,6 +341,13 @@ source_path:
   in: query
   required: true
   type: string
+stat_only:
+  description: |
+    Whether to answer only what is at the path, in ``stat``, and none of it.
+  in: query
+  required: false
+  type: boolean
+  min_version: 1.80
 status_query:
   description: |
     Filters the response by the current state of the container.
