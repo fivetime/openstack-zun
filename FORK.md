@@ -436,8 +436,8 @@ gVisor 16.2–16.6 s vs kata 18.3–19.4 s(同一条 zun 路径、各 3 次)。
   之前每次都按标签去仓库查:标签被删或仓库不通就起不来;标签指向新镜像时会悄悄换成新镜像,写过的内容也丢了(大小变了搬不过去),
   测试床 04 上三种情况都重现过,改后都正常。胶囊成员不变,仍按拉取策略来。②部署上 zun-compute 必须能写 containerd 的快照目录
   (`<cri_root_dir>/io.containerd.snapshotter.v1.<名>`):生产 chart 把它只读挂载,搬运一直失败(`Read-only file system`),
-  每次停止再启动都丢可写层;commit 的工作目录也在那下面。生产 12-27 已加 erofs 的可写挂载;
-  用 overlayfs 的运行时还要同样挂 `io.containerd.snapshotter.v1.overlayfs`。
+  每次停止再启动都丢可写层;commit 的工作目录也在那下面。生产 12-27 已把 erofs 和 overlayfs
+  两个快照目录都加成可写挂载(rev 210,镜像 `6f59f38e`),四台 worker 验收通过。
   **同日在生产 zun-worker4 验收时又查出两处(测试床的条件不同,没有暴露)**:
   ③**快照器按容器问,不按节点问**:`ContainerStatus(verbose)` 的 `info.snapshotter`。worker4 上 kata-qemu 是 erofs、
   kata-clh 和 kata-dragonball 是默认的 overlayfs,以前一律按 `container_runtime` 去找,后两种找不到快照,停止再启动就丢文件,commit 也一样。
