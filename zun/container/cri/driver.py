@@ -3347,7 +3347,7 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
         exec_id = (uuidutils.generate_uuid(dashed=False)
                    + uuidutils.generate_uuid(dashed=False))
         return {'kind': 'cri', 'url': url, 'exec_id': exec_id,
-                'size_key': exec_id,
+                'size_key': exec_id, 'tty': True,
                 # Where the proxy reads the size through zun-stream-gate.
                 'permit': gate_permit.seal(
                     {'may': ['size'], 'size_key': exec_id})}

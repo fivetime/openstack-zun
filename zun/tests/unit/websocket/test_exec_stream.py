@@ -199,6 +199,14 @@ class TestCriStream(base.TestCase):
         self.assertEqual(bytes((channel.CLOSE, 0)),
                          stream._stdin.get_nowait())
 
+    def test_the_end_of_input_of_a_command_s_terminal_is_kept(self):
+        stream = self._stream(channel.V5)
+        stream.target['tty'] = True
+
+        self.assertTrue(stream._from_client(bytes((channel.CLOSE, 0))))
+
+        self.assertTrue(stream._stdin.empty())
+
     def test_the_end_of_input_of_an_attached_terminal_is_kept(self):
         # Told, the runtime lets go of the output with the input.
         for tty in (True, False):

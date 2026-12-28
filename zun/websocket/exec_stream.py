@@ -410,6 +410,12 @@ class CriExecStream(ExecStream):
     def _from_client(self, message):
         if not message:
             return True
+        if message[0] == channel.CLOSE and self.target.get('tty'):
+            # Kept here: with the input of a terminal the runtime lets go
+            # of its output, and what is printed after that is lost. An
+            # attach does it in every runtime, an exec in CRI-O's with a
+            # sandbox.
+            return True
         if message[0] == channel.CLOSE and self.protocol != channel.V5:
             # The runtime has no way to be told; passed on it is ignored,
             # and the command waits for an end of input that never comes.
@@ -493,14 +499,6 @@ class CriAttachStream(CriExecStream):
     def _look(self):
         """(the runtime's id for the container, its state, its code)."""
         return self._there.look()
-
-    def _from_client(self, message):
-        if (message and message[0] == channel.CLOSE and
-                self.target.get('tty')):
-            # Kept here: with the input of a terminal the runtime lets go
-            # of its output, and what is printed after that is lost.
-            return True
-        return super(CriAttachStream, self)._from_client(message)
 
     def _send_log(self):
         frames = [channel.frame(
