@@ -84,6 +84,18 @@ class TestDockerActionOptions(base.TestCase):
             self.assertIn('../up', str(refused))
             self.assertNotIn('localhost', str(refused))
 
+    def test_a_name_the_filesystem_does_not_take_is_too(self):
+        answer = mock.Mock(status_code=500, reason='Internal Server Error',
+                           url='http+docker://localhost/v1.44/c/cid')
+        self.docker.put_archive.side_effect = docker_errors.APIError(
+            '500 Server Error', response=answer,
+            explanation='open /tmp/%s: file name too long' % ('n' * 256))
+        refused = self.assertRaises(
+            exception.Invalid, self.drv.put_archive, mock.Mock(),
+            self.container, '/x', b'tar')
+        self.assertIn('name is too long', str(refused))
+        self.assertNotIn('localhost', str(refused))
+
     def test_put_archive_without_options_is_as_before(self):
         self.drv.put_archive(mock.Mock(), self.container, '/x', b'tar')
 

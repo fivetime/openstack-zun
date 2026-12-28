@@ -2943,6 +2943,10 @@ class DockerDriver(driver.BaseDriver, driver.ContainerDriver,
                     raise exception.Invalid(_(
                         'The archive has an entry that leads outside of the '
                         'directory it is copied to: %s') % outside.group(1))
+                if 'file name too long' in str(api_error.explanation or ''):
+                    raise exception.Invalid(_(
+                        'The archive has an entry whose name is too long: a '
+                        'file name has at most 255 bytes'))
                 raise
 
     @check_container_id
