@@ -25,6 +25,20 @@ var version = "dev"
 
 type plugin struct {
 	initPath string
+	// runtime is the only one to serve, by the name it gives itself; empty
+	// for any.
+	runtime string
+}
+
+// Configure is called once, as the runtime takes the plugin on. Two runtimes
+// on one host listen at the same place unless told otherwise, and the one
+// started last is the one found there: registered with the other, the plugin
+// would say it is ready and never be shown a container of zun's.
+func (p *plugin) Configure(_ context.Context, _, runtime, version string) (stub.EventMask, error) {
+	if p.runtime != "" && runtime != p.runtime {
+		return 0, fmt.Errorf("the runtime at this socket is %s %s, and not %s", runtime, version, p.runtime)
+	}
+	return 0, nil
 }
 
 func (p *plugin) CreateContainer(_ context.Context, pod *api.PodSandbox, ctr *api.Container) (*api.ContainerAdjustment, []*api.ContainerUpdate, error) {
@@ -78,6 +92,7 @@ func main() {
 		idx       = flag.String("idx", "10", "where among the plugins to be called, two digits")
 		socket    = flag.String("socket", "", "the runtime's NRI socket, if not the usual one")
 		stateFile = flag.String("state-file", "/run/zun-nri/state", "the file to hold while registered")
+		runtime   = flag.String("runtime", "", "the only runtime to serve, as it names itself (containerd, cri-o); any if empty")
 		initPath  = flag.String("init", "", "a statically linked init on this host to give containers that ask for one")
 		showVer   = flag.Bool("version", false, "print the version and exit")
 	)
@@ -88,7 +103,7 @@ func main() {
 	}
 
 	s := state{Version: version}
-	p := &plugin{}
+	p := &plugin{runtime: *runtime}
 	for _, f := range features {
 		if f == "init" {
 			if *initPath == "" {

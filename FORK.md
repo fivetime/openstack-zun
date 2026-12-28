@@ -1707,6 +1707,7 @@ Zun→Kata direct-volume 通道,见 DESIGN §8.2 P3)。
   - ⚠️ **containerd 不会等一个不在的插件。** 插件不在时注解没人读,容器照样建出来,只是没有限制。所以有两道检查:
     - 插件向 containerd 注册成功后,一直持有状态文件(`[DEFAULT] cri_nri_state_file`,默认 `/run/zun-nri/state`)的 flock 锁,文件里写它提供哪几项。驱动每次创建前看这把锁:没人持锁(插件没起、死了、文件是上次留下的)就按"本节点无法应用"拒绝,租户能看到是哪个参数。zun-compute 容器里必须能看到这个文件(挂了宿主机的 `/run` 就行)。
     - 插件把做了哪几项写进规格的注解 `zun.openstack.org/nri.applied`。容器建出来后、启动前,驱动从 CRI 的详细状态里读规格核对;对不上(检查通过之后插件才消失)就删掉这个容器并报错。这种情况租户只看到"容器无法创建",原因在节点日志里。
+    - **连错运行时(2026-12-28 生产 worker4):** 同一台主机上 cri-o 和 containerd 默认都监听 `/var/run/nri/nri.sock`,后启动的把先启动的顶掉。cri-o 重启后插件连到了 cri-o:锁还在,驱动以为可用,容器却没人处理,全靠上一道核对拦下。两处改进:插件加 `-runtime containerd`,连到别的运行时就退出、不持锁;节点上给 containerd 单独的 `socket_path`(`/etc/containerd/conf.d` 加一个文件),插件的 `-socket` 跟着改。
     - containerd 自带的校验(`default_validator` 的 `required_plugins`)也能做到"插件不在就拒绝",但默认关着,开它要改各节点共用的 containerd 配置,所以没有依赖它。
   - **init 只在插件启动时带了 `-init <宿主机路径>` 且文件存在才提供**,否则 `--init` 照旧拒绝。文件必须在宿主机上:运行时是从宿主机把它挂进容器的。
   - **tmpfs 的选项插件只认一个名单**(ro/rw、exec、suid、dev、各种 atime、sync,以及 size、mode、uid、gid、nr_inodes、nr_blocks),没说的按 docker 的默认补上 `noexec,nosuid,nodev`。`/dev/shm` 不能当 tmpfs 路径写,要用 `--shm-size`。
