@@ -2909,6 +2909,10 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
         # The same code the docker driver records, so that a caller sees the
         # container's exit status regardless of which backend ran it.
         container.exit_code = st.exit_code
+        # The code is 137 for any kill; only the reason tells this one. As
+        # for docker, a yes may be of a process the container started.
+        container.oom_killed = (st.reason == 'OOMKilled' if st.reason
+                                else None)
         if st.started_at:
             # Nanoseconds since the epoch; kubezun reports it as the
             # container's startedAt, which was null for every capsule
