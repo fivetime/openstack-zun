@@ -863,9 +863,14 @@ class Manager(periodic_task.PeriodicTasks):
         with self._update_task_state(context, container,
                                      consts.CONTAINER_CREATING):
             image_driver_name = container.image_driver
-            repo, tag = utils.parse_image_name(container.image,
-                                               image_driver_name,
-                                               registry=container.registry)
+            try:
+                repo, tag = utils.parse_image_name(
+                    container.image, image_driver_name,
+                    registry=container.registry)
+            except exception.InvalidReference:
+                with excutils.save_and_reraise_exception():
+                    self._fail_container(context, container,
+                                         reasons.IMAGE_NAME_INVALID)
             image_pull_policy = utils.get_image_pull_policy(
                 container.image_pull_policy, tag)
             # By the object's own driver: on a host serving both, a capsule

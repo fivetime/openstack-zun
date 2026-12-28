@@ -539,6 +539,21 @@ class TestManager(base.TestCase):
     @mock.patch.object(ContainerActionEvent, 'event_start')
     @mock.patch.object(ContainerActionEvent, 'event_finish')
     @mock.patch.object(Container, 'save')
+    @mock.patch.object(manager.Manager, '_fail_container')
+    def test_an_image_name_that_is_none_fails_the_container(
+            self, mock_fail, mock_save, mock_event_finish, mock_event_start):
+        # Left as it was, it stayed in Creating for good.
+        container = Container(self.context,
+                              **utils.get_test_container(image='UPPER:1'))
+        self.assertRaises(exception.ReferenceInvalidFormat,
+                          self.compute_manager._do_container_create,
+                          self.context, container, [], [])
+        mock_fail.assert_called_once_with(self.context, container,
+                                          reasons.IMAGE_NAME_INVALID)
+
+    @mock.patch.object(ContainerActionEvent, 'event_start')
+    @mock.patch.object(ContainerActionEvent, 'event_finish')
+    @mock.patch.object(Container, 'save')
     @mock.patch.object(fake_driver, 'pull_image')
     @mock.patch.object(manager.Manager, '_fail_container')
     def test_container_create_pull_image_failed_image_not_found(
