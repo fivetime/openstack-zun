@@ -14,12 +14,14 @@
 
 import base64
 import contextlib
+import datetime
 import threading
 import time
 from unittest import mock
 
 from io import StringIO
 import oslo_messaging as messaging
+from oslo_utils import timeutils
 from oslo_utils import uuidutils
 
 from zun.common import consts
@@ -1381,9 +1383,15 @@ class TestManager(base.TestCase):
     def test_container_reboot(self, mock_reboot, mock_save, mock_event_finish,
                               mock_event_start):
         container = Container(self.context, **utils.get_test_container())
+        mock_reboot.return_value = container
         self.compute_manager._do_container_reboot(self.context, container, 10)
         mock_save.assert_called_with(self.context)
         mock_reboot.assert_called_once_with(self.context, container, 10)
+        # When it runs from is now: left alone, `docker ps` went on
+        # counting from the run before (measured, 2026-12-28).
+        self.assertLess(
+            timeutils.utcnow() - container.started_at.replace(tzinfo=None),
+            datetime.timedelta(seconds=60))
         mock_event_start.assert_called_once()
         mock_event_finish.assert_called_once()
         self.assertEqual(

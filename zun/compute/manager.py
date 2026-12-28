@@ -1779,6 +1779,8 @@ class Manager(periodic_task.PeriodicTasks):
             self._attach_volumes_at_start(context, container)
             # NOTE(hongbin): capsule shouldn't reach here
             container = self.driver.reboot(context, container, timeout)
+            container.started_at = timeutils.utcnow()
+            container.save(context)
             return container
 
     def container_reboot(self, context, container, timeout):
