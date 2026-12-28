@@ -11,7 +11,10 @@
 #    under the License.
 
 import time
+import tracemalloc
+from unittest import mock
 
+from zun.container.docker import utils
 from zun.container import pieces
 from zun.tests import base
 
@@ -25,6 +28,21 @@ class TestGathered(base.TestCase):
                              ('stderr', b''), ('stderr', b'c'),
                              ('stdout', b'd')]))
         self.assertEqual([], pieces.gathered([]))
+
+    def test_a_long_log_of_short_lines_is_not_held_as_lines(self):
+        # Every line kept as an object of its own took twenty times what
+        # it holds. Under a mock of the daemon's client: 5.5 MB in frames.
+        frame = b'\x01\0\0\0\0\0\0\x0b' + b'x' * 10 + b'\n'
+        body = frame * 500000
+        docker = mock.Mock()
+        docker._get.return_value = mock.Mock(content=body)
+        docker._check_is_tty.return_value = False
+        tracemalloc.start()
+        self.addCleanup(tracemalloc.stop)
+        found = utils.logs_apart(docker, 'cid', False, 'all', None)
+        _now, peak = tracemalloc.get_traced_memory()
+        self.assertEqual([['stdout', (b'x' * 10 + b'\n') * 500000]], found)
+        self.assertLess(peak, 4 * 5500000)
 
     def test_a_long_log_does_not_take_its_square(self):
         # 20 MB in lines. Joined a line at a time, all that was before it

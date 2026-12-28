@@ -100,16 +100,18 @@ def logs_apart(docker, container_id, timestamps, tail, since):
     body = response.content
     if docker._check_is_tty(container_id):
         return pieces.gathered([(pieces.STDOUT, body)])
-    found = []
+    return pieces.gathered(_frames_of(body))
+
+
+def _frames_of(body):
     at = 0
     while at + 8 <= len(body):
         stream, length = struct.unpack_from('>BxxxL', body, at)
         at += 8
         # One cut short is given as far as it goes.
-        found.append((_FRAME_STREAMS.get(stream, pieces.STDOUT),
-                       body[at:at + length]))
+        yield (_FRAME_STREAMS.get(stream, pieces.STDOUT),
+               body[at:at + length])
         at += length
-    return pieces.gathered(found)
 
 
 def start_attach(docker, container_id, logs=False):

@@ -28,8 +28,8 @@ def gathered(pieces):
         if not data:
             continue
         if apart and apart[-1][0] == stream:
-            apart[-1][1].append(data)
+            # In place: bytes would be copied whole for every line.
+            apart[-1][1] += data
         else:
-            apart.append([stream, [data]])
-    # Joined once: a line at a time copied all that was before each line.
-    return [[stream, b''.join(parts)] for stream, parts in apart]
+            apart.append([stream, bytearray(data)])
+    return [[stream, bytes(kept)] for stream, kept in apart]
