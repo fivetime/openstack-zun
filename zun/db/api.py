@@ -367,13 +367,18 @@ def list_zun_services(context, filters=None, limit=None,
 
 
 @profiler.trace("db")
+def get_db_utcnow(context):
+    """The time by the clock of the database, naive and in UTC."""
+    return _get_dbdriver_instance().get_db_utcnow()
+
+
 def list_zun_services_by_hosts(context, binary, hosts):
     """List the services of one binary on some hosts.
 
     :param context: The security context
     :param binary: The name of the binary.
     :param hosts: The names of the hosts.
-    :returns: A list of tuples of the specified columns.
+    :returns: A list of services.
     """
     return _get_dbdriver_instance().list_zun_services_by_hosts(binary, hosts)
 

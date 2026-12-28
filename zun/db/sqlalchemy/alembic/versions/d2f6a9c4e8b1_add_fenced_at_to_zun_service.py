@@ -11,7 +11,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""add fenced to zun_service
+"""add fenced_at to zun_service
 
 Revision ID: d2f6a9c4e8b1
 Revises: c8d1e4f7a2b5
@@ -30,12 +30,11 @@ import sqlalchemy as sa
 
 
 def upgrade():
-    # False for a host that is forced down now: nobody knows whether it
+    # Empty for a host that is forced down now: nobody knows whether it
     # has been heard from since.
     op.add_column('zun_service',
-                  sa.Column('fenced', sa.Boolean(), nullable=False,
-                            server_default=sa.sql.false()))
+                  sa.Column('fenced_at', sa.DateTime(), nullable=True))
 
 
 def downgrade():
-    op.drop_column('zun_service', 'fenced')
+    op.drop_column('zun_service', 'fenced_at')

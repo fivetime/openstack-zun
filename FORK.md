@@ -1883,7 +1883,7 @@ Zun→Kata direct-volume 通道,见 DESIGN §8.2 P3)。
 
 - 租户能看到所在节点的状态,但看不到节点名。取值与 Nova 的 `host_status` 相同:`UP`、`MAINTENANCE`(在线但不接新任务)、`UNKNOWN`(没有心跳,不知道死活)、`DOWN`(已确认断电),空字符串是还没分到节点。
 - 与 Nova 有三处不同:
-  - `DOWN` 不只看 `forced_down`。服务记录新增 `fenced`:设 `forced_down` 时置真,该节点的任何一次心跳或清 `forced_down` 时置假。节点回来后 `DOWN` 立即失效,变成 `UNKNOWN`,清掉 `forced_down` 才回到 `UP`。两处写入都在同一行的行锁内。
+  - `DOWN` 不只看 `forced_down`。服务记录新增 `fenced_at`:设 `forced_down` 时记下时间,该节点的任何一次心跳或清 `forced_down` 时清空;`GET /v1/services` 的 `fenced` 就是它非空。**满 `[DEFAULT]host_down_after`(默认 120 秒,最小 70)才是 `DOWN`,之前是 `UNKNOWN`**:误标的活主机 60 秒左右就会来心跳,`DOWN` 不会出现。重复设 `forced_down` 不重新计时;时间的写入和比较都用数据库时钟。节点回来后 `DOWN` 立即失效,变成 `UNKNOWN`,清掉 `forced_down` 才回到 `UP`。两处写入都在同一行的行锁内。
   - 节点被禁用又没有心跳时是 `UNKNOWN`;Nova 显示 `MAINTENANCE`,看不出节点已失联。
   - 默认租户可读(策略 `container:get_one:host_status`、`capsule:get:host_status`),Nova 默认只给管理员。
 - 列表每页只查一次服务表(按节点名去重);策略不许看时不查。胶囊的成员容器没有这个字段。

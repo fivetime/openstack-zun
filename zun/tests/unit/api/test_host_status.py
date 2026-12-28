@@ -21,6 +21,8 @@ from zun.common import consts
 from zun.common import context as zun_context
 from zun.common import policy
 from zun.db import api as dbapi
+from zun.db.sqlalchemy import api as sqlalchemy_api
+from zun.db.sqlalchemy import models
 from zun import objects
 from zun.tests.unit.api import base as api_base
 from zun.tests.unit.db import base
@@ -85,13 +87,64 @@ class TestWhatAHostIsSaidToBe(HostStatusCase):
 class TestDownIsAProof(HostStatusCase):
     """DOWN: somebody has said the host is off, and it was silent since."""
 
-    def _force(self, down):
+    def _force(self, down, ago=121):
+        """Force it down, or not, and let some seconds go by."""
         self._ref().update(self.context, {'forced_down': down})
+        self._let_go_by(ago)
+
+    def _let_go_by(self, seconds):
+        with sqlalchemy_api._session_for_write() as session:
+            for row in session.query(models.ZunService):
+                if row.fenced_at is not None:
+                    row.fenced_at -= datetime.timedelta(seconds=seconds)
 
     def test_forced_down(self):
         self._service(silent=True)
         self._force(True)
         self.assertEqual('DOWN', self._status())
+
+    def test_not_before_a_heartbeat_would_have_come(self):
+        """One forced down by mistake reports within the minute."""
+        self._service(silent=True)
+        self._force(True, ago=0)
+        self.assertEqual('UNKNOWN', self._status())
+        self.assertTrue(self._ref().fenced)
+        self._let_go_by(115)
+        self.assertEqual('UNKNOWN', self._status())
+        self._let_go_by(6)
+        self.assertEqual('DOWN', self._status())
+
+    def test_how_long_is_for_the_deployment_to_say(self):
+        self._service(silent=True)
+        self._force(True, ago=200)
+        self.config(host_down_after=300)
+        self.assertEqual('UNKNOWN', self._status())
+        self._let_go_by(101)
+        self.assertEqual('DOWN', self._status())
+
+    def test_never_within_a_heartbeat(self):
+        self.assertRaises(ValueError, self.config, host_down_after=60)
+
+    def test_said_again_the_wait_goes_on(self):
+        # Whoever fences repeats itself; it is still silent since the first.
+        self._service(silent=True)
+        self._force(True, ago=100)
+        self._force(True, ago=30)
+        self.assertEqual('DOWN', self._status())
+
+    def test_after_a_heartbeat_the_wait_is_a_new_one(self):
+        self._service(silent=True)
+        self._force(True, ago=100)
+        self._ref().report_state_up()
+        self._force(True, ago=30)
+        self.assertEqual('UNKNOWN', self._status())
+
+    def test_the_clock_of_this_process_is_not_asked(self):
+        self._service(silent=True)
+        self._force(True, ago=0)
+        ahead = timeutils.utcnow() + datetime.timedelta(minutes=10)
+        with mock.patch.object(timeutils, 'utcnow', return_value=ahead):
+            self.assertEqual('UNKNOWN', self._status())
 
     def test_a_heartbeat_ends_it_though_forced_down_stays(self):
         self._service(silent=True)
@@ -195,4 +248,13 @@ class TestWhereItIsShown(api_base.FunctionalTest):
     def test_the_services_say_whether_it_is_fenced(self):
         with mock.patch.object(policy, 'enforce', return_value=True):
             said = self.get_json('/services')['services']
-        self.assertEqual({False}, {s['fenced'] for s in said})
+        self.assertEqual({(False, None)},
+                         {(s['fenced'], s['fenced_at']) for s in said})
+        for host in {s['host'] for s in said}:
+            objects.ZunService.get_by_host_and_binary(
+                self.context, host, 'zun-compute').update(
+                    self.context, {'forced_down': True})
+        with mock.patch.object(policy, 'enforce', return_value=True):
+            said = self.get_json('/services')['services']
+        self.assertEqual({True}, {s['fenced'] for s in said})
+        self.assertIsNotNone(said[0]['fenced_at'])

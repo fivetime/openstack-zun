@@ -26,6 +26,18 @@ periodic_opts = [
                default=180,
                help='Max interval size between periodic tasks execution in '
                     'seconds.'),
+    cfg.IntOpt('host_down_after',
+               default=120,
+               min=70,
+               help="""
+Seconds without a heartbeat, after a host was forced down, before it is DOWN.
+
+A host that is forced down by mistake goes on reporting, once a minute, and
+that ends what was said of it. Until it had the time to, the ``host_status``
+of its containers is UNKNOWN: whoever makes a container again elsewhere on
+DOWN would run it twice. A shorter time than the default does not allow for
+one late heartbeat.
+"""),
     cfg.IntOpt('probe_exec_overhead',
                default=2,
                help='Seconds allowed on top of a probe timeoutSeconds for '

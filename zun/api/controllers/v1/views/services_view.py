@@ -25,6 +25,7 @@ _basic_keys = (
     'disabled_reason',
     'forced_down',
     'fenced',
+    'fenced_at',
     'host',
     'id',
     'last_seen_up',

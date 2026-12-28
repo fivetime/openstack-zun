@@ -742,8 +742,9 @@ user documentation.
   * ``MAINTENANCE``: it reports, and takes nothing new. What it has runs on.
   * ``UNKNOWN``: it has not been heard from, or has been since it was forced
     down. Whether the container runs is not known; it may well.
-  * ``DOWN``: the node has been forced down, and has not been heard from
-    since. ``forced_down`` is to be set only on a node proved to be off.
+  * ``DOWN``: the node has been forced down, and has not been heard from for
+    ``[DEFAULT]host_down_after`` seconds since (120); until then it is
+    ``UNKNOWN``, as one forced down by mistake reports by then. ``forced_down`` is to be set only on a node proved to be off.
   * empty: the container is on no node.
 
   It differs from nova in two ways. A heartbeat ends ``DOWN``, although
@@ -752,4 +753,5 @@ user documentation.
   ``container:get_one:host_status`` and ``capsule:get:host_status`` say who
   sees it: administrators and the owner. nova shows it to administrators only.
 
-  ``GET /v1/services`` has ``fenced``, which is what makes a node ``DOWN``.
+  ``GET /v1/services`` has ``fenced``, whether the node was forced down and is
+  silent since, and ``fenced_at``, since when.

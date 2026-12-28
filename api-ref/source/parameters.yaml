@@ -3,7 +3,7 @@ host_status:
     The state of the node the container or capsule is on: ``UP``;
     ``MAINTENANCE``, up and taking nothing new; ``UNKNOWN``, not heard from,
     so that nothing is known of the container; ``DOWN``, forced down and not
-    heard from since; or empty, on no node.
+    heard from for two minutes since; or empty, on no node.
   in: body
   required: true
   type: string

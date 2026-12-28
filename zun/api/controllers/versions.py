@@ -197,8 +197,8 @@ REST_API_VERSION_HISTORY = """REST API Version History:
              its hosts file and options for its resolver.
     * 1.80 - Add stat_only to get_archive: what is at a path, without
              reading it. An archive too large to be answered is a 413.
-    * 1.81 - Add host_status to containers and capsules, and fenced to
-             services.
+    * 1.81 - Add host_status to containers and capsules, and fenced and
+             fenced_at to services.
 
     ⚠️ The fields this fork adds are served to every caller rather than
     gated on the requested version: a client asking for 1.40 still receives

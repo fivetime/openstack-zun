@@ -14,6 +14,7 @@
 from oslo_utils import timeutils
 
 import zun.conf
+from zun.db import api as dbapi
 from zun import objects
 
 CONF = zun.conf.CONF
@@ -39,9 +40,10 @@ class ServiceGroup(object):
 
 #: What the node of a container is said to be, in the words and spelling of
 #: nova's host_status, for who reads both. Two of them differ in when they
-#: are said: nova's DOWN is forced_down alone, and here it ends with the
-#: host's next heartbeat, since it is what a container may be made again
-#: elsewhere on; and MAINTENANCE does not hide a host nobody hears from.
+#: are said: nova's DOWN is forced_down alone, and here it also takes a time
+#: without a heartbeat, [DEFAULT]host_down_after, and ends with the next one,
+#: since it is what a container may be made again elsewhere on; and MAINTENANCE does not hide a host nobody hears
+#: from.
 HOST_UP = 'UP'
 HOST_MAINTENANCE = 'MAINTENANCE'
 HOST_UNKNOWN = 'UNKNOWN'
@@ -55,10 +57,15 @@ def host_statuses(context, hosts):
     if not hosts:
         return {}
     group = ServiceGroup()
+    now = None
     said = dict.fromkeys(hosts, HOST_NONE)
     for service in objects.ZunService.list_by_hosts(
             context, 'zun-compute', sorted(hosts)):
-        if service.fenced:
+        if service.fenced and now is None:
+            # By the clock that wrote fenced_at, and not by this host's.
+            now = dbapi.get_db_utcnow(context)
+        if service.fenced and timeutils.delta_seconds(
+                service.fenced_at, now) >= CONF.host_down_after:
             status = HOST_DOWN
         elif not group.service_is_up(service):
             status = HOST_UNKNOWN

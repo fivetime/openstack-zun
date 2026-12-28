@@ -22,7 +22,7 @@ class ZunService(base.ZunPersistentObject, base.ZunObject):
     # Version 1.0: Initial version
     # Version 1.1: Add update method
     # Version 1.2: Add availability_zone field
-    # Version 1.3: Add fenced field
+    # Version 1.3: Add fenced_at field
     VERSION = '1.3'
 
     fields = {
@@ -36,10 +36,15 @@ class ZunService(base.ZunPersistentObject, base.ZunObject):
         'forced_down': fields.BooleanField(),
         # Written by the database with forced_down and with a heartbeat,
         # and never set from here.
-        'fenced': fields.BooleanField(),
+        'fenced_at': fields.DateTimeField(nullable=True, tzinfo_aware=False),
         'report_count': fields.IntegerField(),
         'availability_zone': fields.StringField(nullable=True),
     }
+
+    @property
+    def fenced(self):
+        """Forced down, and not heard from since."""
+        return self.fenced_at is not None
 
     @staticmethod
     def _from_db_object(zun_service, db_zun_service):

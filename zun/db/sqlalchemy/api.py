@@ -27,6 +27,7 @@ from oslo_utils import strutils
 from oslo_utils import timeutils
 from oslo_utils import uuidutils
 import sqlalchemy as sa
+from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.orm import contains_eager
 from sqlalchemy.orm.exc import MultipleResultsFound
 from sqlalchemy.orm.exc import NoResultFound
@@ -94,6 +95,23 @@ def _session_for_read():
 # a method inside, one only another method here calls, nothing reads it.
 def _session_for_write():
     return _wrap_session(enginefacade.writer.using(_CONTEXT))
+
+
+class _db_utcnow(sa.sql.expression.FunctionElement):
+    """The time by the clock of the database, which all processes share."""
+    type = sa.DateTime()
+    inherit_cache = True
+
+
+@compiles(_db_utcnow)
+def _db_utcnow_default(element, compiler, **kw):
+    return 'CURRENT_TIMESTAMP'
+
+
+@compiles(_db_utcnow, 'mysql')
+def _db_utcnow_mysql(element, compiler, **kw):
+    # CURRENT_TIMESTAMP is in the time zone of the session there.
+    return 'UTC_TIMESTAMP()'
 
 
 def _wrap_session(session):
@@ -761,11 +779,19 @@ class Connection(object):
             ref.update(values)
             # Here, under the row's lock: a heartbeat and a forced_down
             # come from two processes, and the last one counts.
-            if 'report_count' in values:
-                ref.fenced = False
-            elif 'forced_down' in values:
-                ref.fenced = bool(values['forced_down'])
+            if 'report_count' in values or (
+                    'forced_down' in values and not values['forced_down']):
+                ref.fenced_at = None
+            elif 'forced_down' in values and ref.fenced_at is None:
+                # Said again, it is silent since the first time.
+                ref.fenced_at = _db_utcnow()
+                session.flush()
+                session.refresh(ref)
         return ref
+
+    def get_db_utcnow(self):
+        with _session_for_read() as session:
+            return session.query(_db_utcnow()).scalar()
 
     def get_zun_service(self, host, binary):
         with _session_for_read() as session:
