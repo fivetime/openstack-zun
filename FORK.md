@@ -1879,6 +1879,17 @@ Zun→Kata direct-volume 通道,见 DESIGN §8.2 P3)。
 - **列表的 `next`**:原来只带 `limit`、`marker` 和排序,第二页会混进不符合条件的容器,或漏掉其它项目的。现在容器和镜像仓库列表保留过滤条件和 `all_projects`(容器还有 `size`),胶囊列表保留 `all_projects`,值都做 URL 编码。
 - 主机失联后的重建由 Senlin 负责:先建新容器,主机恢复后再删旧的。Zun 不做本地删除(用户 2026-12-28 定)。
 
+### 2026-12-28 容器和胶囊的 `host_status`(API 1.81)
+
+- 租户能看到所在节点的状态,但看不到节点名。取值与 Nova 的 `host_status` 相同:`UP`、`MAINTENANCE`(在线但不接新任务)、`UNKNOWN`(没有心跳,不知道死活)、`DOWN`(已确认断电),空字符串是还没分到节点。
+- 与 Nova 有三处不同:
+  - `DOWN` 不只看 `forced_down`。服务记录新增 `fenced`:设 `forced_down` 时置真,该节点的任何一次心跳或清 `forced_down` 时置假。节点回来后 `DOWN` 立即失效,变成 `UNKNOWN`,清掉 `forced_down` 才回到 `UP`。两处写入都在同一行的行锁内。
+  - 节点被禁用又没有心跳时是 `UNKNOWN`;Nova 显示 `MAINTENANCE`,看不出节点已失联。
+  - 默认租户可读(策略 `container:get_one:host_status`、`capsule:get:host_status`),Nova 默认只给管理员。
+- 列表每页只查一次服务表(按节点名去重);策略不许看时不查。胶囊的成员容器没有这个字段。
+- 需要迁移 `d2f6a9c4e8b1`。zun-compute 全部升级前,旧版的心跳不会结束 `DOWN`。
+- 只读:删除和调度的行为都没有变。
+
 ## 八、验证
 
 改了 capsule schema / driver 加载 / CRI 版本,需要证明 API 契约没破:

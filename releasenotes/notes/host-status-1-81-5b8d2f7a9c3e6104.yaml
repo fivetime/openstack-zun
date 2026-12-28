@@ -1,0 +1,14 @@
+---
+features:
+  - |
+    API 1.81: containers and capsules have ``host_status``, the state of the
+    node they are on, in the words of nova: ``UP``, ``MAINTENANCE``,
+    ``UNKNOWN`` (not heard from), ``DOWN`` (forced down and silent since) or
+    empty. Their owner sees it; ``container:get_one:host_status`` and
+    ``capsule:get:host_status`` restrict it. ``GET /v1/services`` has
+    ``fenced``, false again as soon as a node that was forced down reports.
+upgrade:
+  - |
+    The database has a new column: run ``zun-db-manage upgrade`` before the
+    new services start. Until every ``zun-compute`` is upgraded, the heartbeat
+    of an old one does not end ``DOWN``.

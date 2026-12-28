@@ -16,6 +16,7 @@ import itertools
 
 from zun.api.controllers import link
 from zun.api.controllers.v1.views import containers_view
+from zun.api import servicegroup
 from zun.common.policies import capsule as policies
 
 
@@ -41,6 +42,7 @@ _basic_keys = (
     'init_containers',
     'containers',
     'host',
+    'host_status',
     # The tier this capsule actually runs under. Serialized so a caller can
     # verify the runtime it asked for is the one it got -- an asked-for tier
     # that silently fell back to the default is exactly the failure mode the
@@ -49,7 +51,13 @@ _basic_keys = (
 )
 
 
-def format_capsule(url, capsule, context, legacy_api_version=False):
+def host_statuses(context, capsules):
+    return containers_view.host_statuses(
+        context, capsules, policies.CAPSULE % 'get:host_status')
+
+
+def format_capsule(url, capsule, context, legacy_api_version=False,
+                   hosts=None):
     def transform(key, value):
         if key not in _basic_keys:
             return
@@ -103,5 +111,11 @@ def format_capsule(url, capsule, context, legacy_api_version=False):
         else:
             yield (key, value)
 
+    fields = capsule.as_dict()
+    if hosts is None:
+        hosts = host_statuses(context, [capsule])
+    if hosts is not None:
+        fields['host_status'] = hosts.get(capsule.host,
+                                          servicegroup.HOST_NONE)
     return dict(itertools.chain.from_iterable(
-        transform(k, v) for k, v in capsule.as_dict().items()))
+        transform(k, v) for k, v in fields.items()))

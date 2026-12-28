@@ -179,6 +179,28 @@ rules = [
             },
         ]
     ),
+    policy.DocumentedRuleDefault(
+        name=CAPSULE % 'get:host_status',
+        check_str=base.RULE_ADMIN_OR_OWNER,
+        description=(
+            'Retrieve the host_status field of capsules: whether the node '
+            'it is on is up. It does not name the node, and tenants act on '
+            'it; restrict it to keep the state of the nodes from them.'),
+        operations=[
+            {
+                'path': '/v1/capsules/{capsule_ident}',
+                'method': 'GET'
+            },
+            {
+                'path': '/v1/capsules',
+                'method': 'GET'
+            },
+            {
+                'path': '/v1/capsules',
+                'method': 'POST'
+            },
+        ]
+    ),
     # FIXME(lbragstad): This API call isn't actually listed in zun's API
     # reference:
     # https://docs.openstack.org/api-ref/application-container/

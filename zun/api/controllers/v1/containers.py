@@ -111,9 +111,10 @@ class ContainerCollection(collection.Collection):
         context = pecan.request.context
         collection = ContainerCollection()
         sizes = sizes or {}
+        hosts = view.host_statuses(context, rpc_containers)
         collection.containers = \
             [view.format_container(context, url, p,
-                                   usage=sizes.get(p.uuid))
+                                   usage=sizes.get(p.uuid), hosts=hosts)
              for p in rpc_containers]
         collection.next = collection.get_next(limit, url=url, **kwargs)
         return collection

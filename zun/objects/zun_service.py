@@ -22,7 +22,8 @@ class ZunService(base.ZunPersistentObject, base.ZunObject):
     # Version 1.0: Initial version
     # Version 1.1: Add update method
     # Version 1.2: Add availability_zone field
-    VERSION = '1.2'
+    # Version 1.3: Add fenced field
+    VERSION = '1.3'
 
     fields = {
         'id': fields.IntegerField(),
@@ -33,6 +34,9 @@ class ZunService(base.ZunPersistentObject, base.ZunObject):
         'last_seen_up': fields.DateTimeField(nullable=True,
                                              tzinfo_aware=False),
         'forced_down': fields.BooleanField(),
+        # Written by the database with forced_down and with a heartbeat,
+        # and never set from here.
+        'fenced': fields.BooleanField(),
         'report_count': fields.IntegerField(),
         'availability_zone': fields.StringField(nullable=True),
     }
@@ -92,6 +96,12 @@ class ZunService(base.ZunPersistentObject, base.ZunObject):
     def list_by_binary(cls, context, binary):
         db_zun_services = dbapi.list_zun_services_by_binary(
             context, binary)
+        return ZunService._from_db_object_list(db_zun_services, cls, context)
+
+    @base.remotable_classmethod
+    def list_by_hosts(cls, context, binary, hosts):
+        db_zun_services = dbapi.list_zun_services_by_hosts(
+            context, binary, hosts)
         return ZunService._from_db_object_list(db_zun_services, cls, context)
 
     @base.remotable

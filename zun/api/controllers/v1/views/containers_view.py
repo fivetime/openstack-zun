@@ -14,6 +14,7 @@
 import itertools
 
 from zun.api.controllers import link
+from zun.api import servicegroup
 from zun.common.policies import container as policies
 
 _basic_keys = (
@@ -37,6 +38,7 @@ _basic_keys = (
     'addresses',
     'image_pull_policy',
     'host',
+    'host_status',
     'restart_policy',
     'status_detail',
     'exit_code',
@@ -87,7 +89,19 @@ _basic_keys = (
 )
 
 
-def format_container(context, url, container, usage=None):
+def host_statuses(context, records,
+                  action=policies.CONTAINER % 'get_one:host_status'):
+    """What the hosts of these containers are, for who may see it.
+
+    None for who may not: nothing is looked up then.
+    """
+    if not context.can(action, fatal=False):
+        return None
+    return servicegroup.host_statuses(
+        context, [record.host for record in records])
+
+
+def format_container(context, url, container, usage=None, hosts=None):
     """One container as the API shows it.
 
     `usage` is the writable-layer size the node running it measured for
@@ -95,6 +109,9 @@ def format_container(context, url, container, usage=None):
     a measurement, never stored. Absent, the size fields read as null:
     unknown, which is distinct from zero and is the honest answer when
     nobody asked or the node could not be reached.
+
+    `hosts` is what host_statuses() said of a list this container is in.
+    A member of a capsule has none: the capsule has it.
     """
     def transform(key, value):
         if key not in _basic_keys:
@@ -125,5 +142,10 @@ def format_container(context, url, container, usage=None):
     usage = usage or {}
     fields['size_rw'] = usage.get('size_rw')
     fields['size_measured_at'] = usage.get('measured_at')
+    if hosts is None and url is not None:
+        hosts = host_statuses(context, [container])
+    if hosts is not None:
+        fields['host_status'] = hosts.get(container.host,
+                                          servicegroup.HOST_NONE)
     return dict(itertools.chain.from_iterable(
         transform(k, v) for k, v in fields.items()))

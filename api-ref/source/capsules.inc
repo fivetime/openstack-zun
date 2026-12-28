@@ -160,6 +160,7 @@ Capsule Container
   - cpu_policy: cpu_policy
   - image_driver: image_driver
   - status_detail: status_detail
+  - host_status: host_status
   - status_reason: status_reason
   - exit_code: exit_code
   - started_at: started_at
@@ -256,6 +257,7 @@ Capsule Container
   - cpu_policy: cpu_policy
   - image_driver: image_driver
   - status_detail: status_detail
+  - host_status: host_status
   - status_reason: status_reason
   - exit_code: exit_code
   - started_at: started_at
@@ -355,6 +357,7 @@ Capsule Container
   - cpu_policy: cpu_policy
   - image_driver: image_driver
   - status_detail: status_detail
+  - host_status: host_status
   - status_reason: status_reason
   - exit_code: exit_code
   - started_at: started_at

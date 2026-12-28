@@ -731,3 +731,25 @@ user documentation.
 
   At every version, an archive larger than ``[compute] archive_max_mb`` is
   refused with 413. It was a 500 or a 504 before, after it had been read whole.
+
+1.81
+----
+
+  Containers and capsules have ``host_status``, wherever they are shown, with
+  the values nova uses:
+
+  * ``UP``: the node reports.
+  * ``MAINTENANCE``: it reports, and takes nothing new. What it has runs on.
+  * ``UNKNOWN``: it has not been heard from, or has been since it was forced
+    down. Whether the container runs is not known; it may well.
+  * ``DOWN``: the node has been forced down, and has not been heard from
+    since. ``forced_down`` is to be set only on a node proved to be off.
+  * empty: the container is on no node.
+
+  It differs from nova in two ways. A heartbeat ends ``DOWN``, although
+  ``forced_down`` stays; and a disabled node that is silent is ``UNKNOWN``.
+
+  ``container:get_one:host_status`` and ``capsule:get:host_status`` say who
+  sees it: administrators and the owner. nova shows it to administrators only.
+
+  ``GET /v1/services`` has ``fenced``, which is what makes a node ``DOWN``.

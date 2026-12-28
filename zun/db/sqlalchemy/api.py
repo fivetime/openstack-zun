@@ -759,6 +759,12 @@ class Connection(object):
                     ref.last_seen_up = timeutils.utcnow()
 
             ref.update(values)
+            # Here, under the row's lock: a heartbeat and a forced_down
+            # come from two processes, and the last one counts.
+            if 'report_count' in values:
+                ref.fenced = False
+            elif 'forced_down' in values:
+                ref.fenced = bool(values['forced_down'])
         return ref
 
     def get_zun_service(self, host, binary):
@@ -797,6 +803,12 @@ class Connection(object):
 
             return _paginate_query(models.ZunService, limit, marker,
                                    sort_key, sort_dir, query)
+
+    def list_zun_services_by_hosts(self, binary, hosts):
+        with _session_for_read() as session:
+            query = session.query(models.ZunService)
+            return query.filter_by(binary=binary).filter(
+                models.ZunService.host.in_(hosts)).all()
 
     def list_zun_services_by_binary(self, binary):
         with _session_for_read() as session:

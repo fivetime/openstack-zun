@@ -72,6 +72,7 @@ Request
   - healthcheck: healthcheck-request
   - exposed_ports: exposed_ports
   - host: requested_host
+  - host_status: host_status
   - entrypoint: entrypoint-request
   - user: user-request
   - pids_limit: pids_limit
@@ -136,6 +137,7 @@ Response
   - dns: dns
   - dns_search: dns_search
   - host: host
+  - host_status: host_status
   - task_state: task_state
   - status_reason: status_reason
   - ports: ports
@@ -194,6 +196,7 @@ Request
   - user_id: user_id_query
   - memory: memory_query
   - host: host_query
+  - host_status: host_status
   - task_state: task_state_query
   - status: status_query
   - auto_remove: auto_remove_query
@@ -238,6 +241,7 @@ Response
   - dns: dns
   - dns_search: dns_search
   - host: host
+  - host_status: host_status
   - task_state: task_state
   - status_reason: status_reason
   - ports: ports
@@ -329,6 +333,7 @@ Response
   - dns: dns
   - dns_search: dns_search
   - host: host
+  - host_status: host_status
   - task_state: task_state
   - status_reason: status_reason
   - ports: ports
@@ -560,6 +565,7 @@ Return new container with updated attributes.
   - dns: dns
   - dns_search: dns_search
   - host: host
+  - host_status: host_status
   - task_state: task_state
   - status_reason: status_reason
   - ports: ports
@@ -881,6 +887,7 @@ Response
   - dns: dns
   - dns_search: dns_search
   - host: host
+  - host_status: host_status
   - task_state: task_state
   - status_reason: status_reason
   - ports: ports

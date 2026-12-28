@@ -30,7 +30,7 @@ from zun.tests import base
 class TestWhatACapsuleShows(base.TestCase):
 
     def _shown(self, **fields):
-        capsule = mock.Mock(init_containers=[], containers=[])
+        capsule = mock.Mock(init_containers=[], containers=[], host=None)
         capsule.as_dict.return_value = dict(
             {'uuid': 'u', 'status': consts.STOPPED}, **fields)
         context = mock.Mock()

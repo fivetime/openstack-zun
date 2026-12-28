@@ -175,9 +175,11 @@ class CapsuleCollection(collection.Collection):
                            expand=False, legacy_api_version=False, **kwargs):
         context = pecan.request.context
         collection = CapsuleCollection()
+        hosts = view.host_statuses(context, rpc_capsules)
         collection.capsules = \
             [view.format_capsule(url, p, context,
-                                 legacy_api_version=legacy_api_version)
+                                 legacy_api_version=legacy_api_version,
+                                 hosts=hosts)
              for p in rpc_capsules]
         collection.next = collection.get_next(limit, url=url, **kwargs)
         return collection

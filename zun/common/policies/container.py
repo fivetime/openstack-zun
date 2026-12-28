@@ -143,6 +143,32 @@ rules = [
         ]
     ),
     policy.DocumentedRuleDefault(
+        name=CONTAINER % 'get_one:host_status',
+        check_str=base.RULE_ADMIN_OR_OWNER,
+        description=(
+            'Retrieve the host_status field of containers: whether the node '
+            'it is on is up. It does not name the node, and tenants act on '
+            'it; restrict it to keep the state of the nodes from them.'),
+        operations=[
+            {
+                'path': '/v1/containers/{container_ident}',
+                'method': 'GET'
+            },
+            {
+                'path': '/v1/containers',
+                'method': 'GET'
+            },
+            {
+                'path': '/v1/containers',
+                'method': 'POST'
+            },
+            {
+                'path': '/v1/containers/{container_ident}',
+                'method': 'PATCH'
+            },
+        ]
+    ),
+    policy.DocumentedRuleDefault(
         name=CONTAINER % 'get_one:image_pull_policy',
         check_str=base.RULE_ADMIN_API,
         description='Retrieve the image_pull_policy field of containers.',

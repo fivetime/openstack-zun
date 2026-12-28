@@ -35,3 +35,36 @@ class ServiceGroup(object):
         elapsed = timeutils.delta_seconds(last_heartbeat, now)
         is_up = abs(elapsed) <= self.service_down_time
         return is_up
+
+
+#: What the node of a container is said to be, in the words and spelling of
+#: nova's host_status, for who reads both. Two of them differ in when they
+#: are said: nova's DOWN is forced_down alone, and here it ends with the
+#: host's next heartbeat, since it is what a container may be made again
+#: elsewhere on; and MAINTENANCE does not hide a host nobody hears from.
+HOST_UP = 'UP'
+HOST_MAINTENANCE = 'MAINTENANCE'
+HOST_UNKNOWN = 'UNKNOWN'
+HOST_DOWN = 'DOWN'
+HOST_NONE = ''
+
+
+def host_statuses(context, hosts):
+    """What each of the hosts is said to be, asked for all at once."""
+    hosts = {host for host in hosts if host}
+    if not hosts:
+        return {}
+    group = ServiceGroup()
+    said = dict.fromkeys(hosts, HOST_NONE)
+    for service in objects.ZunService.list_by_hosts(
+            context, 'zun-compute', sorted(hosts)):
+        if service.fenced:
+            status = HOST_DOWN
+        elif not group.service_is_up(service):
+            status = HOST_UNKNOWN
+        elif service.disabled:
+            status = HOST_MAINTENANCE
+        else:
+            status = HOST_UP
+        said[service.host] = status
+    return said

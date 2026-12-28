@@ -115,6 +115,10 @@ class ZunService(Base):
     disabled_reason = Column(String(255))
     last_seen_up = Column(DateTime, nullable=True)
     forced_down = Column(Boolean, default=False)
+    #: Whether what forced_down says is still proof that the host is off:
+    #: written with it, and undone by any heartbeat of the host after.
+    fenced = Column(Boolean, nullable=False, default=False,
+                    server_default=sql.false())
     report_count = Column(Integer, nullable=False, default=0)
     availability_zone = Column(String(255), nullable=True)
 
