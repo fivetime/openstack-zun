@@ -1222,7 +1222,8 @@ class TestContainerController(api_base.FunctionalTest):
                                expect_errors=True)
 
         self.assertEqual(409, response.status_int)
-        self.assertIn('is not up', response.text)
+        self.assertIn('Try again later', response.text)
+        self.assertNotIn('h-1', response.text)
 
     @patch('zun.common.policy.enforce', return_value=True)
     @patch('zun.objects.Container.list')

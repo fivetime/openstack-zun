@@ -1260,8 +1260,11 @@ class ContainersController(base.Controller):
                 # The record stays and so may the container: something to
                 # come back for, not a failure of this service. Only here:
                 # to other requests kubezun reads a 409 as one that will
-                # never do.
-                raise exception.Conflict(str(e))
+                # never do. The host's name is for the log, not the tenant.
+                LOG.warning('Container not deleted: %s', e)
+                raise exception.Conflict(_(
+                    'The host of the container is not available, so it '
+                    'cannot be deleted now. Try again later.'))
         else:
             drop_unplaced(context, container)
         pecan.response.status = 204
