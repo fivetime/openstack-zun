@@ -1505,6 +1505,11 @@ class ContainersController(base.Controller):
         if timeout is not None:
             api_utils.version_check('timeout', '1.57')
             timeout = _exec_timeout(timeout, run, interactive, detach)
+        if not kwargs.get('command'):
+            # Also what is left of one too long for the address it comes in:
+            # the web server cuts it off without a word.
+            raise exception.InvalidValue(_(
+                'There is no command to execute, or it is too long'))
         LOG.debug('Calling compute.container_exec with %(uuid)s command '
                   '%(command)s',
                   {'uuid': container.uuid, 'command': kwargs['command']})

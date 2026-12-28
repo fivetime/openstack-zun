@@ -1939,6 +1939,25 @@ class TestContainerController(api_base.FunctionalTest):
         self.assertFalse(mock_container_exec.called)
 
     @patch('zun.common.utils.validate_container_state')
+    @patch('zun.compute.api.API.container_exec')
+    @patch('zun.objects.Container.get_by_uuid')
+    def test_execute_with_a_command_that_was_cut_off(
+            self, mock_get_by_uuid, mock_container_exec, mock_validate):
+        # One too long for the address is dropped by the web server, and
+        # the request arrives without any; that was a 500.
+        test_container = utils.get_test_container()
+        mock_get_by_uuid.return_value = objects.Container(
+            self.context, **test_container)
+
+        response = self.post(
+            '/v1/containers/%s/execute' % test_container.get('uuid'),
+            {'run': 'true'}, expect_errors=True)
+
+        self.assertEqual(400, response.status_int)
+        self.assertIn('too long', response.text)
+        self.assertFalse(mock_container_exec.called)
+
+    @patch('zun.common.utils.validate_container_state')
     @patch('zun.compute.api.API.container_delete')
     @patch('zun.objects.Container.get_by_uuid')
     def test_delete_container_by_uuid(self, mock_get_by_uuid,
