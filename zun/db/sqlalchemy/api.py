@@ -480,9 +480,18 @@ class Connection(object):
                 too_long = _TOO_LONG.search(str(exc))
                 if not too_long:
                     raise
+                column = too_long.group(1)
+                longest = getattr(
+                    models.Container.__table__.c[column].type, 'length',
+                    None)
+                if longest:
+                    raise exception.Invalid(_(
+                        'The %(field)s of the container is too long: at '
+                        'most %(longest)d characters') % {
+                            'field': column, 'longest': longest})
                 raise exception.Invalid(_(
                     'The %s of the container is larger than can be kept: '
-                    'at most 64 KiB, written as JSON') % too_long.group(1))
+                    'at most 64 KiB, written as JSON') % column)
             return container
 
     def get_container_by_uuid(self, context, container_type, container_uuid):

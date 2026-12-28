@@ -176,5 +176,13 @@ class ValueTooLongTest(base.TestCase):
         self.assertIn('environment', str(exc))
         self.assertEqual(400, exc.code)
 
+    def test_the_limit_said_is_the_columns_own(self):
+        for column, limit in (('workdir', '255 characters'),
+                              ('environment', '64 KiB')):
+            exc = self.assertRaises(
+                exception.Invalid, self._create,
+                '(1406, "Data too long for column \'%s\' at row 1")' % column)
+            self.assertIn(limit, str(exc))
+
     def test_other_bad_data_is_still_an_error(self):
         self.assertRaises(db_exc.DBDataError, self._create, '(1264, "x")')
