@@ -1225,6 +1225,25 @@ class TestContainerController(api_base.FunctionalTest):
         self.assertIn('Try again later', response.text)
         self.assertNotIn('h-1', response.text)
 
+    @patch('zun.objects.Container.get_by_uuid')
+    @patch('zun.compute.api.API.container_delete')
+    @patch('zun.compute.api.API.container_stop')
+    def test_one_still_running_there_is_answered_the_same(
+            self, mock_stop, mock_delete, mock_get):
+        row = objects.Container(self.context, **utils.get_test_container(
+            host='h-1', status=consts.RUNNING))
+        mock_get.return_value = row
+        mock_stop.side_effect = exception.ContainerHostNotUp(
+            container=row.uuid, host='h-1')
+
+        response = self.delete('/v1/containers/%s?stop=True' % row.uuid,
+                               expect_errors=True)
+
+        self.assertEqual(409, response.status_int)
+        self.assertNotIn('h-1', response.text)
+        mock_delete.assert_not_called()
+        self.assertEqual(consts.RUNNING, row.status)
+
     @patch('zun.common.policy.enforce', return_value=True)
     @patch('zun.objects.Container.list')
     def test_the_next_page_is_asked_for_as_this_one_was(

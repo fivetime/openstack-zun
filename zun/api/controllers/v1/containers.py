@@ -1235,6 +1235,7 @@ class ContainersController(base.Controller):
             raise exception.InvalidValue(_('Valid force or stop values '
                                            'are: %s') % bools)
         compute_api = pecan.request.compute_api
+        stop_first = False
         if not force and not stop:
             utils.validate_container_state(container, 'delete')
         elif force and not stop:
@@ -1246,27 +1247,29 @@ class ContainersController(base.Controller):
             api_utils.version_check('stop', '1.12')
             utils.validate_container_state(container,
                                            'delete_after_stop')
-            if container.status == consts.RUNNING:
+            stop_first = container.status == consts.RUNNING
+            if stop_first:
                 check_policy_on_container(container.as_dict(),
                                           "container:stop")
+        try:
+            if stop_first:
                 LOG.debug('Calling compute.container_stop with %s '
                           'before delete', container.uuid)
                 compute_api.container_stop(context, container, 10)
-        container.status = consts.DELETING
-        if container.host:
-            try:
+            container.status = consts.DELETING
+            if container.host:
                 compute_api.container_delete(context, container, force)
-            except exception.ContainerHostNotUp as e:
-                # The record stays and so may the container: something to
-                # come back for, not a failure of this service. Only here:
-                # to other requests kubezun reads a 409 as one that will
-                # never do. The host's name is for the log, not the tenant.
-                LOG.warning('Container not deleted: %s', e)
-                raise exception.Conflict(_(
-                    'The host of the container is not available, so it '
-                    'cannot be deleted now. Try again later.'))
-        else:
-            drop_unplaced(context, container)
+            else:
+                drop_unplaced(context, container)
+        except exception.ContainerHostNotUp as e:
+            # The record stays and so may the container: something to
+            # come back for, not a failure of this service. Only here:
+            # to other requests kubezun reads a 409 as one that will
+            # never do. The host's name is for the log, not the tenant.
+            LOG.warning('Container not deleted: %s', e)
+            raise exception.Conflict(_(
+                'The host of the container is not available, so it '
+                'cannot be deleted now. Try again later.'))
         pecan.response.status = 204
 
     @pecan.expose('json')
