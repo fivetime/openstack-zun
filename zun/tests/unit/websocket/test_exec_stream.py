@@ -199,6 +199,24 @@ class TestCriStream(base.TestCase):
         self.assertEqual(bytes((channel.CLOSE, 0)),
                          stream._stdin.get_nowait())
 
+    def test_the_end_of_input_of_an_attached_terminal_is_kept(self):
+        # Told, the runtime lets go of the output with the input.
+        for tty in (True, False):
+            for protocol in (channel.V4, channel.V5):
+                stream = exec_stream.CriAttachStream(
+                    {'target': {'kind': 'cri-attach', 'uuid': 'u',
+                                'tty': tty}, 'stdin': True})
+                stream.protocol = protocol
+                stream.handler = mock.Mock(send_parts=[])
+
+                goes_on = stream._from_client(bytes((channel.CLOSE, 0)))
+
+                self.assertEqual(tty or protocol == channel.V5, goes_on)
+                self.assertEqual(tty or protocol == channel.V4,
+                                 stream._stdin.empty())
+                stream._from_client(bytes((channel.STDIN,)) + b'x')
+                self.assertFalse(stream._stdin.empty())
+
     def test_no_stdin_when_none_was_asked_for(self):
         stream = self._stream(channel.V5, stdin=False)
 
@@ -594,6 +612,41 @@ class TestAttachStream(base.TestCase):
         self.assertEqual([channel.frame(channel.STDOUT, b'done\n'),
                           channel.frame(channel.STDERR, b'err\n'),
                           channel.exit_code(7)], client.got)
+
+    def test_a_terminal_whose_input_ended_still_prints(self):
+        # The daemon ends the output with the input of a terminal: it is
+        # not told, and what was typed before still reaches the command.
+        state = {'Running': True}
+        stream = self._stream(state, dict(self.TARGET, tty=True))
+        ours, daemon = socket.socketpair()
+        self.addCleanup(daemon.close)
+        daemon.settimeout(1)
+        seen = []
+
+        def the_daemon():
+            try:
+                while True:
+                    data = daemon.recv(4096)
+                    seen.append(data)
+                    if not data:
+                        break
+            except socket.timeout:
+                daemon.sendall(b'done\r\n')
+            state.update(Running=False, ExitCode=0)
+            daemon.shutdown(socket.SHUT_WR)
+
+        thread = threading.Thread(target=the_daemon, daemon=True)
+        thread.start()
+        client = _Client([channel.frame(channel.STDIN, b'typed'),
+                          bytes((channel.CLOSE, channel.STDIN))])
+        with mock.patch.object(exec_stream.docker_utils, 'start_attach',
+                               return_value=(ours, b'')):
+            stream.run(client)
+        thread.join(5)
+
+        self.assertEqual([b'typed'], seen)
+        self.assertEqual([channel.frame(channel.STDOUT, b'done\r\n'),
+                          channel.exit_code(0)], client.got)
 
     def test_a_terminal_writes_one_stream_and_no_frames(self):
         stream = self._stream({'Running': True},

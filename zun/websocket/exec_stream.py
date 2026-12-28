@@ -494,6 +494,14 @@ class CriAttachStream(CriExecStream):
         """(the runtime's id for the container, its state, its code)."""
         return self._there.look()
 
+    def _from_client(self, message):
+        if (message and message[0] == channel.CLOSE and
+                self.target.get('tty')):
+            # Kept here: with the input of a terminal the runtime lets go
+            # of its output, and what is printed after that is lost.
+            return True
+        return super(CriAttachStream, self)._from_client(message)
+
     def _send_log(self):
         frames = [channel.frame(
             channel.STDERR if stream == b'stderr' and
@@ -911,6 +919,12 @@ class DockerExecStream(ExecStream):
         # command's stdin when its copy of ours ends. Through a dup, because
         # shutting down a TLS socket in Python also drops its TLS state, and
         # the output still has to be read through it.
+        if self.target.get('tty'):
+            # Not for a terminal: the daemon ends the output with it, and
+            # what the command goes on to print is lost. A terminal has no
+            # end of input but the one typed on it, and the CRI runtimes
+            # pass none on either.
+            return
         raw = socket.socket(fileno=os.dup(self.sock.fileno()))
         try:
             raw.shutdown(socket.SHUT_WR)
