@@ -1580,7 +1580,7 @@ class TestManager(base.TestCase):
         container = Container(self.context, **utils.get_test_container())
         mock_logs.return_value = [['stderr', b'oops\n']]
         self.assertEqual(
-            [['stderr', b'oops\n']],
+            [['stderr', 'oops\n']],
             self.compute_manager.container_logs_apart(
                 self.context, container, True, 3, None))
         mock_logs.assert_called_once_with(

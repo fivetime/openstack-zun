@@ -41,6 +41,7 @@ from zun.common.utils import wrap_container_event
 from zun.common.utils import wrap_exception
 from zun.compute import compute_node_tracker
 from zun.compute import container_actions
+from zun.compute import in_parts
 from zun.compute import node_files
 from zun.compute import notifications
 from zun.compute import reasons
@@ -181,6 +182,7 @@ class Manager(periodic_task.PeriodicTasks):
         self._unclaimed_files = set()
         self._stale_allocations = set()
         self._volumes_released = {}
+        self._long_answers = in_parts.Held()
 
     def _get_driver(self, container):
         if (isinstance(container, objects.Capsule) or
@@ -2027,10 +2029,10 @@ class Manager(periodic_task.PeriodicTasks):
         try:
             # A capsule's container is served by the capsule driver, which on a
             # host running docker for containers is a different one.
-            return self._get_driver(container).show_logs(context, container,
-                                         stdout=stdout, stderr=stderr,
-                                         timestamps=timestamps, tail=tail,
-                                         since=since)
+            return self._long_answers.give(
+                self._get_driver(container).show_logs(
+                    context, container, stdout=stdout, stderr=stderr,
+                    timestamps=timestamps, tail=tail, since=since))
         except exception.LogsRemoved:
             # Answered as that: nothing went wrong here.
             raise
@@ -2315,9 +2317,11 @@ class Manager(periodic_task.PeriodicTasks):
         LOG.debug('Showing container logs, streams apart: %s',
                   container.uuid)
         try:
-            return self._get_driver(container).show_logs(
-                context, container, stdout=True, stderr=True,
-                timestamps=timestamps, tail=tail, since=since, apart=True)
+            return self._long_answers.give(
+                self._get_driver(container).show_logs(
+                    context, container, stdout=True, stderr=True,
+                    timestamps=timestamps, tail=tail, since=since,
+                    apart=True))
         except exception.LogsRemoved:
             raise
         except exception.DockerError as e:
@@ -2327,6 +2331,12 @@ class Manager(periodic_task.PeriodicTasks):
         except Exception as e:
             LOG.exception("Unexpected exception: %s", str(e))
             raise
+
+    @messaging.expected_exceptions(exception.Conflict)
+    @translate_exception
+    def container_logs_more(self, context, container, token, number):
+        """The next part of a log too long for one message."""
+        return self._long_answers.more(token, number)
 
     @translate_exception
     def container_logs_url(self, context, container, stdout, stderr):

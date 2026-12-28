@@ -19,6 +19,7 @@ from zun.common import exception
 from zun.common import profiler
 from zun.common.i18n import _
 from zun.common import rpc_service
+from zun.compute import in_parts
 import zun.conf
 from zun import objects
 
@@ -78,6 +79,8 @@ class API(rpc_service.API):
                 which the proxy casts when it gives up on one.
         * 1.5 - Add container_logs_apart: the logs with what was written
                 to each stream told apart.
+        * 1.6 - Add container_logs_more: the rest of a log too long for
+                one message of the broker.
     """
 
     def __init__(self, context=None, topic=None):
@@ -135,16 +138,24 @@ class API(rpc_service.API):
     @check_container_host
     def container_logs(self, context, container, stdout, stderr,
                        timestamps, tail, since):
-        return self._call(container.host, 'container_logs',
-                          container=container, stdout=stdout, stderr=stderr,
-                          timestamps=timestamps, tail=tail, since=since)
+        return self._whole(container, self._call(
+            container.host, 'container_logs', container=container,
+            stdout=stdout, stderr=stderr, timestamps=timestamps, tail=tail,
+            since=since))
+
+    def _whole(self, container, answer):
+        """A log, however many messages it takes."""
+        return in_parts.taken(
+            answer, lambda token, number: self._call(
+                container.host, 'container_logs_more', container=container,
+                token=token, number=number))
 
     @check_container_host
     def container_logs_apart(self, context, container, timestamps, tail,
                              since):
-        return self._call(container.host, 'container_logs_apart',
-                          container=container, timestamps=timestamps,
-                          tail=tail, since=since)
+        return self._whole(container, self._call(
+            container.host, 'container_logs_apart', container=container,
+            timestamps=timestamps, tail=tail, since=since))
 
     @check_container_host
     def container_logs_url(self, context, container, stdout, stderr):
