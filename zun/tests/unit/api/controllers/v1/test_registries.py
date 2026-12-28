@@ -12,6 +12,7 @@
 
 from unittest import mock
 from unittest.mock import patch
+from urllib import parse
 
 from oslo_utils import uuidutils
 from webtest.app import AppError
@@ -137,6 +138,21 @@ class TestRegistryController(api_base.FunctionalTest):
         self.assertEqual(1, len(actual_registries))
         self.assertEqual(registry_list[-1].uuid,
                          actual_registries[0].get('uuid'))
+
+    @patch('zun.common.policy.enforce', return_value=True)
+    @patch('zun.objects.Registry.list')
+    def test_the_next_page_is_asked_for_as_this_one_was(
+            self, mock_list, mock_enforce):
+        # Without them the second page was of another listing.
+        row = utils.get_test_registry()
+        mock_list.return_value = [objects.Registry(self.context, **row)]
+
+        response = self.get('/v1/registries/?limit=1&name=mine&all_projects=true')
+
+        asked = parse.parse_qs(parse.urlsplit(response.json['next']).query)
+        self.assertEqual(
+            dict(name=['mine'], all_projects=['true'], limit=['1'], marker=[row['uuid']],
+                 sort_key=['id'], sort_dir=['asc']), asked)
 
     @patch('zun.objects.Registry.list')
     def test_get_all_registries_with_filter(self, mock_registry_list):

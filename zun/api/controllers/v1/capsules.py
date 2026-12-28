@@ -235,7 +235,9 @@ class CapsuleController(base.Controller):
         return CapsuleCollection.convert_with_links(
             capsules, limit, url=resource_url, expand=expand,
             sort_key=sort_key, sort_dir=sort_dir,
-            legacy_api_version=legacy_api_version)
+            legacy_api_version=legacy_api_version,
+            **{key: kwargs[key] for key in ('all_projects',)
+               if key in kwargs})
 
     @base.Controller.api_version("1.1", "1.31")
     @pecan.expose('json')

@@ -1,0 +1,8 @@
+---
+fixes:
+  - |
+    The ``next`` link of a listing of containers or registries carries the
+    filters and ``all_projects`` of the request, and that of capsules
+    ``all_projects``. The second page was of another listing without them.
+  - |
+    Deleting a container whose host is not up is answered with 409, not 500.

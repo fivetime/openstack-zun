@@ -449,6 +449,9 @@ class ContainersController(base.Controller):
             policy.enforce(context, "container:get_all_all_projects",
                            action="container:get_all_all_projects")
             context.all_projects = True
+        # What the next page has to be asked for with too.
+        asked = {key: kwargs[key] for key in ('all_projects', 'size')
+                 if key in kwargs}
         kwargs.pop('all_projects', None)
         limit = api_utils.validate_limit(kwargs.pop('limit', None))
         sort_dir = api_utils.validate_sort_dir(kwargs.pop('sort_dir', 'asc'))
@@ -466,6 +469,7 @@ class ContainersController(base.Controller):
                 policy_action = policies.CONTAINER % ('get_one:' + filter_key)
                 context.can(policy_action, might_not_exist=True)
                 filter_value = kwargs.pop(filter_key)
+                asked[filter_key] = filter_value
                 if filter_key == 'labels':
                     # Given as `labels=k=v,other` -- a repeated query
                     # parameter is awkward for callers to build, and the
@@ -495,7 +499,8 @@ class ContainersController(base.Controller):
                                                       expand=expand,
                                                       sizes=sizes,
                                                       sort_key=sort_key,
-                                                      sort_dir=sort_dir)
+                                                      sort_dir=sort_dir,
+                                                      **asked)
 
     @pecan.expose('json')
     @exception.wrap_pecan_controller_exception
@@ -1249,7 +1254,14 @@ class ContainersController(base.Controller):
                 compute_api.container_stop(context, container, 10)
         container.status = consts.DELETING
         if container.host:
-            compute_api.container_delete(context, container, force)
+            try:
+                compute_api.container_delete(context, container, force)
+            except exception.ContainerHostNotUp as e:
+                # The record stays and so may the container: something to
+                # come back for, not a failure of this service. Only here:
+                # to other requests kubezun reads a 409 as one that will
+                # never do.
+                raise exception.Conflict(str(e))
         else:
             drop_unplaced(context, container)
         pecan.response.status = 204

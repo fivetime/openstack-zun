@@ -108,6 +108,9 @@ class RegistryController(base.Controller):
             policy_action = policies.REGISTRY % 'get_all_all_projects'
             policy.enforce(context, policy_action, action=policy_action)
             context.all_projects = True
+        # What the next page has to be asked for with too.
+        asked = {key: kwargs[key] for key in ('all_projects',)
+                 if key in kwargs}
         kwargs.pop('all_projects', None)
         limit = api_utils.validate_limit(kwargs.pop('limit', None))
         sort_dir = api_utils.validate_sort_dir(kwargs.pop('sort_dir', 'asc'))
@@ -123,6 +126,7 @@ class RegistryController(base.Controller):
                 context.can(policy_action, might_not_exist=True)
                 filter_value = kwargs.pop(filter_key)
                 filters[filter_key] = filter_value
+                asked[filter_key] = filter_value
         marker_obj = None
         marker = kwargs.pop('marker', None)
         if marker:
@@ -141,7 +145,8 @@ class RegistryController(base.Controller):
         return RegistryCollection.convert_with_links(registries, limit,
                                                      url=resource_url,
                                                      sort_key=sort_key,
-                                                     sort_dir=sort_dir)
+                                                     sort_dir=sort_dir,
+                                                     **asked)
 
     @pecan.expose('json')
     @exception.wrap_pecan_controller_exception

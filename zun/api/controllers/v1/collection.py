@@ -10,6 +10,8 @@
 #    License for the specific language governing permissions and limitations
 #    under the License.
 
+from urllib import parse
+
 import pecan
 
 from zun.api.controllers import base
@@ -27,12 +29,17 @@ class Collection(base.APIBase):
         return len(self.collection) and len(self.collection) == limit
 
     def get_next(self, limit, url=None, **kwargs):
-        """Return a link to the next subset of the collection."""
+        """Return a link to the next subset of the collection.
+
+        :param kwargs: What this one was asked with -- filters, order,
+                       whose -- for the next to be of the same listing.
+        """
         if not self.has_next(limit):
             return None
 
         resource_url = url or self._type
-        q_args = ''.join(['%s=%s&' % (key, kwargs[key]) for key in kwargs])
+        q_args = ''.join(['%s&' % parse.urlencode({key: kwargs[key]})
+                          for key in kwargs])
         next_args = '?%(args)slimit=%(limit)d&marker=%(marker)s' % {
             'args': q_args, 'limit': limit,
             'marker': self.collection[-1]['uuid']}

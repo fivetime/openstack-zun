@@ -1872,6 +1872,12 @@ Zun→Kata direct-volume 通道,见 DESIGN §8.2 P3)。
 - **`--rm` 重名**(生产,worker4):容器结束后记录已标成 `Deleted`,但运行时里那个已停止的容器还在。随后任何一次 show 都去问运行时,又把记录写回 `Stopped`,约 2 秒后才由结束检查再标一次。这段时间名字被占住,`docker run --rm --name x` 连跑会报重名。现在 `auto_remove` 且已是 `Deleted` 的容器,show 直接按记录回答。
 - **程序不存在**:CRI 把它当成运行时错误返回,`execute` 和 `docker cp`(靠容器里的 tar)因此回 500。现在 `execute` 与 docker 一样给退出码 127;拷贝回 400,写明缺哪个程序。识别两种说法:runc / Kata Go 代理的 `executable file not found`,和 runtime-rs 代理的 `the file X was not found`。
 
+### 2026-12-28 主机不在线时 DELETE 容器回 409;列表的 next 保留条件
+
+- **DELETE 容器**:所在主机不在线(心跳超时或 `forced_down`)时,原来是 500,现在是 409,文字不变,记录保留。调用方(Senlin 的伸缩组)据此稍后再删。只改了这一处:其它操作仍是 500,因为 kubezun 把 409 当作"这个请求本身不行",不会重试。
+- **列表的 `next`**:原来只带 `limit`、`marker` 和排序,第二页会混进不符合条件的容器,或漏掉其它项目的。现在容器和镜像仓库列表保留过滤条件和 `all_projects`(容器还有 `size`),胶囊列表保留 `all_projects`,值都做 URL 编码。
+- 主机失联后的重建由 Senlin 负责:先建新容器,主机恢复后再删旧的。Zun 不做本地删除(用户 2026-12-28 定)。
+
 ## 八、验证
 
 改了 capsule schema / driver 加载 / CRI 版本,需要证明 API 契约没破:

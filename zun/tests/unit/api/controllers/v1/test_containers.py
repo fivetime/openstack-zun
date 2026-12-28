@@ -12,6 +12,7 @@
 
 from unittest import mock
 from unittest.mock import patch
+from urllib import parse
 
 from neutronclient.common import exceptions as n_exc
 from oslo_serialization import jsonutils
@@ -1205,6 +1206,38 @@ class TestContainerController(api_base.FunctionalTest):
         self.assertEqual(1, len(actual_containers))
         self.assertEqual(container_list[-1].uuid,
                          actual_containers[0].get('uuid'))
+
+    @patch('zun.objects.Container.save')
+    @patch('zun.objects.Container.get_by_uuid')
+    @patch('zun.compute.api.API.container_delete')
+    def test_one_on_a_host_that_is_down_is_deleted_later(
+            self, mock_delete, mock_get, mock_save):
+        row = objects.Container(self.context, **utils.get_test_container(
+            host='h-1', status=consts.STOPPED))
+        mock_get.return_value = row
+        mock_delete.side_effect = exception.ContainerHostNotUp(
+            container=row.uuid, host='h-1')
+
+        response = self.delete('/v1/containers/%s/' % row.uuid,
+                               expect_errors=True)
+
+        self.assertEqual(409, response.status_int)
+        self.assertIn('is not up', response.text)
+
+    @patch('zun.common.policy.enforce', return_value=True)
+    @patch('zun.objects.Container.list')
+    def test_the_next_page_is_asked_for_as_this_one_was(
+            self, mock_list, mock_enforce):
+        # Without them the second page was of another listing.
+        row = utils.get_test_container()
+        mock_list.return_value = [objects.Container(self.context, **row)]
+
+        response = self.get('/v1/containers/?limit=1&host=h-1&labels=a%3Db,c&all_projects=true')
+
+        asked = parse.parse_qs(parse.urlsplit(response.json['next']).query)
+        self.assertEqual(
+            dict(host=['h-1'], labels=['a=b,c'], all_projects=['true'], limit=['1'], marker=[row['uuid']],
+                 sort_key=['id'], sort_dir=['asc']), asked)
 
     @patch('zun.objects.Container.list')
     def test_get_all_containers_with_filter(self, mock_container_list):
