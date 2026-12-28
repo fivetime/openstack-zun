@@ -412,9 +412,9 @@ class CriExecStream(ExecStream):
             return True
         if message[0] == channel.CLOSE and self.target.get('tty'):
             # Kept here: with the input of a terminal the runtime lets go
-            # of its output, and what is printed after that is lost. An
-            # attach does it in every runtime, an exec in CRI-O's with a
-            # sandbox.
+            # of its output, and what is printed after that is lost.
+            # containerd does it for an attach, and did for an exec until
+            # 6faaa4a7d.
             return True
         if message[0] == channel.CLOSE and self.protocol != channel.V5:
             # The runtime has no way to be told; passed on it is ignored,
