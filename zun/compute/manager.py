@@ -1207,21 +1207,12 @@ class Manager(periodic_task.PeriodicTasks):
             is_available, is_error = driver.is_volume_available(context,
                                                                 volmap)
             if is_available:
-                try:
-                    return self._attach_free_volume(context, container,
-                                                    volmap, driver)
-                except exception.VolumeInUse:
-                    # Another took it between the look and this: it is
-                    # waited for like one that was never free.
-                    pass
+                break
             if is_error:
                 raise exception.VolumeNotPrepared(reasons.VOLUME_NOT_ATTACHED)
             if time.time() >= deadline:
                 raise exception.VolumeInUse(volume=volmap.cinder_volume_id)
             time.sleep(1)
-
-    @staticmethod
-    def _attach_free_volume(context, container, volmap, driver):
         LOG.info('Attaching volume %(volume)s to %(host)s as %(uuid)s starts',
                  {'volume': volmap.cinder_volume_id, 'host': CONF.host,
                   'uuid': container.uuid})
