@@ -303,6 +303,11 @@ def _read_archive(stream, path):
     return b''.join(held)
 
 
+#: The daemon's words for an archive that would write elsewhere than where
+#: it is unpacked, which it says with a 500.
+_LEADS_OUTSIDE = re.compile(r'invalid (?:entry name|hardlink target) (".*")')
+
+
 def _put_archive_with(docker, container_id, path, data, copy_uidgid,
                       no_overwrite_dir_non_dir):
     """put_archive with docker's two options, which docker-py cannot send.
@@ -2932,6 +2937,12 @@ class DockerDriver(driver.BaseDriver, driver.ContainerDriver,
             except errors.APIError as api_error:
                 if is_not_found(api_error):
                     raise exception.Invalid(_("%s") % str(api_error))
+                outside = _LEADS_OUTSIDE.search(
+                    str(api_error.explanation or ''))
+                if outside:
+                    raise exception.Invalid(_(
+                        'The archive has an entry that leads outside of the '
+                        'directory it is copied to: %s') % outside.group(1))
                 raise
 
     @check_container_id

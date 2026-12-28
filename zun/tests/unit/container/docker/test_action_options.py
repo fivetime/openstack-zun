@@ -15,6 +15,9 @@
 import contextlib
 from unittest import mock
 
+from docker import errors as docker_errors
+
+from zun.common import exception
 from zun.container.docker import driver
 from zun.tests import base
 
@@ -66,6 +69,20 @@ class TestDockerActionOptions(base.TestCase):
                           'noOverwriteDirNonDir': '1'},
                          self.docker._put.call_args.kwargs['params'])
         self.assertEqual(b'tar', self.docker._put.call_args.kwargs['data'])
+
+    def test_an_archive_that_leads_outside_is_the_callers_to_fix(self):
+        for said in ('invalid entry name "../up"',
+                     'invalid hardlink target "../../up"'):
+            answer = mock.Mock(status_code=500, reason='Internal Server Error',
+                               url='http+docker://localhost/v1.44/c/cid')
+            self.docker.put_archive.side_effect = docker_errors.APIError(
+                '500 Server Error', response=answer, explanation=said)
+            refused = self.assertRaises(
+                exception.Invalid, self.drv.put_archive, mock.Mock(),
+                self.container, '/x', b'tar')
+            self.assertIn('leads outside', str(refused))
+            self.assertIn('../up', str(refused))
+            self.assertNotIn('localhost', str(refused))
 
     def test_put_archive_without_options_is_as_before(self):
         self.drv.put_archive(mock.Mock(), self.container, '/x', b'tar')
