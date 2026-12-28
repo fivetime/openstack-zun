@@ -77,7 +77,13 @@ class CinderWorkflow(object):
     def attach_volume(self, volmap):
         # Outside the try: what a reservation that was refused would give
         # back is whoever's it is.
-        self.cinder_api.reserve_volume(volmap.cinder_volume_id)
+        try:
+            self.cinder_api.reserve_volume(volmap.cinder_volume_id)
+        except cinder_exception.BadRequest as e:
+            # Free a moment ago and somebody else's by now.
+            LOG.info('Volume %(volume)s was not reserved: %(err)s',
+                     {'volume': volmap.cinder_volume_id, 'err': e})
+            raise exception.VolumeInUse(volume=volmap.cinder_volume_id)
         try:
             return self._do_attach_volume(self.cinder_api, volmap)
         except Exception:

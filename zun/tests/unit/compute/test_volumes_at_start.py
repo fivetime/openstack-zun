@@ -188,6 +188,27 @@ class TestOnTheNode(base.TestCase):
         self.assertIn('is still in use', self.container.status_reason)
         self.attach_volume.assert_not_called()
 
+    def test_one_that_another_took_first_is_waited_for(self):
+        # Two started together both see it free, and one of them reserves
+        # it.
+        self._waiting(_volmap())
+        self.attach_volume.side_effect = [
+            exception.VolumeInUse(volume='vol-1'), None]
+        with mock.patch.object(manager.time, 'sleep') as sleep:
+            self.manager._attach_volumes_at_start(self.context,
+                                                  self.container)
+        sleep.assert_called_once()
+        self.assertEqual(2, self.attach_volume.call_count)
+
+    def test_and_told_of_when_it_is_not_given_back(self):
+        self._waiting(_volmap())
+        self.attach_volume.side_effect = exception.VolumeInUse(volume='v')
+        self.config(timeout_wait_volume_available=0, group='volume')
+        self.assertRaises(exception.VolumeInUse,
+                          self.manager._attach_volumes_at_start,
+                          self.context, self.container)
+        self.assertIn('is still in use', self.container.status_reason)
+
     def test_an_attach_that_failed_is_not_taken_for_one_that_did_not(self):
         volmap = _volmap()
         self._waiting(volmap)

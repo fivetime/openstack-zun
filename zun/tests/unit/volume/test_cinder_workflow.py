@@ -16,6 +16,7 @@ from cinderclient import exceptions as cinder_exception
 from os_brick import exception as os_brick_exception
 from oslo_serialization import jsonutils
 
+from zun.common import exception
 import zun.conf
 from zun.tests import base
 from zun.volume import cinder_workflow
@@ -67,6 +68,22 @@ class CinderWorkflowTestCase(base.TestCase):
         mock_cinder_api.terminate_connection.assert_not_called()
         mock_cinder_api.detach.assert_not_called()
         mock_cinder_api.unreserve_volume.assert_not_called()
+
+    @mock.patch('zun.volume.cinder_workflow.get_volume_connector')
+    @mock.patch('zun.volume.cinder_workflow.get_volume_connector_properties')
+    @mock.patch('zun.volume.cinder_api.CinderAPI')
+    def test_a_volume_another_reserved_first_is_in_use(
+            self, mock_cinder_api_cls, _prprts, _connector):
+        api = mock_cinder_api_cls.return_value
+        api.reserve_volume.side_effect = cinder_exception.BadRequest(
+            400, 'Invalid volume: Volume status must be available to '
+                 'reserve, but the status is attaching.')
+        volmap = mock.Mock(cinder_volume_id=self.fake_volume_id)
+        self.assertRaises(
+            exception.VolumeInUse,
+            cinder_workflow.CinderWorkflow(self.context).attach_volume,
+            volmap)
+        api.unreserve_volume.assert_not_called()
 
     @mock.patch('zun.volume.cinder_workflow.get_volume_connector')
     @mock.patch('zun.volume.cinder_workflow.get_volume_connector_properties')
