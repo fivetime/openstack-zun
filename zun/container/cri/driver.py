@@ -27,6 +27,7 @@ import base64
 import collections
 import json
 import posixpath
+import re
 import shlex
 import signal
 import stat as stat_lib
@@ -357,6 +358,12 @@ def _exec_conflict(container_id):
     return exception.Conflict(_(
         'Container %s is not running') % container_id)
 
+
+#: How the runtimes say that the program of an exec is not in the
+#: container: runc and kata's Go agent, and the agent of runtime-rs.
+_NO_SUCH_PROGRAM = re.compile(
+    r'exec: \\*"([^"\\]+)\\*": executable file not found|'
+    r'the file (\S+) was not found')
 
 #: What a file is, in the bits docker's stat of a path says it with.
 _GO_TYPE_BITS = {stat_lib.S_IFDIR: 1 << 31, stat_lib.S_IFLNK: 1 << 27,
@@ -3233,6 +3240,22 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
             raise
         return response.exit_code, response.stdout, response.stderr
 
+    def _exec_as_docker(self, container_id, cmd, timeout):
+        """_exec_in_container, where a program that is not there is a 127.
+
+        The runtime makes that an error of its own, indistinguishable by
+        code from a node in trouble, and it became a 500.
+        """
+        try:
+            return self._exec_in_container(container_id, cmd, timeout)
+        except grpc.RpcError as e:
+            missing = _NO_SUCH_PROGRAM.search(e.details() or '')
+            if not missing:
+                raise
+            return 127, b'', (
+                'exec: "%s": executable file not found in $PATH'
+                % (missing.group(1) or missing.group(2))).encode()
+
     def execute_create(self, context, container, command, interactive=False):
         """Prepare an exec. The CRI has no separate create step.
 
@@ -3422,7 +3445,7 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
         # deadline of its own.
         timeout = timeout or CONF.cri_exec_timeout
         try:
-            exit_code, out, err = self._exec_in_container(
+            exit_code, out, err = self._exec_as_docker(
                 exec_id, command, timeout)
         except grpc.RpcError as e:
             if e.code() == grpc.StatusCode.DEADLINE_EXCEEDED:
@@ -5507,7 +5530,7 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
             return b'', stat
         limit = CONF.compute.archive_max_mb
         try:
-            exit_code, out, err = self._exec_in_container(
+            exit_code, out, err = self._exec_as_docker(
                 container.container_id,
                 ['tar', '-cf', '-', '-C', directory, name],
                 CONF.cri_archive_timeout)
@@ -5528,11 +5551,17 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
 
     def _stat_in_container(self, container, path):
         """docker's stat for a path, read with the tools the image has."""
-        exit_code, out, _err = self._exec_in_container(
+        exit_code, out, err = self._exec_as_docker(
             container.container_id,
             ['sh', '-c',
              "stat -c '%s|%f|%Y|%N' " + shlex.quote(path)],
             CONF.cri_exec_timeout)
+        if exit_code == 127:
+            # No shell, or one without a stat: not a word on the path.
+            raise exception.Invalid(_('Could not read %(path)s: %(err)s')
+                                    % {'path': path,
+                                       'err': (err or b'').decode(
+                                           'utf-8', 'replace').strip()[:200]})
         if exit_code != 0:
             raise exception.Invalid(_('No such file or directory: %s') % path)
         fields = out.decode('utf-8', 'replace').strip().split('|')
@@ -5658,7 +5687,7 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
                     'utf-8', 'replace').strip()[:200])
 
     def _run_or_raise(self, container, argv, path):
-        exit_code, out, err = self._exec_in_container(
+        exit_code, out, err = self._exec_as_docker(
             container.container_id, argv, CONF.cri_archive_timeout)
         if exit_code != 0:
             raise exception.Invalid(_('Could not write to %(path)s: %(err)s')
@@ -6623,6 +6652,12 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
     def show(self, context, container):
         """Refresh a container's state from the runtime."""
         if not container.container_id:
+            return container
+        if container.auto_remove and container.status == consts.DELETED:
+            # Ended, and marked removed for it. The runtime keeps the dead
+            # container until its record is collected, and read from there
+            # it was Stopped again: a name `run --rm` had given back was
+            # taken again for two seconds (production, 2026-12-28).
             return container
         try:
             return self._show_container(context, container)

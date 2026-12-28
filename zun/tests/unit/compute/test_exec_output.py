@@ -255,6 +255,7 @@ class TestCriExecOutput(base.TestCase):
     def test_an_answer_the_runtime_will_not_send_is_said_so(self):
         error = grpc.RpcError()
         error.code = lambda: grpc.StatusCode.RESOURCE_EXHAUSTED
+        error.details = lambda: 'message larger than max'
         with mock.patch.object(self.driver, '_exec_in_container',
                                side_effect=error):
             e = self.assertRaises(exception.Invalid,

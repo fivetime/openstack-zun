@@ -1867,6 +1867,11 @@ Zun→Kata direct-volume 通道,见 DESIGN §8.2 P3)。
 
 **测试床**(node-04 CRI、node-06 Docker,配合网关):1–60 MB 文件、104 MB 目录拷出校验一致;1.2 GB 目录 88 秒,大小正确,zun-compute 内存只涨约 12 MB。
 
+### 2026-12-28 CRI 驱动:已删除的 `--rm` 容器不再变回 Stopped;找不到程序是 127
+
+- **`--rm` 重名**(生产,worker4):容器结束后记录已标成 `Deleted`,但运行时里那个已停止的容器还在。随后任何一次 show 都去问运行时,又把记录写回 `Stopped`,约 2 秒后才由结束检查再标一次。这段时间名字被占住,`docker run --rm --name x` 连跑会报重名。现在 `auto_remove` 且已是 `Deleted` 的容器,show 直接按记录回答。
+- **程序不存在**:CRI 把它当成运行时错误返回,`execute` 和 `docker cp`(靠容器里的 tar)因此回 500。现在 `execute` 与 docker 一样给退出码 127;拷贝回 400,写明缺哪个程序。识别两种说法:runc / Kata Go 代理的 `executable file not found`,和 runtime-rs 代理的 `the file X was not found`。
+
 ## 八、验证
 
 改了 capsule schema / driver 加载 / CRI 版本,需要证明 API 契约没破:
