@@ -238,6 +238,12 @@ class BaseDriver(object):
     #: plugged into it.
     releases_volumes_of_stopped = False
 
+    #: Whether the machine a container ran in goes on running once the
+    #: container has stopped. It is then put away (part_from_volumes)
+    #: whether or not there is a volume to take out of it: it holds
+    #: memory of the node, and answers at the container's address.
+    machine_outlives_container = False
+
     def part_from_volumes(self, context, container):
         """Take a stopped container's volumes out of whatever still has them.
 

@@ -21,6 +21,7 @@ from unittest import mock
 import grpc
 
 from zun.container.cri import driver as cri_driver
+from zun.container.docker import driver as docker_driver
 from zun.criapi import api_pb2
 from zun.tests import base
 
@@ -44,6 +45,11 @@ class TestPutAway(base.TestCase):
     def test_the_driver_says_it_lets_them_go(self):
         self.assertTrue(cri_driver.CriDriver.releases_volumes_of_stopped)
 
+    def test_and_that_the_machine_goes_on_without_the_container(self):
+        self.assertTrue(cri_driver.CriDriver.machine_outlives_container)
+        self.assertFalse(
+            docker_driver.DockerDriver.machine_outlives_container)
+
     def test_the_sandbox_is_stopped_and_not_removed(self):
         # Removed, it would take what the container wrote with it.
         with mock.patch.object(self.driver, '_sandbox_of',
@@ -59,6 +65,26 @@ class TestPutAway(base.TestCase):
         with mock.patch.object(self.driver, '_sandbox_of',
                                return_value='sb'):
             self.driver.part_from_volumes(self.context, self.container)
+
+    def test_one_stopped_is_not_stopped_again(self):
+        """The runtime takes its network down each time: 1.6 seconds."""
+        stop = self.driver.runtime_stub.StopPodSandbox
+        with mock.patch.object(self.driver, '_sandbox_of',
+                               return_value='sb'):
+            stop.side_effect = RuntimeError()
+            self.assertRaises(RuntimeError, self.driver.part_from_volumes,
+                              self.context, self.container)
+            stop.side_effect = None
+            self.driver.part_from_volumes(self.context, self.container)
+            self.driver.part_from_volumes(self.context, self.container)
+        self.driver._stop_sandbox('sb')
+        self.assertEqual(2, stop.call_count)
+
+        self.driver._stop_sandbox('another')
+        self.assertEqual(3, stop.call_count)
+
+        self.driver._remove_sandbox('sb')
+        self.assertEqual({'another'}, self.driver._sandboxes_stopped)
 
     def test_one_that_would_not_stop_is_said(self):
         self.driver.runtime_stub.StopPodSandbox.side_effect = RuntimeError()

@@ -5075,9 +5075,10 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
 
     #: The sandbox of a stopped container is a machine that goes on
     #: running with the container's volumes plugged in, so it is put away
-    #: before they are let go (part_from_volumes) and the start makes
-    #: another.
+    #: once the container has stopped (part_from_volumes), before they are
+    #: let go, and the start makes another.
     releases_volumes_of_stopped = True
+    machine_outlives_container = True
 
     def part_from_volumes(self, context, container):
         """Stop the sandbox of a stopped container, which unplugs them.
@@ -5090,15 +5091,31 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
         sandbox = self._sandbox_of(container)
         if sandbox is None:
             return
+        if not self._stop_sandbox(sandbox):
+            return
+        LOG.info('Sandbox %(id)s of stopped container %(uuid)s was stopped '
+                 'too; the start makes another',
+                 {'id': sandbox, 'uuid': container.uuid})
+
+    def _stop_sandbox(self, sandbox):
+        """Stop a sandbox for good. False if this service already has.
+
+        Asked twice, the runtime takes down its network twice, and a start
+        waits for that. Remembered here and not read from the runtime,
+        whose "not ready" is also said of one that died with its network
+        still up; forgotten with the service, which stops it once more.
+        """
+        stopped = self.__dict__.setdefault('_sandboxes_stopped', set())
+        if sandbox in stopped:
+            return False
         try:
             self.runtime_stub.StopPodSandbox(
                 api_pb2.StopPodSandboxRequest(pod_sandbox_id=sandbox))
         except grpc.RpcError as e:
             if e.code() != grpc.StatusCode.NOT_FOUND:
                 raise
-        LOG.info('Sandbox %(id)s of stopped container %(uuid)s was stopped '
-                 'for its volumes to be let go; the start makes another',
-                 {'id': sandbox, 'uuid': container.uuid})
+        stopped.add(sandbox)
+        return True
 
     def _sandbox_was_put_away(self, container):
         """Whether the container has a sandbox that no longer runs.
@@ -6069,13 +6086,7 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
         old_sandbox = self._sandbox_of(container)
         attempt = self._attempt_of(old) + 1
         if old_sandbox is not None:
-            try:
-                self.runtime_stub.StopPodSandbox(
-                    api_pb2.StopPodSandboxRequest(
-                        pod_sandbox_id=old_sandbox))
-            except grpc.RpcError as e:
-                if e.code() != grpc.StatusCode.NOT_FOUND:
-                    raise
+            self._stop_sandbox(old_sandbox)
         volmaps = objects.VolumeMapping.list_by_container(context,
                                                           container.uuid)
         new_sandbox = None
@@ -7067,6 +7078,7 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
             if e.code() != grpc.StatusCode.NOT_FOUND:
                 raise
             LOG.debug("podsandbox %s was already gone", pod_id)
+        self.__dict__.get('_sandboxes_stopped', set()).discard(pod_id)
 
     @staticmethod
     def _kill_vm(pod_id, proc='/proc'):

@@ -1239,6 +1239,8 @@ class Manager(periodic_task.PeriodicTasks):
     def _release_volumes_of_stopped(self, context, container):
         """Let go of what a start attached, until the next start.
 
+        And of the machine it ran in, where that goes on without it.
+
         Never raises: the container has stopped whether or not its volume
         could be let go, and one that could not is held as it was -- the
         next start finds it attached, the next stop tries again.
@@ -1259,13 +1261,13 @@ class Manager(periodic_task.PeriodicTasks):
             return
         volmaps = [v for v in volmaps
                    if self._to_release(context, driver, container, v)]
-        if not volmaps:
+        if not volmaps and not driver.machine_outlives_container:
             return
         try:
             driver.part_from_volumes(context, container)
         except Exception as e:
-            LOG.warning('The volumes of stopped container %(uuid)s stay '
-                        'attached to it: %(err)s',
+            LOG.warning('Stopped container %(uuid)s keeps its volumes and '
+                        'the machine it ran in: %(err)s',
                         {'uuid': container.uuid, 'err': e})
             return
         for volmap in volmaps:
@@ -1408,12 +1410,22 @@ class Manager(periodic_task.PeriodicTasks):
         stays stopped, and not by its change of status: whoever asks after
         a container has its record brought up to date, so the change is as
         often seen there as here.
+
+        Not on the sweep, which would have the containers to be restarted
+        wait while the machines of others are stopped; and one after
+        another, as after a restart of this service it is every stopped
+        container of the node.
         """
         seen = getattr(self, '_seen_stopped', set())
         stopped = {c.uuid for c in containers
                    if getattr(c, 'status', None) == consts.STOPPED}
         self._seen_stopped = set(stopped)
-        for uuid in stopped - seen:
+        if stopped - seen:
+            utils.spawn_worker(self._release_each_after_exit, context,
+                               stopped - seen)
+
+    def _release_each_after_exit(self, context, uuids):
+        for uuid in uuids:
             try:
                 if self._release_after_exit(context, uuid) is True:
                     # Kept for a restart that may come. Found stopped

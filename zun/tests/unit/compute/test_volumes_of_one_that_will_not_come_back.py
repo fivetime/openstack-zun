@@ -132,6 +132,10 @@ class TestOneThatMayComeBackIsLookedAtAgain(base.TestCase):
         p.start()
         self.addCleanup(p.stop)
         self.manager = manager.Manager()
+        p = mock.patch.object(manager.utils, 'spawn_worker',
+                              side_effect=lambda f, *a: f(*a))
+        p.start()
+        self.addCleanup(p.stop)
         self.stopped = [mock.Mock(uuid='was', status=consts.STOPPED)]
 
     def _look(self, again):

@@ -118,6 +118,38 @@ class TestReleased(base.TestCase):
 
         self.part_from_volumes.assert_not_called()
 
+    def test_nor_is_one_with_none_where_its_machine_ended_with_it(self):
+        self._stop()
+
+        self.part_from_volumes.assert_not_called()
+
+    def test_one_with_none_is_put_away_where_its_machine_goes_on(self):
+        """A stopped container kept its VM: 200 MB, and it answered a ping."""
+        with mock.patch.object(FakeDriver, 'machine_outlives_container',
+                               True, create=True):
+            self._stop()
+            self._stop(_volmap(waits=False))
+            self.part_from_volumes.side_effect = Exception('would not')
+            self._stop()
+
+        self.assertEqual(3, self.part_from_volumes.call_count)
+        self.detach_volume.assert_not_called()
+        self.assertEqual(consts.STOPPED, self.container.status)
+        self.assertFalse(hasattr(self, 'failed'))
+
+    def test_one_that_ended_by_itself_is_put_away_too(self):
+        with mock.patch.object(FakeDriver, 'machine_outlives_container',
+                               True, create=True):
+            self._exited(policy={'Name': 'always',
+                                 'MaximumRetryCount': '0'})
+            self._exited(status=consts.RUNNING)
+            self._exited(auto_remove=True)
+            self.part_from_volumes.assert_not_called()
+
+            self._exited()
+
+        self.part_from_volumes.assert_called_once()
+
     def test_one_the_driver_could_not_part_from_keeps_them(self):
         self.part_from_volumes.side_effect = Exception('sandbox would not')
         volmap = _volmap()
@@ -261,6 +293,26 @@ class TestFoundStoppedByTheSweep(base.TestCase):
         self.was = mock.Mock(uuid='was', status=consts.STOPPED)
         self.runs = mock.Mock(uuid='runs', status=consts.RUNNING)
 
+        self.elsewhere = []
+        p = mock.patch.object(
+            manager.utils, 'spawn_worker',
+            side_effect=lambda f, *a: self.elsewhere.append((f, a)))
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_the_sweep_does_not_wait_for_it(self):
+        """A machine takes seconds to stop, and restarts wait on the sweep."""
+        with mock.patch.object(objects.Capsule, 'list_by_host',
+                               return_value=[]), \
+                mock.patch.object(objects.Container, 'list_by_host',
+                                  return_value=[self.was]), \
+                mock.patch.object(FakeDriver, 'update_containers_states',
+                                  create=True), \
+                mock.patch.object(self.manager, '_release_after_exit') as m:
+            self.manager.sync_container_state(self.context)
+            m.assert_not_called()
+            self.assertEqual(1, len(self.elsewhere))
+
     def _sweep(self, look=None, failing=None):
         with mock.patch.object(objects.Capsule, 'list_by_host',
                                return_value=[]), \
@@ -272,6 +324,9 @@ class TestFoundStoppedByTheSweep(base.TestCase):
                 mock.patch.object(self.manager, '_release_after_exit',
                                   side_effect=failing) as m:
             self.manager.sync_container_state(self.context)
+            while self.elsewhere:
+                func, args = self.elsewhere.pop()
+                func(*args)
         return sorted(c[0][1] for c in m.call_args_list)
 
     def _exits(self, context, containers, manager):
