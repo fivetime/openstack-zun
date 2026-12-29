@@ -23,6 +23,10 @@ from zun.tests import base
 UUID = 'c0ffee00-0000-4000-8000-000000000001'
 
 
+# Seconds. A container waits this long for nothing, on average half of it.
+LOOK_AGAIN = 0.125
+
+
 class FakeVIF(object):
     def __init__(self, active=False, id='port-1'):
         self.active = active
@@ -89,7 +93,7 @@ class RegistryTest(base.TestCase):
         self.clock.on_sleep = self._set_active
         vif = self.plugin.add(self._params())
         self.assertIsInstance(vif, FakeVIF)
-        self.assertEqual(1, self.clock.now - 1000.0)
+        self.assertEqual(LOOK_AGAIN, self.clock.now - 1000.0)
 
     def test_an_add_waits_no_longer_than_it_is_waited_for(self):
         self.config(vif_active_timeout=60, group='cni_daemon')
@@ -110,7 +114,7 @@ class RegistryTest(base.TestCase):
         self.clock.on_sleep = gone
         self.assertRaises(exception.ResourceNotReady,
                           self.plugin.add, self._params())
-        self.assertEqual(1, self.clock.now - 1000.0)
+        self.assertEqual(LOOK_AGAIN, self.clock.now - 1000.0)
 
     def test_an_add_whose_sandbox_is_taken_down_ends_at_once(self):
         def deleted():
@@ -118,7 +122,7 @@ class RegistryTest(base.TestCase):
         self.clock.on_sleep = deleted
         self.assertRaises(exception.ResourceNotReady,
                           self.plugin.add, self._params())
-        self.assertEqual(1, self.clock.now - 1000.0)
+        self.assertEqual(LOOK_AGAIN, self.clock.now - 1000.0)
 
     def test_an_add_replaced_by_another_sandbox_ends_at_once(self):
         def replaced():
@@ -127,7 +131,7 @@ class RegistryTest(base.TestCase):
         self.clock.on_sleep = replaced
         self.assertRaises(exception.ResourceNotReady,
                           self.plugin.add, self._params())
-        self.assertEqual(1, self.clock.now - 1000.0)
+        self.assertEqual(LOOK_AGAIN, self.clock.now - 1000.0)
 
     def test_a_del_that_came_first_stops_its_add(self):
         # The runtime gave the ADD up and took the sandbox down; the ADD

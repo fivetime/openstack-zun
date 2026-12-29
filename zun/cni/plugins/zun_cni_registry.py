@@ -29,7 +29,9 @@ from zun import objects
 
 LOG = logging.getLogger(__name__)
 CONF = cfg.CONF
-RETRY_DELAY = 1000  # 1 second in milliseconds
+# Milliseconds between looks at the registry, which is on this node: what asks
+# neutron is the watcher, once a second for all of them.
+RETRY_DELAY = 125
 TYPE_CAPSULE = 'CAPSULE'
 TYPE_CONTAINER = 'CONTAINER'
 

@@ -23,6 +23,7 @@ from http import client as httplib
 from oslo_concurrency import lockutils
 from oslo_config import cfg
 from oslo_log import log as logging
+from oslo_privsep import priv_context
 from oslo_serialization import jsonutils
 
 from zun.cni import api as cni_api
@@ -32,12 +33,40 @@ from zun.cni import utils as cni_utils
 from zun.common import consts
 from zun.common import context as zun_context
 from zun.common import exception
+from zun.common import privileged
 from zun.common import utils
 from zun.network import neutron
 from zun import objects
 
 LOG = logging.getLogger(__name__)
 CONF = cfg.CONF
+
+
+def start_privileged():
+    """Fork this request's privileged daemons, rather than execute them.
+
+    A request is served in a process of its own, so the daemons it calls are
+    its own as well. Started as they are first called for, each was a new
+    interpreter that imported all of this again: three of the five seconds
+    a container waited for its network, and a CPU busy for as long. Forked,
+    they have it all already.
+
+    ⚠️ Before anything else in the request: it has one thread until then,
+    and a fork among several copies whatever locks the others hold.
+
+    Forking takes the privileges being there. Without them the daemons are
+    started as before, through the root helper.
+    """
+    if os.geteuid() != 0:
+        return
+    for context in (privileged.default, privileged.cni):
+        if context.channel is not None:
+            continue
+        try:
+            context.start(priv_context.Method.FORK)
+        except Exception:
+            # Left to be started by the first call that needs it.
+            LOG.exception('A privileged daemon could not be forked')
 
 
 class DaemonServer(object):
@@ -54,6 +83,7 @@ class DaemonServer(object):
                         'Connection': 'close'}
 
     def _prepare_request(self):
+        start_privileged()
         params = cni_utils.CNIParameters(flask.request.get_json())
         LOG.debug('Received %s request. CNI Params: %s',
                   params.CNI_COMMAND, params)

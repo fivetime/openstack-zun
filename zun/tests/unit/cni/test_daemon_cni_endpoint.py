@@ -21,6 +21,7 @@ runs in a container does not. /cni does the conversion in the daemon.
 from unittest import mock
 
 from os_vif import objects as osv_objects
+from oslo_privsep import priv_context
 from oslo_serialization import jsonutils
 
 from zun.cni import api as cni_api
@@ -51,6 +52,9 @@ class CNIEndpointTest(base.TestCase):
     def setUp(self):
         super(CNIEndpointTest, self).setUp()
         self.plugin = mock.Mock()
+        start = mock.patch.object(service, 'start_privileged')
+        self.start_privileged = start.start()
+        self.addCleanup(start.stop)
         self.client = service.DaemonServer(self.plugin).application \
             .test_client()
 
@@ -170,3 +174,56 @@ class CNIEndpointTest(base.TestCase):
 
         self.assertEqual(202, resp.status_code)
         self.assertIn('versioned_object.data', resp.data.decode())
+
+    def test_the_privileged_daemons_are_there_before_the_work(self):
+        order = mock.Mock()
+        order.attach_mock(self.start_privileged, 'start')
+        order.attach_mock(self.plugin.add, 'add')
+        self.plugin.add.return_value = _vif()
+
+        self._call('ADD')
+
+        self.assertEqual(['start', 'add'],
+                         [call[0] for call in order.mock_calls[:2]])
+
+
+class StartPrivilegedTest(base.TestCase):
+    """A request has a process of its own, and so its own daemons."""
+
+    def setUp(self):
+        super(StartPrivilegedTest, self).setUp()
+        self.contexts = []
+        for name in ('default', 'cni'):
+            context = mock.Mock(channel=None)
+            p = mock.patch.object(service.privileged, name, context)
+            p.start()
+            self.addCleanup(p.stop)
+            self.contexts.append(context)
+
+    @mock.patch.object(service.os, 'geteuid', return_value=0)
+    def test_root_forks_them(self, _euid):
+        service.start_privileged()
+        for context in self.contexts:
+            context.start.assert_called_once_with(priv_context.Method.FORK)
+
+    @mock.patch.object(service.os, 'geteuid', return_value=42424)
+    def test_others_leave_it_to_the_helper(self, _euid):
+        # Started as they are first called for, through sudo or rootwrap.
+        service.start_privileged()
+        for context in self.contexts:
+            context.start.assert_not_called()
+
+    @mock.patch.object(service.os, 'geteuid', return_value=0)
+    def test_one_that_runs_is_left_alone(self, _euid):
+        self.contexts[0].channel = mock.Mock()
+        service.start_privileged()
+        self.contexts[0].start.assert_not_called()
+        self.contexts[1].start.assert_called_once_with(
+            priv_context.Method.FORK)
+
+    @mock.patch.object(service.os, 'geteuid', return_value=0)
+    def test_a_fork_that_fails_is_not_the_end_of_the_request(self, _euid):
+        self.contexts[0].start.side_effect = OSError('no more processes')
+        service.start_privileged()
+        self.contexts[1].start.assert_called_once_with(
+            priv_context.Method.FORK)
