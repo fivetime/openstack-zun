@@ -15,6 +15,7 @@
 from unittest import mock
 
 from zun.common import exception
+from zun.compute import reasons
 from zun.container.cri import driver as cri_driver
 from zun.criapi import api_pb2
 from zun.tests import base
@@ -24,7 +25,8 @@ def _container(**fields):
     defaults = dict(extra_hosts=None, ulimits=None, shm_size=None,
                     read_only=None, init=None, group_add=None,
                     oom_score_adj=None, tmpfs=None, dns_options=None,
-                    user=None, privileged=False, healthcheck=None)
+                    user=None, privileged=False, healthcheck=None,
+                    entrypoint=None, command=None)
     defaults.update(fields)
     return mock.Mock(**defaults)
 
@@ -84,6 +86,33 @@ class TestCarried(base.TestCase):
                 capsule, ['10.0.0.2'], ['svc'], dns_options=['ndots:2'])
 
         self.assertEqual(['ndots:2'], list(config.dns_config.options))
+
+
+class TestWhatRuns(base.TestCase):
+
+    def _runs(self, entrypoint, command):
+        return cri_driver._what_runs(
+            _container(entrypoint=entrypoint, command=command))
+
+    def test_the_images_own_entrypoint_unless_one_is_given(self):
+        self.assertEqual(([], ['-v']), self._runs(None, ['-v']))
+        self.assertEqual(([], []), self._runs([], None))
+        self.assertEqual((['/bin/tini', '--'], ['sleep', '9']),
+                         self._runs(['/bin/tini', '--'], ['sleep', '9']))
+
+    def test_an_empty_entrypoint_takes_the_images_away(self):
+        # `docker run --entrypoint '' image echo hi`. Passed on as it was,
+        # the runtime looked for a program with no name.
+        self.assertEqual((['echo', 'hi'], []), self._runs([''],
+                                                          ['echo', 'hi']))
+
+    def test_an_empty_entrypoint_and_no_command_leave_nothing_to_run(self):
+        # And not the image's: docker answers this too, before anything is
+        # made.
+        error = self.assertRaises(
+            exception.Invalid, cri_driver._refuse_what_cri_cannot_carry,
+            _container(entrypoint=[''], command=[]))
+        self.assertEqual(reasons.NO_COMMAND, str(error))
 
 
 class TestRefused(base.TestCase):

@@ -515,6 +515,21 @@ def _runtime_of(container):
         CONF.container_runtime)
 
 
+def _what_runs(container):
+    """The CRI's `command` and `args`: docker's entrypoint and command.
+
+    `command` left empty is what makes the runtime use the image's own
+    entrypoint, so an override reaches it only when one was asked for. One
+    empty word is docker's way of asking for none at all (`--entrypoint
+    ''`), which the CRI has no word for: the command is then what runs.
+    """
+    entrypoint = [str(part) for part in (container.entrypoint or [])]
+    command = [str(part) for part in (container.command or [])]
+    if entrypoint == ['']:
+        return command, []
+    return entrypoint, command
+
+
 def _refuse_what_cri_cannot_carry(container):
     """Refuse the create options this driver has nowhere to put.
 
@@ -525,6 +540,8 @@ def _refuse_what_cri_cannot_carry(container):
     tell it so. (extra_hosts has no field either, and is written into the
     hosts file the driver makes for the sandbox.)
     """
+    if container.entrypoint == [''] and not container.command:
+        raise exception.Invalid(reasons.NO_COMMAND)
     missing = nri.missing(container, _runtime_of(container))
     if missing:
         raise exception.Invalid(_(
@@ -1754,9 +1771,7 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
     def _get_container_config(self, context, capsule, container,
                               requested_volumes, attempt=None,
                               image=None, disk_size=None):
-        args = []
-        if container.command:
-            args = [str(c) for c in container.command]
+        command, args = _what_runs(container)
         envs = []
         if container.environment:
             # KeyValue.value is bytes in the v1 runtime API, unlike the
@@ -1799,17 +1814,11 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
         if attempt is None:
             attempt = _restart_count(container)
 
-        # `command` is the entrypoint and `args` are its arguments -- the
-        # same split docker has, under different names. Leaving `command`
-        # empty is what makes the runtime use the image's own entrypoint,
-        # so an override reaches here only when one was asked for.
-        entrypoint = [str(part) for part in (container.entrypoint or [])]
-
         return api_pb2.ContainerConfig(
             metadata=api_pb2.ContainerMetadata(name=container.name,
                                                attempt=attempt),
             image=api_pb2.ImageSpec(image=image or container.image),
-            command=entrypoint,
+            command=command,
             tty=container.tty,
             stdin=container.interactive,
             # A container of its own that takes input without a terminal

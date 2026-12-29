@@ -45,7 +45,7 @@ class VolumeAtStartTest(base.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
         self.container = mock.Mock(uuid='u-1', container_id='made-first',
-                                   command=None, environment=None,
+                                   command=None, entrypoint=None, environment=None,
                                    runtime=None)
         patcher = mock.patch('zun.objects.VolumeMapping.list_by_container')
         self.volmaps = patcher.start()
