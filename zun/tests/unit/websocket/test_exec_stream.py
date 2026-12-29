@@ -351,7 +351,8 @@ class TestAStartTheRuntimeRefused(base.TestCase):
             b'the file nosuchcmd was not found'))
 
         self.assertEqual(127, refusal.code())
-        self.assertIn(b'the file nosuchcmd was not found', refusal.words())
+        self.assertIn(b'exec: "nosuchcmd": executable file not found in $PATH',
+                      refusal.words())
 
     def test_what_a_command_prints_is_passed_on_as_it_arrives(self):
         refusal = exec_stream._Refusal(exec_stream._DockerFrames())

@@ -84,3 +84,38 @@ class TestAProgramTheRuntimeRefuses(base.TestCase):
                     target = driver.execute_create_stream(
                         None, kind(uuid='u'), ['x'], False, tty=tty)
                     self.assertEqual(said, target.get('docker_words', False))
+
+
+class TestTheSameOnADockerDaemon(base.TestCase):
+    """dockerd writes the refusal into the stream, quoted once less."""
+
+    def _refusal(self, message, workdir=None):
+        refusal = exec_stream._Refusal(mock.Mock(), workdir=workdir)
+        refusal.seen = (
+            'Others("failed to handle message handler TaskRequest\\n\\n'
+            'Caused by:\\n    0: start process\\n    4: rpc status: Status '
+            '{ code: INTERNAL, message: \\"%s\\\\n\\\\nStack backtrace:'
+            '\\\\n   0: <unknown>' % message).encode()
+        return refusal
+
+    def test_a_name_in_quotes_is_not_where_the_reason_ends(self):
+        refusal = self._refusal(
+            'exec: \\\\\\"/etc/passwd\\\\\\": permission denied')
+
+        self.assertEqual('exec: "/etc/passwd": permission denied',
+                         refusal.reason())
+        self.assertEqual(126, refusal.code())
+
+    def test_one_that_is_missing_is_said_as_docker_says_it(self):
+        refusal = self._refusal(
+            'the file /nope was not found: no such file or directory')
+
+        self.assertEqual('exec: "/nope": executable file not found in $PATH',
+                         refusal.reason())
+        self.assertEqual(127, refusal.code())
+
+    def test_any_other_reason_is_told_as_it_was(self):
+        refusal = self._refusal('no such user')
+
+        self.assertEqual('no such user', refusal.reason())
+        self.assertEqual(126, refusal.code())

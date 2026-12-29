@@ -817,6 +817,10 @@ class _Refusal(object):
             # docker's sentence for it.
             return ('chdir to cwd ("%s") set in config.json failed: no '
                     'such file or directory' % self.workdir)
+        # A program's name can come in quotes, where REASON would stop.
+        refused = refusals.program(self.seen.decode('utf-8', 'replace'))
+        if refused:
+            return refused[1]
         return said or 'the runtime gave no reason'
 
     def code(self):
