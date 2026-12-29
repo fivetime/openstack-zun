@@ -616,6 +616,11 @@ REASON_HEALTH = 'health'            # its healthcheck concluded otherwise
 
 _UP = (consts.RUNNING, consts.RESTARTING, consts.PAUSED)
 
+#: The operations that do nothing to a container's process.
+_BESIDE_THE_PROCESS = frozenset((
+    consts.NETWORK_ATTACHING, consts.NETWORK_DETACHING,
+    consts.SG_ADDING, consts.SG_REMOVING))
+
 
 def reason_for(container, before):
     """Which of the above a save was, or None.
@@ -629,8 +634,20 @@ def reason_for(container, before):
     """
     if not before:
         return None
-    if container.task_state or before.get('task_state'):
-        return REASON_OPERATION
+    tasks = {container.task_state, before.get('task_state')} - {None}
+    if not tasks:
+        return _by_itself(container, before)
+    if tasks <= _BESIDE_THE_PROCESS:
+        # What the process did meanwhile it did by itself. Told as the
+        # operation's, a healthcheck that concluded something while a
+        # network was taken off was never heard of (production,
+        # 2026-12-29).
+        return _by_itself(container, before) or REASON_OPERATION
+    return REASON_OPERATION
+
+
+def _by_itself(container, before):
+    """What the runtime did to a container between two looks, or None."""
     was, now = before.get('status'), container.status
     restarts = _held(container, 'restart_count') or 0
     counted = restarts > (before.get('restart_count') or 0)
