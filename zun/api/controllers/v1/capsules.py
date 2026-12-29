@@ -215,6 +215,8 @@ class CapsuleController(base.Controller):
         policy.enforce(context, "capsule:get_all",
                        action="capsule:get_all")
         if utils.is_all_projects(kwargs):
+            policy.enforce(context, "capsule:get_all_all_projects",
+                           action="capsule:get_all_all_projects")
             context.all_projects = True
         limit = api_utils.validate_limit(kwargs.get('limit'))
         sort_dir = api_utils.validate_sort_dir(kwargs.get('sort_dir', 'asc'))

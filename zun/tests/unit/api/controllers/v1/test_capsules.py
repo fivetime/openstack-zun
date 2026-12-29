@@ -1197,6 +1197,9 @@ class TestCapsuleController(api_base.FunctionalTest):
         mock_capsule_list.return_value = [test_capsule_obj]
         mock_container_show.return_value = test_container_obj
 
+        # To one the rule allows; it is an administrator's by default.
+        self.policy.set_rules({'capsule:get_all_all_projects': '@',
+                               'capsule:get_all': '@'})
         response = self.app.get('/v1/capsules/?all_projects=1')
 
         mock_capsule_list.assert_called_once_with(mock.ANY,
@@ -1408,3 +1411,36 @@ class TestRefusedCapsuleLeavesNothing(api_base.FunctionalTest):
                              content_type='application/json')
         self.assertEqual(202, response.status_int)
         self.assertEqual(3, len(self._left()))
+
+
+class TestListingEveryProjectsCapsules(api_base.FunctionalTest):
+    """Asking for every project's capsules is asked permission for.
+
+    It was not: `all_projects` was taken from whoever passed it, with
+    only the rule for listing one's own (2026-12-29). The database then
+    went by the caller's role, so a tenant got its own and no refusal;
+    a collector that lists them all to decide what has been deleted has
+    to be refused where it may not, not handed a part.
+    """
+
+    def test_is_refused_where_the_rule_does_not_allow_it(self):
+        rule = 'capsule:get_all_all_projects'
+        self.policy.set_rules({
+            rule: 'project_id:non_fake',
+            'capsule:get_all': 'project_id:fake_project'})
+
+        response = self.get('/v1/capsules/?all_projects=1',
+                            expect_errors=True)
+
+        self.assertEqual(403, response.status_int)
+        self.assertEqual(
+            "Policy doesn't allow %s to be performed." % rule,
+            response.json['errors'][0]['detail'])
+
+    @patch('zun.objects.Capsule.list', return_value=[])
+    def test_ones_own_are_listed_without_it(self, listed):
+        self.policy.set_rules({
+            'capsule:get_all_all_projects': 'project_id:non_fake',
+            'capsule:get_all': 'project_id:fake_project'})
+
+        self.assertEqual(200, self.get('/v1/capsules/').status_int)
