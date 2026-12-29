@@ -29,6 +29,12 @@ being sampled while zun-compute is stopped; nothing of a tenant's own is in
 them. They are readable by any user of the node and must not be mounted into
 a tenant's container.
 
+Name one on a file system that a reboot empties, such as below ``/run`` of the
+host: after a reboot the files are of before it, and are right again only once
+zun-compute has compared them with the database. Left on a disk they would be
+read meanwhile, for containers that may have been moved to another node while
+this one was down. Restarting zun-compute alone leaves them where they are.
+
 Nothing is written when this is not set.
 """),
     cfg.IntOpt('record_interval',

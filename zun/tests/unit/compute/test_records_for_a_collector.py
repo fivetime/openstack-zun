@@ -67,6 +67,33 @@ class TestARecord(base.TestCase):
         self.assertEqual(0o644, stat.S_IMODE(
             os.stat(os.path.join(self.dir, 'u-1.json')).st_mode))
 
+    def test_the_way_to_it_is_open_whatever_the_services_umask(self):
+        # Under /run it is made anew after every boot, parents and all,
+        # and the collector is another user.
+        top = tempfile.mkdtemp()
+        where = os.path.join(top, 'zun', 'metering')
+        before = os.umask(0o077)
+        self.addCleanup(os.umask, before)
+
+        records.Records(where, HOST).write(_entry())
+
+        for made in (os.path.join(top, 'zun'), where):
+            self.assertEqual(0o755, stat.S_IMODE(os.stat(made).st_mode))
+        self.assertEqual(0o644, stat.S_IMODE(
+            os.stat(os.path.join(where, 'u-1.json')).st_mode))
+
+    def test_a_directory_that_is_there_is_never_made_again(self):
+        # A collector has it mounted: one made again is not the one it
+        # sees.
+        self.records.write(_entry())
+        was = os.stat(self.dir).st_ino
+
+        self.records.remove('u-1')
+        self.records.settle(self.records.begin(), [], 60)
+        self.records.write(_entry())
+
+        self.assertEqual(was, os.stat(self.dir).st_ino)
+
     def test_is_whole_or_not_there(self):
         # Written beside it and moved into place, having reached the disk:
         # a reader never finds half of one, nor an empty one after a

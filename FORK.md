@@ -1896,7 +1896,7 @@ Zun→Kata direct-volume 通道,见 DESIGN §8.2 P3)。
 ### 2026-12-29 节点上的计量记录(推拉分离);胶囊列表的 all_projects 要过策略
 
 - **为什么**:定时采样原来是 Ceilometer → Zun API → zun-compute,事件也由 zun-compute 发,所以 zun-compute 一停,那台节点的推和拉同时停。Nova 的做法是 nova-compute 把实例的归属和规格写进 hypervisor 的域定义,节点上的 ceilometer-compute 只读本机(`instance_discovery_method=libvirt_metadata`)。这里照做。
-- **做法**:`[metering] record_dir`(默认空=不写)。设了以后 zun-compute 给本机每个容器和胶囊写一个 `<uuid>.json`,内容与 `GET /v1/hosts/{host}/stats` 的条目逐字段相同(同一个 `Manager._describe`),没有读数,另加 `schema`、`recorded_at`(内容上次变化的时间,没变不重写)。`_node.json` 记本机名、最近一次与数据库核对完成的时间和周期。目录 0755、文件 0644;写临时文件、fsync、再 rename。
+- **做法**:`[metering] record_dir`(默认空=不写)。部署里设成主机 `/run` 下的目录(重启即清空:重启后文件是重启前的,对象可能已被搬走,要等核对后才可信)。设了以后 zun-compute 给本机每个容器和胶囊写一个 `<uuid>.json`,内容与 `GET /v1/hosts/{host}/stats` 的条目逐字段相同(同一个 `Manager._describe`),没有读数,另加 `schema`、`recorded_at`(内容上次变化的时间,没变不重写)。`_node.json` 记本机名、最近一次与数据库核对完成的时间和周期。目录 0755、文件 0644;写临时文件、fsync、再 rename。
 - **什么时候写**:本进程里对象的每次保存之后(对象层的 `watch`),数据库删行之前删文件(顺序:释放分配 → 删文件 → 删行 → `delete.end`);每 `record_interval`(默认 60 秒)按数据库补齐和清理,数据库读不全就什么都不删。核对开始后被删的对象不会被写回。胶囊的子容器没有自己的文件,但它保存时重写胶囊的(胶囊是否占用取决于子容器是否启动过)。
 - **不写什么**:环境变量、命令、密钥;标签只有 `metering.*`。目录不能挂进租户容器。
 - **停机时为什么仍然对**:按"占着分配就计"计费,分配的变化都经过本机 zun-compute,它停着时不会变。

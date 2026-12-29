@@ -78,9 +78,24 @@ class Records(object):
         return os.path.join(self.directory, name)
 
     def _there(self):
-        os.makedirs(self.directory, mode=0o755, exist_ok=True)
-        # Whatever the umask of the service: a collector is another user.
-        os.chmod(self.directory, 0o755)
+        """Make the directory where it is missing, and never again.
+
+        Where it is emptied by a reboot it is made anew, parents and all,
+        and each is opened whatever the umask of the service: a collector
+        is another user. One that is there is left as it is, since a
+        collector has it mounted and would go on seeing the old one.
+        """
+        missing = []
+        path = self.directory
+        while path and not os.path.isdir(path):
+            missing.append(path)
+            path = os.path.dirname(path)
+        for path in reversed(missing):
+            try:
+                os.mkdir(path)
+            except FileExistsError:
+                continue
+            os.chmod(path, 0o755)
 
     def _put(self, name, body):
         """Write `name` whole: beside it first, on the disk, then moved."""
