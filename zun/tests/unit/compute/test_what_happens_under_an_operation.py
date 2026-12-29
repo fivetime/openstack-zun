@@ -34,14 +34,15 @@ OF_THE_PROCESS = (consts.CONTAINER_STARTING, consts.CONTAINER_STOPPING,
                   consts.CONTAINER_REBUILDING, consts.CONTAINER_DELETING)
 
 
-def _reason(changed, now=None, was=None):
+def _reason(changed, now=None, was=None, wrote=None):
     row = {'status': consts.RUNNING, 'task_state': was, 'exit_code': None,
            'restart_count': 0, 'oom_killed': False, 'health': 'starting',
            'started_at': STARTED, 'finished_at': None}
     held = dict(row, task_state=now, **changed)
     container = types.SimpleNamespace(
         obj_attr_is_set=lambda name: name in held, **held)
-    return notifications.reason_for(container, row)
+    return notifications.reason_for(
+        container, row, changed if wrote is None else wrote)
 
 
 class TestWhatHappensUnderAnOperation(base.TestCase):
@@ -85,3 +86,20 @@ class TestWhatHappensUnderAnOperation(base.TestCase):
         self.assertEqual(notifications.REASON_OPERATION,
                          _reason(ended, consts.CONTAINER_STOPPING,
                                  consts.NETWORK_DETACHING))
+
+    def test_an_old_look_is_not_news(self):
+        """The operation's copy of the record is from before the verdict.
+
+        It wrote that it was done, held "starting" from when it began, and
+        the "healthy" written in between was followed by a "starting"
+        nobody had concluded.
+        """
+        for task in BESIDE:
+            self.assertEqual(
+                notifications.REASON_OPERATION,
+                _reason({'health': 'unhealthy'}, None, task,
+                        wrote={'task_state': None}))
+            self.assertEqual(
+                notifications.REASON_OPERATION,
+                _reason({'status': consts.STOPPED, 'finished_at': ENDED},
+                        None, task, wrote={'task_state': None}))

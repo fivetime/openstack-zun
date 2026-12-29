@@ -258,7 +258,7 @@ def notify_state_change(context, container, changes, before=None):
                if k in changes]
     if (changed or any(k in changes for k in _RUNTIME_FIELDS)) and \
             _moved(container, changes, before):
-        _versioned_update(context, container, before)
+        _versioned_update(context, container, changes, before)
     if 'container_id' in changes:
         _versioned_restart(context, container, before)
     if not changed:
@@ -622,7 +622,7 @@ _BESIDE_THE_PROCESS = frozenset((
     consts.SG_ADDING, consts.SG_REMOVING))
 
 
-def reason_for(container, before):
+def reason_for(container, before, changes=()):
     """Which of the above a save was, or None.
 
     An operation holds a task state while it works, before the write or
@@ -637,11 +637,13 @@ def reason_for(container, before):
     tasks = {container.task_state, before.get('task_state')} - {None}
     if not tasks:
         return _by_itself(container, before)
-    if tasks <= _BESIDE_THE_PROCESS:
+    if tasks <= _BESIDE_THE_PROCESS and any(
+            k in changes for k in ('status',) + _RUNTIME_FIELDS):
         # What the process did meanwhile it did by itself. Told as the
         # operation's, a healthcheck that concluded something while a
         # network was taken off was never heard of (production,
-        # 2026-12-29).
+        # 2026-12-29). Only from a write of it: the operation's own copy
+        # of the record is from before, and differs without being news.
         return _by_itself(container, before) or REASON_OPERATION
     return REASON_OPERATION
 
@@ -726,13 +728,13 @@ def _occurred_at(container, reason):
     return None
 
 
-def _versioned_update(context, container, before):
+def _versioned_update(context, container, changes, before):
     if rpc.get_versioned_notifier() is None:
         return
     from zun.notifications import objects as payloads
     before = before or {}
     try:
-        reason = reason_for(container, before)
+        reason = reason_for(container, before, changes)
         found = _versioned_fields(context, container)
         found['occurred_at'] = (_occurred_at(container, reason) or
                                 found['occurred_at'])
