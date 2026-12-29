@@ -27,7 +27,6 @@ import base64
 import collections
 import json
 import posixpath
-import re
 import shlex
 import signal
 import stat as stat_lib
@@ -44,6 +43,7 @@ from oslo_utils import uuidutils
 from zun.common import consts
 from zun.common import context as zun_context
 from zun.common import exception
+from zun.common import refusals
 from zun.common.i18n import _
 from zun.common import utils
 from zun.compute import reasons
@@ -358,16 +358,6 @@ def _exec_conflict(container_id):
     return exception.Conflict(_(
         'Container %s is not running') % container_id)
 
-
-#: How the runtimes say that the program of an exec is not in the
-#: container: runc and kata's Go agent, and the agent of runtime-rs.
-_NO_SUCH_PROGRAM = re.compile(
-    r'exec: \\*"([^"\\]+)\\*": executable file not found|'
-    r'the file (\S+) was not found')
-
-#: And that it is there and may not be run.
-_NOT_TO_BE_RUN = re.compile(
-    r'exec: \\*"([^"\\]+)\\*": permission denied')
 
 #: What a file is, in the bits docker's stat of a path says it with.
 _GO_TYPE_BITS = {stat_lib.S_IFDIR: 1 << 31, stat_lib.S_IFLNK: 1 << 27,
@@ -3268,16 +3258,10 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
         try:
             return self._exec_in_container(container_id, cmd, timeout)
         except grpc.RpcError as e:
-            denied = _NOT_TO_BE_RUN.search(e.details() or '')
-            if denied:
-                return 126, b'', ('exec: "%s": permission denied'
-                                  % denied.group(1)).encode()
-            missing = _NO_SUCH_PROGRAM.search(e.details() or '')
-            if not missing:
+            refused = refusals.program(e.details())
+            if not refused:
                 raise
-            return 127, b'', (
-                'exec: "%s": executable file not found in $PATH'
-                % (missing.group(1) or missing.group(2))).encode()
+            return refused[0], b'', refused[1].encode()
 
     def execute_create(self, context, container, command, interactive=False):
         """Prepare an exec. The CRI has no separate create step.
@@ -3358,18 +3342,22 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
                                        session.get('workdir'))
         url = self._streaming_exec_url(container, command, stdin=stdin,
                                        tty=tty)
+        # Who asks for a capsule's reads the end as kubernetes puts it.
+        words = ({'docker_words': True}
+                 if isinstance(container, objects.Container) else {})
         if not tty:
-            return {'kind': 'cri', 'url': url, 'exec_id': None}
+            return dict(words, kind='cri', url=url, exec_id=None)
         # The runtime names no exec; one is named here for the size of
         # its terminal to be left under: see execute_resize.
         # Shaped as docker's are: the API takes no other.
         exec_id = (uuidutils.generate_uuid(dashed=False)
                    + uuidutils.generate_uuid(dashed=False))
-        return {'kind': 'cri', 'url': url, 'exec_id': exec_id,
-                'size_key': exec_id, 'tty': True,
-                # Where the proxy reads the size through zun-stream-gate.
-                'permit': gate_permit.seal(
-                    {'may': ['size'], 'size_key': exec_id})}
+        return dict(words, kind='cri', url=url, exec_id=exec_id,
+                    size_key=exec_id, tty=True,
+                    # Where the proxy reads the size through
+                    # zun-stream-gate.
+                    permit=gate_permit.seal(
+                        {'may': ['size'], 'size_key': exec_id}))
 
     #: What a command given an environment or a directory is run by. The
     #: runtime's exec takes a command and nothing else, so a shell sets

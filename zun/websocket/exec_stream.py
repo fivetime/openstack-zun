@@ -43,10 +43,12 @@ import threading
 import time
 
 from oslo_log import log as logging
+from oslo_serialization import jsonutils
 import websocket
 
 from zun.common import context as zun_context
 from zun.common import exception
+from zun.common import refusals
 from zun.compute import rpcapi
 import zun.conf
 from zun.container.docker import utils as docker_utils
@@ -104,6 +106,12 @@ def open_stream(payload):
         raise StreamRefused(400, 'unknown exec target')
     stream.connect()
     return stream
+
+
+def _not_started(why):
+    """docker's words for an exec that never began."""
+    return ('OCI runtime exec failed: exec failed: unable to start '
+            'container process: %s\r\n' % why).encode()
 
 
 class ExecStream(object):
@@ -400,7 +408,29 @@ class CriExecStream(ExecStream):
                     data = data.encode()
                 if channel.is_status(data):
                     status_seen = True
-                self._to_client([data])
+                self._to_client(self._in_words(data))
+
+    def _in_words(self, message):
+        """The message, or docker's words for a program that was not run.
+
+        The runtime ends such an exec with an error of its own, which
+        names no exit code; docker writes why and ends it with 126 or 127.
+        """
+        if not (self.target.get('docker_words')
+                and channel.is_status(message)):
+            return [message]
+        try:
+            said = jsonutils.loads(message[1:])
+            refused = (said.get('reason') == 'InternalError'
+                       and refusals.program(said.get('message')))
+        except (ValueError, TypeError, AttributeError):
+            return [message]
+        if not refused:
+            return [message]
+        code, why = refused
+        LOG.info('A streamed exec could not be started: %s', why)
+        return [channel.frame(channel.STDERR, _not_started(why)),
+                channel.exit_code(code)]
 
     def _ended_unsaid(self):
         self._end_with(channel.failure(
@@ -794,8 +824,7 @@ class _Refusal(object):
         return 127 if 'not found' in self.reason() else 126
 
     def words(self):
-        return ('OCI runtime exec failed: exec failed: unable to start '
-                'container process: %s\r\n' % self.reason()).encode()
+        return _not_started(self.reason())
 
 
 class DockerExecStream(ExecStream):
