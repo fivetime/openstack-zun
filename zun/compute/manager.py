@@ -182,6 +182,8 @@ class Manager(periodic_task.PeriodicTasks):
         self._unclaimed_files = set()
         self._stale_allocations = set()
         self._volumes_released = {}
+        self._collecting = False
+        self._collecting_lock = threading.Lock()
         self._long_answers = in_parts.Held()
 
     def _get_driver(self, container):
@@ -511,6 +513,7 @@ class Manager(periodic_task.PeriodicTasks):
             container.status = consts.DELETED
             container.status_reason = error
             container.save(context)
+            self._collect_removed_soon()
             return
 
         container.status = consts.ERROR
@@ -3073,6 +3076,7 @@ class Manager(periodic_task.PeriodicTasks):
             # Every show of it until the record goes comes through here.
             return
         self._volumes_released[container.uuid] = now
+        self._collect_removed_soon()
         # A copy: the one given is on its way back to whoever asked for
         # the show, and catching up writes to what it is handed.
         container = container.obj_clone()
@@ -3141,9 +3145,45 @@ class Manager(periodic_task.PeriodicTasks):
             written = timeutils.normalize_time(written)
         return not timeutils.is_older_than(written, cls._REMOVED_KEPT_FOR)
 
+    def _collect_removed_soon(self):
+        """Delete the records just marked, once they have been kept.
+
+        They count against the quota until they go, and the task below comes
+        by once a minute only: twenty seconds became up to eighty. Run more
+        often it would ask the database on every node all day long; this
+        asks when there is something. However many are marked meanwhile,
+        one thread waits.
+        """
+        with self._collecting_lock:
+            if self._collecting:
+                return
+            self._collecting = True
+        utils.spawn_worker(self._collect_removed)
+
+    def _collect_removed(self):
+        left = False
+        try:
+            time.sleep(self._REMOVED_KEPT_FOR + 3)
+        finally:
+            # Before looking: one marked from here on may be missed.
+            with self._collecting_lock:
+                self._collecting = False
+        try:
+            left = self.delete_unused_containers(
+                context.get_admin_context(all_projects=True))
+        except Exception:
+            # The task below comes by all the same.
+            LOG.exception('Could not delete the records of removed '
+                          'containers')
+        if left:
+            self._collect_removed_soon()
+
     @periodic_task.periodic_task(run_immediately=True)
     def delete_unused_containers(self, context):
-        """Delete container with status DELETED"""
+        """Delete container with status DELETED
+
+        Returns whether any was left for later, as marked too lately.
+        """
         # NOTE(kiennt): Need to filter with both status (DELETED) and
         #               task_state (None). If task_state in
         #               [CONTAINER_DELETING] it may
@@ -3159,12 +3199,14 @@ class Manager(periodic_task.PeriodicTasks):
         }
         containers = objects.Container.list(context, filters=filters)
 
+        left = False
         if containers:
             for container in containers:
                 if self._lately_written(container):
                     # Its turn is the next one: taken the moment it was
                     # marked, `docker run --rm` of a command that failed
                     # was answered 0, the record gone before it was read.
+                    left = True
                     continue
                 try:
                     msg = ('%(behavior)s deleting container '
@@ -3174,10 +3216,9 @@ class Manager(periodic_task.PeriodicTasks):
                     self.container_delete(context, container, True)
                     LOG.info(msg, {'behavior': 'Complete',
                                    'container_name': container.name})
-                except exception.DockerError:
-                    return
                 except Exception:
-                    return
+                    return left
+        return left
 
     @periodic_task.periodic_task(spacing=CONF.probe_check_interval,
                                  run_immediately=True)

@@ -110,6 +110,11 @@ class TestManager(base.TestCase):
         p.start()
         self.addCleanup(p.stop)
 
+        # A thread that sleeps and then asks the database.
+        p = mock.patch.object(manager.Manager, '_collect_removed_soon')
+        self.collect_soon = p.start()
+        self.addCleanup(p.stop)
+
         # Every start looks for volumes that wait for it.
         p = mock.patch('zun.volume.at_start.waiting_of', return_value=[])
         p.start()
@@ -376,6 +381,7 @@ class TestManager(base.TestCase):
                                              unset_host=True)
         self.assertEqual(consts.DELETED, container.status)
         self.assertEqual("Creation Failed", container.status_reason)
+        self.collect_soon.assert_called_once_with()
         # Kept despite unset_host: delete_unused_containers collects by
         # host, and a row with none is never collected by anyone.
         self.assertIsNotNone(container.host)
