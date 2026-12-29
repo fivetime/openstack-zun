@@ -30,6 +30,33 @@ LOG = logging.getLogger(__name__)
 CONTAINER_OPTIONAL_ATTRS = ["pci_devices", "exec_instances", "registry"]
 
 
+#: Told of what is done to a record in this process, by name.
+_WATCHERS = {}
+
+
+def watch(name, heard):
+    """Have `heard(what, obj)` called after a save and before a removal.
+
+    For the service of a node, which keeps a copy of what it holds beside
+    the database. Only in the process that asked.
+    """
+    _WATCHERS[name] = heard
+
+
+def unwatch(name):
+    _WATCHERS.pop(name, None)
+
+
+def _tell(what, obj):
+    for name, heard in list(_WATCHERS.items()):
+        try:
+            heard(what, obj)
+        except Exception:                                   # noqa: BLE001
+            LOG.exception('%(name)s could not be told that %(uuid)s was '
+                          '%(what)s', {'name': name, 'what': what,
+                                       'uuid': getattr(obj, 'uuid', None)})
+
+
 @base.ZunObjectRegistry.register
 class Cpuset(base.ZunObject):
     VERSION = '1.0'
@@ -305,6 +332,9 @@ class ContainerBase(base.ZunPersistentObject, base.ZunObject):
                         A context should be set when instantiating the
                         object, e.g.: Container(context)
         """
+        # Before the row goes: what is told of it afterwards could
+        # outlive it.
+        _tell('removing', self)
         dbapi.destroy_container(context, self.container_type, self.uuid)
         self.obj_reset_changes()
 
@@ -371,6 +401,7 @@ class ContainerBase(base.ZunPersistentObject, base.ZunObject):
         from zun.compute import notifications
         notifications.notify_state_change(context or self._context, self,
                                           changes, before=before)
+        _tell('saved', self)
 
         self.obj_reset_changes()
         return True

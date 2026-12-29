@@ -27,6 +27,7 @@ from zun.conf import image_cache
 from zun.conf import image_driver
 from zun.conf import keystone
 from zun.conf import manila_client
+from zun.conf import metering
 from zun.conf import netconf
 from zun.conf import network
 from zun.conf import neutron
@@ -54,6 +55,7 @@ database.register_opts(CONF)
 docker.register_opts(CONF)
 glance_client.register_opts(CONF)
 image_cache.register_opts(CONF)
+metering.register_opts(CONF)
 image_driver.register_opts(CONF)
 keystone.register_opts(CONF)
 path.register_opts(CONF)

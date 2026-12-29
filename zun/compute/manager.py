@@ -45,6 +45,7 @@ from zun.compute import in_parts
 from zun.compute import node_files
 from zun.compute import notifications
 from zun.compute import reasons
+from zun.compute import records
 from zun.compute import runtime_watch
 import zun.conf
 from zun.container import driver as driver_module
@@ -56,6 +57,7 @@ from zun.image.glance import driver as glance
 from zun.image import guard as image_guard
 from zun.network import neutron
 from zun import objects
+from zun.objects import container as container_objects
 from zun.scheduler.client import report
 from zun.volume import at_start
 from zun.volume import storage_network
@@ -185,6 +187,9 @@ class Manager(periodic_task.PeriodicTasks):
         self._collecting = False
         self._collecting_lock = threading.Lock()
         self._long_answers = in_parts.Held()
+        self._records = records.for_host(self.host)
+        if self._records is not None:
+            container_objects.watch('metering', self._keep_record)
 
     def _get_driver(self, container):
         if (isinstance(container, objects.Capsule) or
@@ -3441,6 +3446,68 @@ class Manager(periodic_task.PeriodicTasks):
                 LOG.warning('Orphan container sweep failed on %(drv)s: '
                             '%(err)s',
                             {'drv': type(drv).__name__, 'err': e})
+
+    def _keep_record(self, what, obj):
+        """Write down, for a collector on the node, what was just saved.
+
+        Told by the object model of every save and removal made in this
+        process, so the file follows the row whichever operation wrote it.
+        Never raises: a file is a copy, and the comparison with the
+        database puts right what is missed here.
+        """
+        if self._records is None:
+            return
+        try:
+            kind = notifications._kind(obj)
+            if kind not in ('container', 'capsule'):
+                # A capsule's container has no record of its own, but
+                # whether the capsule holds anything goes by it.
+                if what != 'saved':
+                    return
+                obj = notifications._capsule_of(
+                    getattr(obj, '_context', None), obj)
+                if obj is None:
+                    return
+                kind = 'capsule'
+            if what == 'removing' or obj.host != self.host:
+                self._records.remove(obj.uuid)
+            else:
+                self._records.write(self._describe(obj, kind))
+        except Exception as exc:                            # noqa: BLE001
+            LOG.warning('The record of %(uuid)s for metering was not '
+                        'kept: %(why)s',
+                        {'uuid': getattr(obj, 'uuid', None), 'why': exc})
+
+    def _settle_records(self, ctx):
+        """Make the records what the database says this node holds.
+
+        For what was written to the database by another process, and what
+        this one missed. Nothing is dropped unless all of it was read.
+        """
+        if self._records is None:
+            return
+        began = self._records.begin()
+        try:
+            entries = [self._describe(c, 'container')
+                       for c in objects.Container.list_by_host(
+                           ctx, self.host)]
+            entries += [self._describe(c, 'capsule')
+                        for c in objects.Capsule.list_by_host(
+                            ctx, self.host)]
+        except Exception as exc:                            # noqa: BLE001
+            LOG.warning('The records for metering were not compared with '
+                        'the database: %s', exc)
+            return
+        self._records.settle(began, entries, CONF.metering.record_interval)
+
+    @periodic_task.periodic_task(spacing=_REPORT_TICK, run_immediately=True)
+    @context.set_context
+    def settle_metering_records(self, ctx):
+        """The interval is checked here, for the reason at the top."""
+        if self._records is None:
+            return
+        if self._due('metering_records', CONF.metering.record_interval):
+            self._settle_records(ctx)
 
     @periodic_task.periodic_task(spacing=_REPORT_TICK, run_immediately=False)
     @context.set_context
