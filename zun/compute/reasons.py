@@ -63,6 +63,18 @@ COMMAND_DENIED = _("The container's command could not be run: permission "
 MOUNT_PATH_INVALID = _('The path a volume is to be mounted at is not valid: '
                        'it has to be an absolute path in the container, and '
                        'not its root')
+USER_NOT_FOUND = _('The user the container is to run as was not found in its '
+                   'image')
+GROUP_NOT_FOUND = _('The group the container is to run as was not found in '
+                    'its image')
+NO_COMMAND = _('No command was given for the container, and its image has '
+               'none')
+NOT_A_DIRECTORY = _('The working directory of the container, or a path '
+                    'something is mounted at, is a file in its image')
+ADDRESS_NOT_IN_NETWORK = _('The IP address asked for is not one of the '
+                           'network')
+ADDRESS_IN_USE = _('The IP address asked for is already in use')
+NO_ADDRESS_LEFT = _('The network has no IP address left')
 
 # Written to be read by the owner of the container. A bare ZunException is
 # not: it is what this code raises for its operators, with paths in it.
@@ -91,6 +103,31 @@ _COMMAND_MISSING = re.compile(
 _MOUNT_PATH = re.compile(r'invalid mount (config|path)'
                          r'|invalid volume spec(ification)?', re.I)
 _COMMAND_DENIED = re.compile(_EXEC + r'permission denied', re.I)
+_USER_MISSING = re.compile(r'no users found|unable to find user\b')
+_GROUP_MISSING = re.compile(r'no groups found|unable to find group\b')
+# The second is the agent's, of a program with no name.
+_NO_COMMAND = re.compile(r'no command specified|the file  was not found', re.I)
+# The agent's, only of the container it was making: the same two errors come
+# of the node's own files and routes, which are none of the tenant's doing.
+_NOT_A_DIRECTORY = re.compile(
+    r'agent create container.{0,200}?(File exists \(os error 17\)'
+    r'|Not a directory \(os error 20\))'
+    r'|Cannot mkdir: \S+ is not a directory', re.S)
+# Neutron's.
+_ADDRESS_OUTSIDE = re.compile(r'is not a valid IP for (any of the subnets|the '
+                              r'specified subnet)')
+_ADDRESS_TAKEN = re.compile(r'IP address \S+ already allocated in subnet')
+_NO_ADDRESS = re.compile(r'No more IP addresses available')
+
+_WHAT_WAS_ASKED_FOR = (
+    (_USER_MISSING, USER_NOT_FOUND),
+    (_GROUP_MISSING, GROUP_NOT_FOUND),
+    (_NO_COMMAND, NO_COMMAND),
+    (_NOT_A_DIRECTORY, NOT_A_DIRECTORY),
+    (_ADDRESS_OUTSIDE, ADDRESS_NOT_IN_NETWORK),
+    (_ADDRESS_TAKEN, ADDRESS_IN_USE),
+    (_NO_ADDRESS, NO_ADDRESS_LEFT),
+)
 
 
 def _of_a_pull(text):
@@ -130,6 +167,9 @@ def for_tenant(error, fallback):
         return COMMAND_DENIED
     if _MOUNT_PATH.search(text):
         return MOUNT_PATH_INVALID
+    for pattern, reason in _WHAT_WAS_ASKED_FOR:
+        if pattern.search(text):
+            return reason
     # Refusals answered to the API as well, about what was asked for.
     if isinstance(error, exception.Invalid):
         return text

@@ -287,3 +287,70 @@ class TestImageGoneFromTheNode(test_base.TestCase):
         self.assertEqual(reasons.IMAGE_GONE, said)
         self.assertIn('again', said)
         self.assertNotIn('registry.internal', said)
+
+
+class WhatWasAskedForTest(test_base.BaseTestCase):
+    """Words of dockerd, containerd and the Kata agent, taken from a node."""
+
+    AGENT = ('failed to create containerd task: failed to create shim task: '
+             'Others("failed to handle message create container\\n\\nCaused '
+             'by:\\n    0: agent create container\\n    1: rpc status: '
+             'Status { code: INTERNAL, message: \\"%s\\\\n\\\\nStack '
+             'backtrace:\\\\n   0: <unknown>')
+
+    def _said(self, text, fallback=reasons.NOT_CREATED):
+        return reasons.for_tenant(Exception(text), fallback)
+
+    def test_a_user_the_image_has_not(self):
+        for text in ('failed to create containerd container: no users found',
+                     '500 Server Error: Internal Server Error ("unable to '
+                     'find user nobodyhere: no matching entries in passwd '
+                     'file")'):
+            self.assertEqual(reasons.USER_NOT_FOUND, self._said(text))
+
+    def test_a_group_the_image_has_not(self):
+        for text in ('failed to create containerd container: no groups found',
+                     '500 Server Error: Internal Server Error ("unable to '
+                     'find group nogroup: no matching entries in group '
+                     'file")'):
+            self.assertEqual(reasons.GROUP_NOT_FOUND, self._said(text))
+
+    def test_nothing_to_run(self):
+        self.assertEqual(
+            reasons.NO_COMMAND,
+            self._said('400 Client Error: Bad Request ("no command '
+                       'specified")'))
+
+    def test_a_file_where_a_directory_is_needed(self):
+        for text in (self.AGENT % 'File exists (os error 17)',
+                     self.AGENT % 'Not a directory (os error 20)',
+                     '500 Server Error: Internal Server Error ("Cannot '
+                     'mkdir: /etc/passwd is not a directory")'):
+            self.assertEqual(reasons.NOT_A_DIRECTORY, self._said(text))
+
+    def test_the_nodes_own_files_are_not_the_tenants_doing(self):
+        for text in ('add route: File exists (os error 17)',
+                     'open /var/lib/zun/x: not a directory'):
+            self.assertEqual(reasons.NOT_CREATED, self._said(text))
+
+    def test_an_address_the_network_has_not(self):
+        self.assertEqual(
+            reasons.ADDRESS_NOT_IN_NETWORK,
+            self._said('IP address 192.0.2.9 is not a valid IP for any of '
+                       'the subnets on the specified network.'))
+        self.assertEqual(
+            reasons.ADDRESS_NOT_IN_NETWORK,
+            self._said('IP address 192.0.2.9 is not a valid IP for the '
+                       'specified subnet.'))
+
+    def test_an_address_taken(self):
+        self.assertEqual(
+            reasons.ADDRESS_IN_USE,
+            self._said('IP address 10.90.0.1 already allocated in subnet '
+                       '32e6d219-9aa1-47f1-b215-f4b6469a2a14'))
+
+    def test_a_network_that_is_full(self):
+        self.assertEqual(
+            reasons.NO_ADDRESS_LEFT,
+            self._said('No more IP addresses available on network '
+                       '4939555d-c9af-480d-a4b7-4cbf0a06f54c.'))
