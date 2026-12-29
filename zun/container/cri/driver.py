@@ -2908,10 +2908,17 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
                         {'id': container.container_id, 'err': e})
             return
         st = resp.status
-        container.status_detail = 'exit:%d' % st.exit_code
+        code = st.exit_code
+        if st.reason == 'StartError' and isinstance(container,
+                                                    objects.Container):
+            # containerd has 128 for every start that was refused, which is
+            # what kubernetes shows of a capsule's; docker tells them apart.
+            refused = refusals.program(st.message)
+            code = refused[0] if refused else code
+        container.status_detail = 'exit:%d' % code
         # The same code the docker driver records, so that a caller sees the
         # container's exit status regardless of which backend ran it.
-        container.exit_code = st.exit_code
+        container.exit_code = code
         # The code is 137 for any kill; only the reason tells this one. As
         # for docker, a yes may be of a process the container started.
         container.oom_killed = (st.reason == 'OOMKilled' if st.reason

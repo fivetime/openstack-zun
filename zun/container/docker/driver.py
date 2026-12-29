@@ -2004,10 +2004,11 @@ class DockerDriver(driver.BaseDriver, driver.ContainerDriver,
         returned nothing. Written down, that 0 was what a container
         removed as it ended had returned, for whoever asked before the
         event telling of the ending had been written: an absent code is
-        asked for again, a 0 is taken.
+        asked for again, a 0 is taken. Any other code of a created one is
+        why its program could not be run: 126 or 127.
         """
         if state.get('Status') == 'created':
-            return False
+            return bool(state.get('ExitCode'))
         return bool(not state.get('Running') or state.get('Restarting'))
 
     def _record_exit_code(self, container, docker=None):
