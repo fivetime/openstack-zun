@@ -85,6 +85,11 @@ class ForTenantTest(test_base.BaseTestCase):
     def test_command_permission(self):
         self.assertEqual(reasons.COMMAND_DENIED, self._reason(
             'error during container init: exec: "/x": permission denied'))
+        # Kata's agent, by way of its shim, which quotes what it was told.
+        for quote in ('\\"', '\\\\\\"'):
+            self.assertEqual(reasons.COMMAND_DENIED, self._reason(
+                'message: exec: %s/etc/passwd%s: permission denied'
+                % (quote, quote)))
 
     def test_a_missing_file_elsewhere_is_not_a_missing_command(self):
         self.assertEqual(self.FALLBACK, self._reason(

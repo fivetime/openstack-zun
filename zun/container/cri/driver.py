@@ -365,6 +365,10 @@ _NO_SUCH_PROGRAM = re.compile(
     r'exec: \\*"([^"\\]+)\\*": executable file not found|'
     r'the file (\S+) was not found')
 
+#: And that it is there and may not be run.
+_NOT_TO_BE_RUN = re.compile(
+    r'exec: \\*"([^"\\]+)\\*": permission denied')
+
 #: What a file is, in the bits docker's stat of a path says it with.
 _GO_TYPE_BITS = {stat_lib.S_IFDIR: 1 << 31, stat_lib.S_IFLNK: 1 << 27,
                  stat_lib.S_IFIFO: 1 << 25, stat_lib.S_IFSOCK: 1 << 24,
@@ -3256,12 +3260,18 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
     def _exec_as_docker(self, container_id, cmd, timeout):
         """_exec_in_container, where a program that is not there is a 127.
 
+        And one that may not be run a 126.
+
         The runtime makes that an error of its own, indistinguishable by
         code from a node in trouble, and it became a 500.
         """
         try:
             return self._exec_in_container(container_id, cmd, timeout)
         except grpc.RpcError as e:
+            denied = _NOT_TO_BE_RUN.search(e.details() or '')
+            if denied:
+                return 126, b'', ('exec: "%s": permission denied'
+                                  % denied.group(1)).encode()
             missing = _NO_SUCH_PROGRAM.search(e.details() or '')
             if not missing:
                 raise

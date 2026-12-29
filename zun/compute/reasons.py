@@ -96,7 +96,8 @@ _DENIED = re.compile(r'denied|unauthori[sz]ed|forbidden', re.I)
 _UNREACHABLE = re.compile(r'no such host|connection refused|timeout'
                           r'|network is unreachable', re.I)
 _NOT_FOUND = re.compile(r'not found|manifest unknown', re.I)
-_EXEC = r'exec: "[^"]*":.*'
+# The quotes come with backslashes from a runtime that quotes another.
+_EXEC = r'exec: \\*"[^"]*":.*'
 _COMMAND_MISSING = re.compile(
     _EXEC + r'(no such file|executable file not found)'
     r'|the file \S+ was not found|executable file not found', re.I)
