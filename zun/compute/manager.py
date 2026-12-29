@@ -3472,11 +3472,27 @@ class Manager(periodic_task.PeriodicTasks):
             if what == 'removing' or obj.host != self.host:
                 self._records.remove(obj.uuid)
             else:
-                self._records.write(self._describe(obj, kind))
+                self._records.write(
+                    self._describe(self._as_stored(obj, kind), kind))
         except Exception as exc:                            # noqa: BLE001
             LOG.warning('The record of %(uuid)s for metering was not '
                         'kept: %(why)s',
                         {'uuid': getattr(obj, 'uuid', None), 'why': exc})
+
+    @staticmethod
+    def _as_stored(obj, kind):
+        """`obj` as the database holds it, where that is not what it has.
+
+        A start is saved to the microsecond and kept to the second. The
+        API reads the row, so the record has to say what the row says:
+        a collector reading both would change the resource back and
+        forth until the next comparison.
+        """
+        if not getattr(getattr(obj, 'started_at', None), 'microsecond', 0):
+            return obj
+        cls = objects.Capsule if kind == 'capsule' else objects.Container
+        return cls.get_by_uuid(
+            context.get_admin_context(all_projects=True), obj.uuid)
 
     def _settle_records(self, ctx):
         """Make the records what the database says this node holds.

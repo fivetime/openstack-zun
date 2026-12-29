@@ -347,3 +347,52 @@ class TestWhatTheServiceIsToldOf(base.TestCase):
             obj.destroy(self.context)
 
         self.assertEqual(['removing', 'row'], order)
+
+
+class TestATimeTheDatabaseKeepsLessOf(base.TestCase):
+    """What is written is what the database holds, not what was handed it.
+
+    A start is saved to the microsecond and kept to the second, so the
+    file said one time and the API another until the next comparison,
+    and a collector reading both changed the resource back and forth
+    (testbed, 2026-12-29).
+    """
+
+    def setUp(self):
+        super(TestATimeTheDatabaseKeepsLessOf, self).setUp()
+        import datetime
+        from zun.compute import manager
+        self.dir = os.path.join(tempfile.mkdtemp(), 'records')
+        self.mgr = manager.Manager.__new__(manager.Manager)
+        self.mgr.host = HOST
+        self.mgr._records = records.Records(self.dir, HOST)
+        self.saved = _obj('c-1', started_at=datetime.datetime(
+            2026, 12, 29, 23, 34, 24, 869510))
+        self.stored = _obj('c-1', started_at=datetime.datetime(
+            2026, 12, 29, 23, 34, 25))
+
+    def _started_at(self):
+        with open(os.path.join(self.dir, 'c-1.json')) as f:
+            return json.load(f)['started_at']
+
+    def test_the_row_is_read_again_and_written_down(self):
+        with mock.patch('zun.objects.Container.get_by_uuid',
+                        return_value=self.stored) as read:
+            self.mgr._keep_record('saved', self.saved)
+
+        self.assertEqual('2026-12-29T23:34:25', self._started_at())
+        self.assertEqual('c-1', read.call_args[0][1])
+
+    def test_one_already_as_stored_is_not_read_again(self):
+        with mock.patch('zun.objects.Container.get_by_uuid') as read:
+            self.mgr._keep_record('saved', self.stored)
+
+        self.assertFalse(read.called)
+        self.assertEqual('2026-12-29T23:34:25', self._started_at())
+
+    def test_a_row_that_cannot_be_read_waits_for_the_comparison(self):
+        with mock.patch('zun.objects.Container.get_by_uuid',
+                        side_effect=RuntimeError('gone')):
+            self.mgr._keep_record('saved', self.saved)
+
+        self.assertFalse(os.path.exists(os.path.join(self.dir, 'c-1.json')))
