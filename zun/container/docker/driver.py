@@ -169,6 +169,18 @@ def handle_not_found(e, context, container, do_not_raise=False):
         "Cannot act on container in '%s' state") % container.status)
 
 
+@contextlib.contextmanager
+def _time_to_start(docker):
+    """Have the client wait [docker] start_timeout for what is done here."""
+    before = docker.timeout
+    docker.timeout = max(CONF.docker.start_timeout,
+                         CONF.docker.default_timeout)
+    try:
+        yield
+    finally:
+        docker.timeout = before
+
+
 def wrap_docker_error(function):
     @functools.wraps(function)
     def decorated_function(*args, **kwargs):
@@ -2412,12 +2424,15 @@ class DockerDriver(driver.BaseDriver, driver.ContainerDriver,
                 # it is all it adds.
                 held_stop.end(docker, container.container_id,
                               grace=timeout, signal=None)
-                docker.start(container.container_id)
+                with _time_to_start(docker):
+                    docker.start(container.container_id)
             elif timeout:
-                docker.restart(container.container_id,
-                               timeout=int(timeout))
+                with _time_to_start(docker):
+                    docker.restart(container.container_id,
+                                   timeout=int(timeout))
             else:
-                docker.restart(container.container_id)
+                with _time_to_start(docker):
+                    docker.restart(container.container_id)
             container.status = consts.RUNNING
             container.status_reason = None
             network_driver = zun_network.driver(context=context,
@@ -2459,7 +2474,8 @@ class DockerDriver(driver.BaseDriver, driver.ContainerDriver,
     def start(self, context, container):
         self._prepare_passthrough_volumes(context, container)
         with docker_utils.docker_client() as docker:
-            docker.start(container.container_id)
+            with _time_to_start(docker):
+                docker.start(container.container_id)
             self._size_started(docker, container.container_id)
             container.status = consts.RUNNING
             container.status_reason = None
@@ -3340,7 +3356,8 @@ class DockerDriver(driver.BaseDriver, driver.ContainerDriver,
             image_repo = utils.image_reference(image['repo'], image['tag'])
             response = docker.create_container(image_repo, **kwargs)
             container.container_id = response['Id']
-            docker.start(container.container_id)
+            with _time_to_start(docker):
+                docker.start(container.container_id)
 
             response = docker.inspect_container(container.container_id)
             self._populate_container(container, response, force=True)

@@ -76,6 +76,16 @@ docker_opts = [
                     'wrong. Seen with `docker update --cpus` on a VM '
                     'runtime, where the runtime hangs and the real error was '
                     'never delivered.'),
+    cfg.IntOpt('start_timeout',
+               default=180,
+               help='Seconds a start, and the start in a restart, may take '
+                    'before it is recorded as failed; never less than '
+                    'default_timeout. Nobody waits for these on a call, so '
+                    'rpc_response_timeout does not bound them. Containers '
+                    'started together on a node are given their networks '
+                    'one after another, two or three seconds each: past '
+                    'the wait the last of them were recorded as not '
+                    'started, and the runtime started them all the same.'),
     cfg.StrOpt('api_url',
                default='unix:///var/run/docker.sock',
                help='API endpoint of docker daemon'),
