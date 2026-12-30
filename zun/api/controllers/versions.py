@@ -206,6 +206,9 @@ REST_API_VERSION_HISTORY = """REST API Version History:
     * 1.84 - Add cleaned and moves_to_clean to services, if_cleaned to
              force_down, and a policy of its own for taking forced_down
              off.
+    * 1.85 - Add POST and DELETE /v1/capsules/<id>/evacuate and
+             GET /v1/moves: a capsule is made again on another host after
+             its own lost power.
 
     ⚠️ The fields this fork adds are served to every caller rather than
     gated on the requested version: a client asking for 1.40 still receives
@@ -218,7 +221,7 @@ REST_API_VERSION_HISTORY = """REST API Version History:
 """
 
 BASE_VER = '1.1'
-CURRENT_MAX_VER = '1.84'
+CURRENT_MAX_VER = '1.85'
 
 
 class Version(object):

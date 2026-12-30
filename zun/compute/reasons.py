@@ -28,6 +28,9 @@ NOT_CREATED = _('The container could not be created')
 NOT_STARTED = _('The container could not be started')
 NOT_DELETED = _('The container could not be deleted')
 NOT_REBUILT = _('The container could not be rebuilt')
+# Of one whose host failed, when making it on another was given up. No host
+# is named and nothing of the platform: its owner reads this.
+NOT_MOVED = _('Its host failed and it could not be started on another')
 VOLUME_NOT_ATTACHED = _('A volume of the container could not be attached')
 NO_ROOM = _('The node chosen for this container did not have enough room')
 # ⚠️ kubezun reads these two: "failed to start sandbox" is worth trying again

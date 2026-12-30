@@ -53,7 +53,24 @@ def _rows(context, uuids):
     return {u: ROWS[u] for u in uuids if u in ROWS}
 
 
-class TestWhatTheRecordsPutHere(base.TestCase):
+class _NothingBeingMoved(base.TestCase):
+    """Where the rows are stood in for, so is what is being moved."""
+
+    def setUp(self):
+        super().setUp()
+        patch = mock.patch('zun.db.api.taken_from', return_value=set())
+        self.taken = patch.start()
+        self.addCleanup(patch.stop)
+
+
+class TestWhatTheRecordsPutHere(_NothingBeingMoved):
+
+    @mock.patch('zun.db.api.hosts_of_containers', side_effect=_rows)
+    def test_one_being_moved_off_this_host_is_not_held_here(self, _db):
+        # Its row names this host until another has it.
+        self.taken.return_value = {MINE}
+        self.assertEqual(set(), orphan.held_here(None, [MINE, GONE], HERE))
+        self.taken.assert_called_once_with(None, HERE, {MINE})
 
     @mock.patch('zun.db.api.hosts_of_containers', side_effect=_rows)
     def test_only_a_row_naming_this_host_holds_it_here(self, _db):
@@ -110,7 +127,7 @@ def _sandbox(ident, owner):
     return item
 
 
-class TestSandboxesOfACriHost(base.TestCase):
+class TestSandboxesOfACriHost(_NothingBeingMoved):
 
     def setUp(self):
         super(TestSandboxesOfACriHost, self).setUp()
@@ -157,7 +174,7 @@ def _docker(ident, name):
             'Created': int(time.time()) - 5}
 
 
-class TestContainersOfADockerHost(base.TestCase):
+class TestContainersOfADockerHost(_NothingBeingMoved):
 
     def setUp(self):
         super(TestContainersOfADockerHost, self).setUp()

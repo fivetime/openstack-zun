@@ -1967,3 +1967,34 @@ dockerd 一启动就按重启策略把容器拉起来,早于 zun-compute 核对�
 - `GET /v1/services` 多 `cleaned`、`moves_to_clean` 两个字段(对所有版本都返回)。
 - 搬迁记录现在还没有人写(搬迁接口未做),所以 `moves_to_clean` 目前恒为 0;清理一轮开始前先读本机的未清记录,删净后才标记已清。
 - 测试:`zun/tests/unit/compute/test_a_host_says_when_it_is_clean.py`。
+
+### 2026-12-30 胶囊搬迁(`evacuate`、`/v1/moves`,接口 1.85)
+
+宿主机断电后,把上面的胶囊在另一台主机上重新建起来:端口不换(IP、MAC、安全组不变),Cinder 卷改挂到新主机,容器里的东西全部重新开始(可写层和 emptyDir 不保留,用户 12-29 定)。Zun 不看标签、不知道上层跑什么,谁该搬由调用方(Masakari)决定。
+
+**接口**(默认只有管理员:策略 `capsule:evacuate`、`move:get_all`)
+
+- `POST /v1/capsules/<id>/evacuate`:受理返回 202 和搬迁记录。可选 `host` 指定目标。**重复调用返回同一条记录,并把搬迁从上一步停下的地方接着做**——Zun 不为搬迁另设后台任务,调用方每隔一段时间再问一次就是推进器。
+- `DELETE /v1/capsules/<id>/evacuate`:放弃搬迁,202。从没搬过 404;已经搬完 409(不退回);重复放弃结果相同。pecan 把 DELETE 的自定义动作读成 `/capsules/<动作>/<id>`,与 POST 相反,所以控制器里单独接了这条路径。
+- `GET /v1/moves`:字段 `uuid, resource_uuid, resource_type, source_host, dest_host, status, reason, detail, created_at, updated_at, finished_at, source_cleaned`;过滤 `source_host, dest_host, status(逗号分隔), resource_type, resource_uuid`;分页 `limit, marker(搬迁 uuid), sort_key, sort_dir`,`next` 带全部条件。
+- 不搬的返回 409,`errors[0].code` 原样给出(不加 `container.` 前缀),按下面的顺序取第一个成立的:`move.host-not-fenced`、`move.fenced-too-recent`(同时给 `retry_after` 秒数和 `Retry-After` 头)、`move.finished`、`move.being-deleted`、`move.no-compatible-host`;`move.busy` 已定义,目前没有路径返回它。
+- 1.85 之前的版本这三个地址都是 404。
+
+**状态**:`claimed → releasing → scheduling → rebuilding → done`;放弃:`abandoning → abandoned`;`error` 留给以后"重试也没用"的失败,现在没有路径写它。
+
+| 步骤 | 谁做 | 做什么 | 中断后 |
+|---|---|---|---|
+| claimed | zun-api | 一个事务里:锁住旧主机的服务记录,核对它被强制下线且已静默满 `[DEFAULT] host_down_after` 秒(按数据库时钟),写搬迁记录,清空胶囊的 `container_id`,状态置 Rebuilding | 重复调用拿到同一条记录 |
+| releasing | zun-api | 在 Cinder 里结束旧主机的挂接(按成员容器 uuid 找到那一条,multiattach 的其它使用者不动),全部成功后才清掉卷记录里的连接信息 | 重做,已结束视为成功 |
+| scheduling | zun-api | 先删旧的 placement 占用,再调度(排除旧主机;可用区和 CPU 架构取旧主机的,因为创建时的调度要求没有保存) | 没有空位就停在这里,`detail` 写明,下次再问时重试 |
+| rebuilding | 新主机的 zun-compute | 把 `host` 改成新主机并通知它;它按记录挂卷、建沙箱(端口随之改绑)、重跑 init 容器、拉镜像、建容器 | 失败不删任何东西,留在 rebuilding,`detail` 和胶囊的 `status_reason` 写原因;再问一次就再试一次;zun-compute 重启后自己接着做 |
+
+- **两个调用方同时推进同一条搬迁**:推进的一方每一步都会写这条记录;60 秒内被写过的记录算"有人在做",后来的只返回记录不动手(`lease_move`)。
+- **卷**:挂卷时把本机的 connector 存进连接信息(与 Nova 相同),这样别的主机能告诉存储后端"把哪台主机关在外面"。**此前挂上的卷没有存**,搬迁时只结束 Cinder 的挂接、记一条警告;按主机授权的后端(NVMe-oF、iSCSI)上旧主机的授权会留着,RBD 不受影响。搬迁不走创建时的挂卷路径:那条路径在挂卷失败时会删掉 Zun 自己建的卷,而这里每个卷里都是用户的数据。
+- **放弃**:新主机还没接手时由 zun-api 收尾(放卷、删占用、胶囊置 Error);新主机已接手时由它收尾(先打断正在进行的重建,删沙箱、卸卷、删占用,再置 Error),**卷没确认放开之前不写 Error**,停在 `abandoning`,再放弃一次就再试一次。端口不删也不解绑,随胶囊删除。胶囊的 `status_reason` 是 "Its host failed and it could not be started on another"(kubezun 若要识别这句,改之前先告知 kubezun-dev)。
+- **旧主机回来**:搬迁没结束时胶囊的 `host` 可能还是旧主机。它启动时不把这种胶囊当成自己的(不续建——续建会走"创建失败"的收尾,把端口删掉),留在它上面的旧沙箱照常被启动清理删掉(`taken_from`)。读不到搬迁记录时一个胶囊都不续建。
+- "已结束"的判断从 CRI 驱动里搬到 `zun/container/ended.py`,接口和驱动用同一份,只读记录不问运行时。
+
+**还没做的**:正在创建的胶囊(设计 §5.7:不搬,放开后置 Error);宿主机挂载的共享卷要撤掉旧主机那条 `/32` 授权;放弃后 `host` 仍是旧主机的胶囊,要等"主机 DOWN 时允许删除"做完才能在旧主机回来前删掉;容器(非胶囊)的搬迁;列表里的 `move_status` 字段;最终失败的分类(现在一律重试到调用方放弃)。**升级顺序**:zun-compute 先于 zun-api,否则旧的 zun-compute 不认识 `capsule_move`。
+
+测试:`zun/tests/unit/db/test_a_move_is_taken_once.py`、`compute/test_a_capsule_is_moved.py`、`compute/test_a_moved_capsule_is_made_here.py`、`api/controllers/v1/test_moves.py`、`volume/test_released_from_a_host_that_is_off.py`。测试床上还没跑过(12-30 测试床 01 迁移中)。

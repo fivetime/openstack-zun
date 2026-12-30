@@ -335,6 +335,16 @@ class API(rpc_service.API):
                    requested_volumes=requested_volumes,
                    limits=limits)
 
+    def capsule_move(self, context, capsule, move_uuid):
+        """Tell the host a capsule was moved to that it is to make it."""
+        self._cast(capsule.host, 'capsule_move', capsule=capsule,
+                   move_uuid=move_uuid)
+
+    def capsule_move_abandon(self, context, capsule, move_uuid):
+        """Tell the host a capsule was moved to that the move is given up."""
+        self._cast(capsule.host, 'capsule_move_abandon', capsule=capsule,
+                   move_uuid=move_uuid)
+
     def capsule_delete(self, context, capsule):
         return self._call(capsule.host, 'capsule_delete',
                           capsule=capsule)

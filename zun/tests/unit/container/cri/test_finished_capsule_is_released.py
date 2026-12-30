@@ -23,6 +23,7 @@ from unittest import mock
 
 from zun.common import consts
 from zun.container.cri import driver as cri_driver
+from zun.container import ended
 from zun.tests import base
 
 
@@ -77,7 +78,7 @@ class FinishedTest(base.TestCase):
         self.assertFalse(self.driver.finished(_capsule([])))
 
     def test_a_sidecar_still_running_is_waited_for(self):
-        with mock.patch.object(cri_driver, '_sidecars_of',
+        with mock.patch.object(ended, 'sidecars_of',
                                return_value=[_member(
                                    status=consts.RUNNING)]):
             self.assertFalse(self.driver.finished(_capsule([_member()])))

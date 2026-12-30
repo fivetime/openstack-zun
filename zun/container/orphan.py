@@ -66,8 +66,14 @@ def held_here(context, uuids, host):
     if not uuids:
         return set()
     hosts = dbapi.hosts_of_containers(context, uuids)
-    return set(uuid for uuid in uuids
+    here = set(uuid for uuid in uuids
                if uuid in hosts and hosts[uuid] == host)
+    if here:
+        # One being moved off this host still names it, until another host
+        # has it. It was taken with the proof that this host was off: what
+        # is found of it here is what that left.
+        here = here - dbapi.taken_from(context, host, here)
+    return here
 
 
 def sweep(namespace, inventory, is_claimed, remove, min_age,

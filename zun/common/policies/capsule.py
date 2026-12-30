@@ -60,6 +60,35 @@ rules = [
             }
         ]
     ),
+    policy.DocumentedRuleDefault(
+        name=CAPSULE % 'evacuate',
+        check_str=base.RULE_ADMIN_API,
+        description=('Move a capsule off a host that lost power, or give '
+                     'such a move up. For whoever watches the hosts, not for '
+                     'the owner of the capsule.'),
+        operations=[
+            {
+                'path': '/v1/capsules/{capsule_ident}/evacuate',
+                'method': 'POST'
+            },
+            {
+                'path': '/v1/capsules/{capsule_ident}/evacuate',
+                'method': 'DELETE'
+            }
+        ]
+    ),
+    policy.DocumentedRuleDefault(
+        name='move:get_all',
+        check_str=base.RULE_ADMIN_API,
+        description=('List the moves of containers and capsules off hosts '
+                     'that lost power.'),
+        operations=[
+            {
+                'path': '/v1/moves',
+                'method': 'GET'
+            }
+        ]
+    ),
     # FIXME(lbragstad): This API call isn't actually listed in zun's API
     # reference:
     # https://docs.openstack.org/api-ref/application-container/

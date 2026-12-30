@@ -41,6 +41,26 @@ class ResumeCapsuleDeleteTest(base.DbTestCase):
         self.delete = p.start()
         self.addCleanup(p.stop)
 
+    def test_one_being_moved_to_another_host_is_left_to_it(self):
+        # Picked up here it would be undone here, addresses and all.
+        self.capsule.status = consts.REBUILDING
+        self.capsule.container_id = None
+
+        with mock.patch('zun.db.api.taken_from',
+                        return_value={self.capsule.uuid}):
+            self.manager._resume_capsules(self.context)
+
+        self.manager.capsule_driver.resume_capsule.assert_not_called()
+        self.delete.assert_not_called()
+
+    def test_not_knowing_what_is_being_moved_nothing_is_resumed(self):
+        self.capsule.status = consts.REBUILDING
+
+        with mock.patch('zun.db.api.taken_from', side_effect=RuntimeError):
+            self.manager._resume_capsules(self.context)
+
+        self.manager.capsule_driver.resume_capsule.assert_not_called()
+
     def test_a_delete_under_way_is_finished(self):
         self.capsule.status = consts.STOPPED
         self.capsule.task_state = consts.CONTAINER_DELETING

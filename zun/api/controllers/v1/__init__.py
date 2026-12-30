@@ -28,6 +28,7 @@ from zun.api.controllers.v1 import capsules as capsule_controller
 from zun.api.controllers.v1 import containers as container_controller
 from zun.api.controllers.v1 import hosts as host_controller
 from zun.api.controllers.v1 import images as image_controller
+from zun.api.controllers.v1 import moves as moves_controller
 from zun.api.controllers.v1 import networks as network_controller
 from zun.api.controllers.v1 import quota_classes as quota_classes_controller
 from zun.api.controllers.v1 import quotas as quotas_controller
@@ -168,6 +169,7 @@ class Controller(controllers_base.Controller):
     quotas = quotas_controller.QuotaController()
     quota_classes = quota_classes_controller.QuotaClassController()
     registries = registries_controller.RegistryController()
+    moves = moves_controller.MovesController()
 
     @pecan.expose('json')
     def get(self):

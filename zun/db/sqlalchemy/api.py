@@ -874,12 +874,30 @@ class Connection(object):
                                else 'container'),
                 project_id=ref.project_id, source_host=ref.host,
                 source_container_id=ref.container_id, status='claimed',
-                under_way=resource_uuid)
+                under_way=resource_uuid, updated_at=now)
             session.add(move)
             ref.update(dict(became, container_id=None))
             session.flush()
             session.refresh(move)
             return self._move_dict(move), True
+
+    def taken_from(self, context, host, uuids=None):
+        """Which containers and capsules are being moved off this host.
+
+        Their rows name the host until another has them, and the host must
+        not read that as theirs being its own.
+        """
+        with _session_for_read() as session:
+            query = session.query(models.ContainerMove.resource_uuid).filter(
+                models.ContainerMove.under_way.isnot(None),
+                models.ContainerMove.source_host == host)
+            if uuids is not None:
+                uuids = sorted(set(uuids))
+                if not uuids:
+                    return set()
+                query = query.filter(
+                    models.ContainerMove.resource_uuid.in_(uuids))
+            return {uuid for uuid, in query}
 
     def get_move(self, context, move_uuid):
         with _session_for_read() as session:
@@ -944,6 +962,8 @@ class Connection(object):
             if only_from is not None and row.status not in only_from:
                 return None
             row.update(values)
+            # By the one clock all who drive it share (see lease_move).
+            row.updated_at = session.query(_db_utcnow()).scalar()
             if row.status in self.MOVE_OVER:
                 row.under_way = None
                 if row.finished_at is None:
@@ -951,6 +971,44 @@ class Connection(object):
             session.flush()
             session.refresh(row)
             return self._move_dict(row)
+
+    @oslo_db_api.retry_on_deadlock
+    def lease_move(self, context, move_uuid, status, idle_for):
+        """Take a move on from where another left it, if it was left.
+
+        The one who drives a move writes to it at every step. Found in
+        `status` and not written to for `idle_for` seconds, by the clock
+        of the database, it was left; it is marked as written to now, and
+        returned. Otherwise None: someone is at it.
+        """
+        with _session_for_write() as session:
+            row = session.query(models.ContainerMove).filter_by(
+                uuid=move_uuid).with_for_update().first()
+            if row is None:
+                raise exception.MoveNotFound(resource=move_uuid)
+            now = session.query(_db_utcnow()).scalar()
+            last = row.updated_at or row.created_at
+            if row.status != status or (
+                    last is not None and
+                    timeutils.delta_seconds(last, now) < idle_for):
+                return None
+            row.updated_at = now
+            session.flush()
+            session.refresh(row)
+            return self._move_dict(row)
+
+    def host_silent_for(self, context, host):
+        """Seconds since a host was forced down with nothing heard since.
+
+        None for a host that is not forced down, or was heard from.
+        """
+        with _session_for_read() as session:
+            fenced_at = session.query(models.ZunService.fenced_at).filter_by(
+                host=host, binary='zun-compute').scalar()
+            if fenced_at is None:
+                return None
+            now = session.query(_db_utcnow()).scalar()
+            return timeutils.delta_seconds(fenced_at, now)
 
     def moves_left_on(self, context, host):
         with _session_for_read() as session:

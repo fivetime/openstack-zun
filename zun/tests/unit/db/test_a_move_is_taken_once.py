@@ -77,6 +77,17 @@ class TestAMoveIsTakenOnce(base.DbTestCase):
         self.assertEqual(HOST, row.host)
         self.assertEqual({HOST: 1}, dbapi.moves_to_clean(self.context, [HOST]))
 
+    def test_taken_it_is_no_longer_its_hosts_until_the_move_ends(self):
+        self._fence()
+        move, _made = self._claim()
+
+        self.assertEqual({self.uuid}, dbapi.taken_from(self.context, HOST))
+        self.assertEqual(set(),
+                         dbapi.taken_from(self.context, HOST, ['other']))
+        self.assertEqual(set(), dbapi.taken_from(self.context, 'node-2'))
+        dbapi.update_move(self.context, move['uuid'], {'status': 'abandoned'})
+        self.assertEqual(set(), dbapi.taken_from(self.context, HOST))
+
     def test_not_from_a_host_only_not_heard_from(self):
         self.assertRaises(exception.MoveHostNotFenced, self._claim)
         self.assertEqual('old-sandbox', self._row().container_id)

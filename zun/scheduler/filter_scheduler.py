@@ -167,6 +167,12 @@ class FilterScheduler(driver.Scheduler):
 
         requested_host = extra_specs.get('requested_host', [])
 
+        ignored = set(extra_specs.get('ignore_hosts') or [])
+        if ignored:
+            # Whatever else is true of them: the host a container is being
+            # moved off is one, and it may be heard from again any moment.
+            hosts = [x for x in hosts if x.hostname not in ignored]
+
         if requested_host:
             # NOTE(hongbin): Reduce a potentially long set of hosts as much as
             # possible to any requested destination nodes before passing the

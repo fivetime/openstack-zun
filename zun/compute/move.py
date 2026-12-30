@@ -1,0 +1,333 @@
+#    Licensed under the Apache License, Version 2.0 (the "License"); you may
+#    not use this file except in compliance with the License. You may obtain
+#    a copy of the License at
+#
+#         http://www.apache.org/licenses/LICENSE-2.0
+#
+#    Unless required by applicable law or agreed to in writing, software
+#    distributed under the License is distributed on an "AS IS" BASIS, WITHOUT
+#    WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the
+#    License for the specific language governing permissions and limitations
+#    under the License.
+
+"""Making a capsule again on another host, after its own lost power.
+
+What the API does of it, in the order it must be done:
+
+  claimed     taken from its host, in one step with the proof that the
+              host is off (zun.db: claim_move)
+  releasing   what the old host held in Cinder is let go
+  scheduling  another host is chosen, and holds it in placement
+  rebuilding  that host makes it; from here on the move is that host's
+
+Nothing here runs in the background. Whoever asked for the move asks
+again, and a move found where a step left it is taken on from there: each
+step can be done twice. Two that ask at once do not both drive it -- the
+one who drives writes to the move at every step, and a move written to
+within MOVE_IDLE seconds is somebody's.
+"""
+
+from oslo_log import log as logging
+
+from zun.common import consts
+from zun.common import exception
+from zun.common.i18n import _
+from zun.compute import notifications
+from zun.compute import reasons
+import zun.conf
+from zun.container import driver as container_driver
+from zun.container import ended
+from zun.db import api as dbapi
+from zun import objects
+from zun.volume import at_start
+from zun.volume import cinder_workflow
+
+CONF = zun.conf.CONF
+LOG = logging.getLogger(__name__)
+
+#: Seconds a move may go unwritten before it counts as left where it is.
+MOVE_IDLE = 60
+
+#: What a move still under way reads as, to the one who owns the capsule.
+WAITING = ('claimed', 'releasing', 'scheduling')
+
+
+class Mover(object):
+
+    def __init__(self, compute_api):
+        #: zun.compute.api.API: its scheduler, placement and RPC.
+        self.api = compute_api
+
+    # -- asked for ---------------------------------------------------------
+
+    def take(self, context, capsule, host=None):
+        """Move a capsule off its host, or go on with the move it is in.
+
+        Returns the move. Raises MoveRefused for one that is not moved.
+        """
+        move = dbapi.move_under_way(context, capsule.uuid)
+        fresh = False
+        if move is None:
+            self._refuse_unless_movable(context, capsule)
+            move, fresh = dbapi.claim_move(
+                context, capsule.uuid, CONF.host_down_after,
+                {'status': consts.REBUILDING, 'task_state': None,
+                 'status_reason': None})
+            if fresh:
+                LOG.info('Capsule %(uuid)s is taken from %(host)s, which is '
+                         'off, to be made on another host (move %(move)s)',
+                         {'uuid': capsule.uuid, 'host': move['source_host'],
+                          'move': move['uuid']})
+                notifications.notify(context, capsule, 'evacuate', 'start',
+                                     host=move['source_host'])
+        try:
+            self._drive(context, capsule.uuid, move, fresh, host)
+        except Exception as e:
+            # The move is where the step left it, and says why; asked
+            # again, it is taken on from there.
+            LOG.exception('Move %(move)s of %(uuid)s got no further',
+                          {'move': move['uuid'], 'uuid': capsule.uuid})
+            dbapi.update_move(context, move['uuid'], {'detail': _said(e)})
+        return dbapi.get_move(context, move['uuid'])
+
+    def give_up(self, context, capsule):
+        """Give up the move a capsule is in; it ends as an error.
+
+        What was let go stays let go, what another host made is unmade by
+        that host, and only then is it written off: a capsule that says
+        Error holds no volume and no claim. Returns the move.
+        """
+        move = dbapi.move_under_way(context, capsule.uuid)
+        if move is None:
+            last = dbapi.last_move(context, capsule.uuid)
+            if last is None:
+                raise exception.MoveNotFound(resource=capsule.uuid)
+            if last['status'] == 'done':
+                raise exception.Conflict(_(
+                    'It has been moved, and that is not taken back'))
+            # Given up already: the same answer as the first time.
+            return last
+        if move['status'] != 'abandoning':
+            dbapi.update_move(context, move['uuid'],
+                              {'status': 'abandoning'},
+                              only_from=(move['status'],))
+            move = dbapi.get_move(context, move['uuid'])
+            if move['status'] == 'done':
+                raise exception.Conflict(_(
+                    'It has been moved, and that is not taken back'))
+            if move['status'] != 'abandoning':
+                return move
+            LOG.info('Move %(move)s of capsule %(uuid)s is given up',
+                     {'move': move['uuid'], 'uuid': capsule.uuid})
+        try:
+            self._wind_up(context, capsule.uuid, move)
+        except Exception as e:
+            LOG.exception('Move %(move)s of %(uuid)s could not be wound up '
+                          'yet', {'move': move['uuid'], 'uuid': capsule.uuid})
+            dbapi.update_move(context, move['uuid'], {'detail': _said(e)})
+        return dbapi.get_move(context, move['uuid'])
+
+    def _wind_up(self, context, uuid, move):
+        capsule = objects.Capsule.get_by_uuid(context, uuid)
+        if move['dest_host'] and capsule.host == move['dest_host']:
+            # Another host has it, or part of it: only that host can say
+            # the volumes are let go. If it is off too, the move stays as
+            # it is until it can.
+            self.api.rpcapi.capsule_move_abandon(context, capsule,
+                                                 move['uuid'])
+            return
+        self._release(context, uuid)
+        self.api.scheduler_client.placement_client. \
+            delete_allocation_for_container(context, uuid)
+        capsule.status = consts.ERROR
+        capsule.task_state = None
+        capsule.status_reason = reasons.NOT_MOVED
+        capsule.save(context)
+        dbapi.update_move(context, move['uuid'],
+                          {'status': 'abandoned', 'detail': None},
+                          only_from=('abandoning',))
+
+    def _refuse_unless_movable(self, context, capsule):
+        """Say, by the first reason that holds, why it is not moved."""
+        if not capsule.host:
+            raise exception.MoveHostNotFenced()
+        silent = dbapi.host_silent_for(context, capsule.host)
+        if silent is None:
+            raise exception.MoveHostNotFenced()
+        if silent < CONF.host_down_after:
+            raise exception.MoveFencedTooRecent(
+                retry_after=CONF.host_down_after - int(silent))
+        if self._finished(capsule):
+            raise exception.MoveOfFinished()
+        if (capsule.task_state == consts.CONTAINER_DELETING or
+                capsule.status in (consts.DELETING, consts.DELETED) or
+                getattr(capsule, 'auto_remove', False)):
+            raise exception.MoveOfBeingDeleted()
+        if not self._another_host_could(context, capsule):
+            raise exception.MoveNoCompatibleHost()
+
+    @staticmethod
+    def _finished(capsule):
+        """Whether moving it would run again what has run to its end.
+
+        By its own state and restart policies, the way its host judged
+        it; nothing of what it runs is looked at.
+        """
+        return ended.finished(capsule)
+
+    @staticmethod
+    def _another_host_could(context, capsule):
+        """Whether any host but its own runs capsules of its runtime.
+
+        Not whether one has room now: that changes, and is waited for.
+        """
+        for node in objects.ComputeNode.list(context):
+            if node.hostname == capsule.host:
+                continue
+            runtimes = node.capsule_runtimes
+            if runtimes is None:
+                runtimes = node.runtimes or []
+            if not capsule.runtime or capsule.runtime in runtimes:
+                return True
+        return False
+
+    # -- the steps ---------------------------------------------------------
+
+    def _drive(self, context, uuid, move, fresh, host):
+        status = move['status']
+        if status not in WAITING:
+            if status == 'rebuilding':
+                self._hand_over(context, uuid, move)
+            return
+        if not fresh and dbapi.lease_move(context, move['uuid'], status,
+                                          MOVE_IDLE) is None:
+            # Somebody is at it.
+            return
+        if status == 'claimed':
+            move = dbapi.update_move(context, move['uuid'],
+                                     {'status': 'releasing'},
+                                     only_from=('claimed',))
+            if move is None:
+                return
+        if move['status'] == 'releasing':
+            self._release(context, uuid)
+            move = dbapi.update_move(context, move['uuid'],
+                                     {'status': 'scheduling', 'detail': None},
+                                     only_from=('releasing',))
+            if move is None:
+                return
+        if move['status'] == 'scheduling':
+            dest = self._choose(context, uuid, move, host)
+            if dest is None:
+                return
+            move = dbapi.update_move(
+                context, move['uuid'],
+                {'status': 'rebuilding', 'dest_host': dest, 'detail': None},
+                only_from=('scheduling',))
+            if move is None:
+                return
+            self._hand_over(context, uuid, move)
+
+    def _members(self, capsule):
+        return (list(capsule.init_containers or []) +
+                list(capsule.containers or []))
+
+    def _release(self, context, uuid):
+        """Let go, in Cinder, of the volumes the old host had attached.
+
+        Before another host attaches them, and not after: both attachments
+        are made for the same container, and ending "its" attachment then
+        would end the new one.
+        """
+        capsule = objects.Capsule.get_by_uuid(context, uuid)
+        cinder = cinder_workflow.CinderWorkflow(context)
+        attached = []
+        for member in self._members(capsule):
+            for volmap in objects.VolumeMapping.list_by_container(
+                    context, member.uuid):
+                if (volmap.volume_provider != 'cinder' or
+                        at_start.waiting(volmap) or
+                        not volmap.connection_info):
+                    continue
+                if cinder.release_from_a_host_that_is_off(volmap):
+                    LOG.info('Volume %(volume)s is released from the host '
+                             'capsule %(uuid)s was on',
+                             {'volume': volmap.cinder_volume_id,
+                              'uuid': uuid})
+                attached.append(volmap)
+        # Only when every one is let go: the connection of one says how the
+        # others of the same volume are let go.
+        for volmap in attached:
+            volmap.connection_info = None
+            volmap.host = None
+            volmap.save(context)
+
+    def _choose(self, context, uuid, move, host):
+        """Have another host hold the capsule in placement; its name.
+
+        None when no host has room now: the move waits, and says so.
+        """
+        capsule = objects.Capsule.get_by_uuid(context, uuid)
+        source = move['source_host']
+        extra_spec = {'ignore_hosts': [source]}
+        if host:
+            extra_spec['requested_host'] = host
+        # What it asked for when it was created was not kept. The host it
+        # was on met it, so a host like that one does too.
+        try:
+            service = objects.ZunService.get_by_host_and_binary(
+                context, source, 'zun-compute')
+            if service is not None and service.availability_zone:
+                extra_spec['availability_zone'] = service.availability_zone
+            node = objects.ComputeNode.get_by_name(context, source)
+            trait = container_driver.ARCH_TRAITS.get(
+                container_driver.ARCH_ALIASES.get(
+                    (node.architecture or '').lower(),
+                    (node.architecture or '').lower()))
+            if trait:
+                extra_spec['trait:%s' % trait] = 'required'
+        except Exception as e:
+            LOG.warning('Could not read what host %(host)s was like: '
+                        '%(err)s', {'host': source, 'err': e})
+        # What the old host held for it goes first: holding both would
+        # count it twice, and nothing runs there.
+        self.api.scheduler_client.placement_client. \
+            delete_allocation_for_container(context, uuid)
+        try:
+            host_state = self.api._schedule_container(context, capsule,
+                                                      extra_spec)
+        except exception.NoValidHost:
+            dbapi.update_move(context, move['uuid'],
+                              {'detail': 'no host has room for it now'},
+                              only_from=('scheduling',))
+            return None
+        return host_state['host']
+
+    def _hand_over(self, context, uuid, move):
+        """Name the new host on the record and tell it to make the capsule.
+
+        Told again whenever asked: a host that is at it ignores that, and
+        one whose try failed tries again.
+        """
+        capsule = objects.Capsule.get_by_uuid(context, uuid)
+        if capsule.host != move['dest_host']:
+            capsule.host = move['dest_host']
+            capsule.save(context)
+        self.api.rpcapi.capsule_move(context, capsule, move['uuid'])
+
+
+def _said(error):
+    return ('%s: %s' % (type(error).__name__, error))[:255]
+
+
+def status_for_owner(move):
+    """What its owner reads of a move: moving, waiting, failed or None."""
+    if move is None:
+        return None
+    if move['status'] in ('done', 'abandoned'):
+        return None
+    if move['status'] == 'error':
+        return 'failed'
+    if move['status'] in WAITING and move.get('detail'):
+        return 'waiting'
+    return 'moving'

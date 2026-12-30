@@ -111,6 +111,10 @@ class CinderWorkflow(object):
                     volume_id, get_volume_connector_properties())
 
         conn_info['data']['device_path'] = device_info['path']
+        # Kept with the connection, as Nova keeps it: a backend that lets a
+        # host in by name must be told which host to shut out, and the one
+        # to say so may be another, after this one lost power.
+        conn_info['connector'] = get_volume_connector_properties()
         mountpoint = device_info['path']
         try:
             volmap.connection_info = jsonutils.dumps(conn_info)
@@ -205,6 +209,43 @@ class CinderWorkflow(object):
             self.cinder_api.terminate_connection(
                 volume_id, get_volume_connector_properties())
         self.cinder_api.detach(volmap)
+
+    def release_from_a_host_that_is_off(self, volmap):
+        """End, in Cinder, the attachment a host without power holds.
+
+        Nothing is done on that host: its power took the device with it.
+        Only this container's attachment is ended, found by the container
+        it was made for, so the others of a volume attached many times
+        stay. Ended already is what was asked for.
+
+        Returns whether an attachment was ended.
+        """
+        volume_id = volmap.cinder_volume_id
+        volume = self.cinder_api.get(volume_id)
+        held = [a for a in (volume.attachments or [])
+                if a.get('server_id') == volmap.container_uuid]
+        if not held:
+            return False
+        try:
+            self.cinder_api.begin_detaching(volume_id)
+        except cinder_exception.BadRequest as e:
+            # Said by an earlier try that got no further.
+            LOG.debug('Volume %(volume)s was not marked as detaching: '
+                      '%(err)s', {'volume': volume_id, 'err': e})
+        connector = None
+        if volmap.connection_info:
+            connector = jsonutils.loads(volmap.connection_info).get(
+                'connector')
+        if connector:
+            self.cinder_api.terminate_connection(volume_id, connector)
+        else:
+            # Attached before the connector was kept. A backend that lets
+            # hosts in by name keeps the old one let in.
+            LOG.warning('Volume %s is released without telling its backend '
+                        'which host to shut out: none was kept at its '
+                        'attach', volume_id)
+        self.cinder_api.detach(volmap)
+        return True
 
     def _volume_connection_keep(self, context, volume_id):
         host = CONF.host

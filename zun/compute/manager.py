@@ -189,6 +189,9 @@ class Manager(periodic_task.PeriodicTasks):
         self._collecting_lock = threading.Lock()
         self._long_answers = in_parts.Held()
         self._records = records.for_host(self.host)
+        #: The capsules being made here after a move, so that being told
+        #: again does not queue another try behind the one under way.
+        self._moving_in = set()
         self._identity_kept = False
         if self._records is not None:
             container_objects.watch('metering', self._keep_record)
@@ -234,7 +237,26 @@ class Manager(periodic_task.PeriodicTasks):
             # What it would cost is these capsules, not the service.
             LOG.exception("Could not look for capsules to resume")
             return
+        try:
+            taken = dbapi.taken_from(context, self.host)
+        except Exception:
+            # Not known is not "none": one being made elsewhere, picked up
+            # here, is undone here, and that takes its addresses with it.
+            LOG.exception("Could not read what is being moved from this "
+                          "host: no capsule is resumed")
+            return
         for capsule in capsules:
+            if capsule.uuid in taken:
+                LOG.info("Capsule %s is being moved to another host and is "
+                         "left to it", capsule.uuid)
+                continue
+            if capsule.status == consts.REBUILDING:
+                move = self._move_to_here(context, capsule.uuid)
+                if move is not None:
+                    LOG.info("Capsule %s was being made here after a move "
+                             "when this service stopped", capsule.uuid)
+                    self.capsule_move(context, capsule, move['uuid'])
+                    continue
             if self._being_deleted(capsule):
                 self._resume_capsule_delete(context, capsule)
                 continue
@@ -257,6 +279,185 @@ class Manager(periodic_task.PeriodicTasks):
                         reasons.SANDBOX_NOT_STARTED))
             except Exception:
                 LOG.exception("Could not resume capsule %s", capsule.uuid)
+
+    def _move_to_here(self, context, uuid):
+        """The move that brought a capsule to this host and is not over."""
+        try:
+            move = dbapi.move_under_way(context, uuid)
+        except Exception:
+            LOG.exception("Could not read the move of capsule %s", uuid)
+            return None
+        if (move is not None and move['status'] == 'rebuilding' and
+                move['dest_host'] == self.host):
+            return move
+        return None
+
+    def capsule_move(self, context, capsule, move_uuid):
+        """Make here a capsule moved off a host that lost power.
+
+        Told by the API when the move reaches this host, again whenever
+        whoever asked for the move asks again, and by this service's own
+        start. One try at a time: told while one is under way, nothing.
+        """
+        uuid = capsule.uuid
+        if uuid in self._moving_in:
+            return
+        self._moving_in.add(uuid)
+        utils.spawn_n(self._capsule_move, context, uuid, move_uuid)
+
+    def _capsule_move(self, context, uuid, move_uuid):
+        try:
+            with lockutils.lock(uuid, lock_file_prefix=consts.NAME_PREFIX):
+                self._do_capsule_move(context, uuid, move_uuid)
+        except Exception:
+            LOG.exception("Could not make capsule %s here after its move",
+                          uuid)
+        finally:
+            self._moving_in.discard(uuid)
+
+    def _do_capsule_move(self, context, uuid, move_uuid):
+        move = dbapi.get_move(context, move_uuid)
+        if move['status'] != 'rebuilding' or move['dest_host'] != self.host:
+            return
+        try:
+            capsule = objects.Capsule.get_by_uuid(context, uuid)
+        except exception.ContainerNotFound:
+            return
+        if capsule.host != self.host or capsule.status != consts.REBUILDING:
+            return
+        try:
+            self._attach_volumes_of_moved(context, capsule)
+            self.capsule_driver.make_moved(context, capsule)
+        except exception.CapsuleCreateAbandoned:
+            LOG.info("Making capsule %s here stopped: it is given up", uuid)
+            return
+        except Exception as e:
+            # Left as it is, for the next try: whoever asked for the move
+            # asks again, and decides when to give it up. Its owner reads
+            # why it is not there yet.
+            LOG.exception("Capsule %s could not be made here yet", uuid)
+            reason = reasons.for_tenant(e, reasons.NOT_REBUILT)
+            if capsule.status_reason != reason:
+                capsule.status_reason = reason
+                capsule.save(context)
+            dbapi.update_move(context, move_uuid, {'detail': reason},
+                              only_from=('rebuilding',))
+            return
+        dbapi.update_move(context, move_uuid,
+                          {'status': 'done', 'detail': None},
+                          only_from=('rebuilding',))
+        LOG.info("Capsule %(uuid)s, moved off %(source)s, runs here",
+                 {'uuid': uuid, 'source': move['source_host']})
+        notifications.notify(context, capsule, 'evacuate', 'end',
+                             host=self.host)
+
+    def capsule_move_abandon(self, context, capsule, move_uuid):
+        """Unmake here a capsule whose move was given up, and write it off.
+
+        A try under way is told to stop first: it holds the capsule's lock
+        for as long as an image takes to pull.
+        """
+        self.capsule_driver.abandon_create(capsule.uuid)
+        utils.spawn_n(self._capsule_move_abandon, context, capsule.uuid,
+                      move_uuid)
+
+    def _capsule_move_abandon(self, context, uuid, move_uuid):
+        try:
+            with lockutils.lock(uuid, lock_file_prefix=consts.NAME_PREFIX):
+                self._do_capsule_move_abandon(context, uuid, move_uuid)
+        except Exception as e:
+            # Still being given up: asked again, this is tried again. Not
+            # written off before its volumes are known to be let go.
+            LOG.exception("Could not unmake capsule %s, whose move was "
+                          "given up", uuid)
+            try:
+                dbapi.update_move(context, move_uuid, {'detail': str(e)[:255]},
+                                  only_from=('abandoning',))
+            except Exception:
+                LOG.exception("Could not say so on move %s", move_uuid)
+        finally:
+            self.capsule_driver.forget_abandoned(uuid)
+
+    def _do_capsule_move_abandon(self, context, uuid, move_uuid):
+        move = dbapi.get_move(context, move_uuid)
+        if move['status'] != 'abandoning' or move['dest_host'] != self.host:
+            return
+        try:
+            capsule = objects.Capsule.get_by_uuid(context, uuid)
+        except exception.ContainerNotFound:
+            capsule = None
+        if capsule is not None and capsule.host == self.host:
+            self.capsule_driver.unmake_moved(context, capsule)
+            self._detach_volumes_of_moved(context, capsule)
+            self._release_allocation(context, capsule)
+            capsule.status = consts.ERROR
+            capsule.task_state = None
+            capsule.status_reason = reasons.NOT_MOVED
+            capsule.save(context)
+        dbapi.update_move(context, move_uuid,
+                          {'status': 'abandoned', 'detail': None},
+                          only_from=('abandoning',))
+        LOG.info("Capsule %s, whose move here was given up, is written off",
+                 uuid)
+
+    def _detach_volumes_of_moved(self, context, capsule):
+        """Let go of what _attach_volumes_of_moved attached; keep the records.
+
+        Raises when a volume could not be let go: the capsule is then not
+        written off, since that would say it holds nothing.
+        """
+        driver = self._get_driver(capsule)
+        context = context.elevated()
+        members = (list(capsule.init_containers or []) +
+                   list(capsule.containers or []))
+        let_go = []
+        for member in members:
+            for volmap in objects.VolumeMapping.list_by_container(
+                    context, member.uuid):
+                if at_start.waiting(volmap) or volmap.host != self.host:
+                    continue
+                if volmap.volume_provider == 'cinder':
+                    if not volmap.connection_info:
+                        continue
+                    if volmap.volume.uuid in [v.volume.uuid for v in let_go]:
+                        continue
+                driver.detach_volume(context, volmap)
+                let_go.append(volmap)
+        for volmap in let_go:
+            if volmap.volume_provider == 'cinder':
+                volmap.connection_info = None
+            volmap.host = None
+            volmap.save(context)
+
+    def _attach_volumes_of_moved(self, context, capsule):
+        """Attach here what a moved capsule mounts, from its records.
+
+        ⚠️ Not by the path a create takes: that one deletes a volume it
+        made when the attach fails, and here every volume holds what its
+        owner wrote. Nothing is deleted and no record removed: a failure
+        is tried again.
+        """
+        driver = self._get_driver(capsule)
+        context = context.elevated()
+        members = (list(capsule.init_containers or []) +
+                   list(capsule.containers or []))
+        for member in members:
+            for volmap in objects.VolumeMapping.list_by_container(
+                    context, member.uuid):
+                if at_start.waiting(volmap):
+                    continue
+                if (volmap.volume_provider == 'cinder' and
+                        volmap.connection_info and
+                        volmap.host == self.host):
+                    # By an earlier try, or for another member.
+                    continue
+                if volmap.host != self.host:
+                    volmap.host = self.host
+                    volmap.save(context)
+                LOG.info('Attaching volume %(volume)s of moved capsule '
+                         '%(uuid)s', {'volume': volmap.volume.uuid,
+                                      'uuid': capsule.uuid})
+                driver.attach_volume(context, volmap, container=capsule)
 
     def _resume_capsule_delete(self, context, capsule):
         """Finish a delete this service had accepted when it stopped.

@@ -359,6 +359,25 @@ def claim_move(context, resource_uuid, silent_for, became):
 
 
 @profiler.trace("db")
+def taken_from(context, host, uuids=None):
+    """The containers and capsules being moved off a host, of these."""
+    return _get_dbdriver_instance().taken_from(context, host, uuids=uuids)
+
+
+@profiler.trace("db")
+def lease_move(context, move_uuid, status, idle_for):
+    """Take on a move nobody has written to for a while, or None."""
+    return _get_dbdriver_instance().lease_move(context, move_uuid, status,
+                                               idle_for)
+
+
+@profiler.trace("db")
+def host_silent_for(context, host):
+    """Seconds a host has been forced down and silent, or None."""
+    return _get_dbdriver_instance().host_silent_for(context, host)
+
+
+@profiler.trace("db")
 def get_move(context, move_uuid):
     """A move by its uuid."""
     return _get_dbdriver_instance().get_move(context, move_uuid)

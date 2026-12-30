@@ -1,0 +1,218 @@
+#    Licensed under the Apache License, Version 2.0 (the "License"); you may
+#    not use this file except in compliance with the License. You may obtain
+#    a copy of the License at
+#
+#         http://www.apache.org/licenses/LICENSE-2.0
+#
+#    Unless required by applicable law or agreed to in writing, software
+#    distributed under the License is distributed on an "AS IS" BASIS, WITHOUT
+#    WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the
+#    License for the specific language governing permissions and limitations
+#    under the License.
+
+"""What the host a capsule was moved to does of the move.
+
+It attaches the capsule's volumes and makes it, from its records. What
+fails is tried again and nothing is deleted for it: every volume here
+holds what its owner wrote. Given up, it is unmade, and written off only
+once its volumes are let go.
+"""
+
+from unittest import mock
+
+from oslo_utils import uuidutils
+
+from zun.common import consts
+from zun.compute import manager
+from zun.compute import reasons
+import zun.conf
+from zun.db import api as dbapi
+from zun.db.sqlalchemy import api as sqlalchemy_api
+from zun.db.sqlalchemy import models
+from zun import objects
+from zun.tests.unit.db import base
+from zun.tests.unit.db import utils
+
+OFF = 'node-off'
+HERE = None
+
+
+class TestAMovedCapsuleIsMadeHere(base.DbTestCase):
+
+    def setUp(self):
+        super().setUp()
+        zun.conf.CONF.set_override('container_driver', 'fake')
+        with mock.patch(
+                'zun.scheduler.client.report.SchedulerReportClient'):
+            self.manager = manager.Manager()
+        global HERE
+        HERE = self.manager.host
+        self.driver = self.manager.capsule_driver = mock.Mock()
+        self.manager.driver = self.driver
+        patch = mock.patch('zun.common.utils.spawn_n',
+                           side_effect=lambda f, *a, **k: f(*a, **k))
+        patch.start()
+        self.addCleanup(patch.stop)
+        patch = mock.patch('zun.compute.notifications.notify')
+        self.notify = patch.start()
+        self.addCleanup(patch.stop)
+
+        self.uuid = uuidutils.generate_uuid()
+        row = utils.create_test_container(
+            context=self.context, uuid=self.uuid, name='cap', host=HERE,
+            container_id=None, status=consts.REBUILDING,
+            container_type=consts.TYPE_CAPSULE)
+        self.member = utils.create_test_container(
+            context=self.context, uuid=uuidutils.generate_uuid(), name='m',
+            host=HERE, capsule_id=row['id'],
+            container_type=consts.TYPE_CAPSULE_CONTAINER)
+        with sqlalchemy_api._session_for_write() as session:
+            session.add(models.ContainerMove(
+                uuid=uuidutils.generate_uuid(), resource_uuid=self.uuid,
+                resource_type='capsule', source_host=OFF, dest_host=HERE,
+                source_container_id='old', status='rebuilding',
+                under_way=self.uuid))
+        self.move = dbapi.move_under_way(self.context, self.uuid)
+
+    def _capsule(self):
+        return objects.Capsule.get_by_uuid(self.context, self.uuid)
+
+    def _move(self):
+        return dbapi.get_move(self.context, self.move['uuid'])
+
+    def _volume(self, host=None, connection_info=None, auto_remove=True):
+        volume = utils.create_test_volume(
+            context=self.context, uuid=uuidutils.generate_uuid(),
+            cinder_volume_id=uuidutils.generate_uuid(), host=host,
+            volume_provider='cinder', connection_info=connection_info,
+            auto_remove=auto_remove)
+        utils.create_test_volume_mapping(
+            context=self.context, uuid=uuidutils.generate_uuid(),
+            container_uuid=self.member['uuid'], volume_id=volume['id'])
+
+    def _mapping(self):
+        return objects.VolumeMapping.list_by_container(
+            self.context, self.member['uuid'])[0]
+
+    def _told(self):
+        self.manager.capsule_move(self.context, self._capsule(),
+                                  self.move['uuid'])
+
+    def test_its_volumes_are_attached_and_then_it_is_made(self):
+        self._volume()
+        order = mock.Mock()
+        order.attach_mock(self.driver.attach_volume, 'attach')
+        order.attach_mock(self.driver.make_moved, 'make')
+
+        self._told()
+
+        self.assertEqual(['attach', 'make'],
+                         [call[0] for call in order.mock_calls])
+        self.assertEqual(HERE, self._mapping().host)
+        move = self._move()
+        self.assertEqual('done', move['status'])
+        self.assertIsNotNone(move['finished_at'])
+        self.assertIsNone(dbapi.move_under_way(self.context, self.uuid))
+        self.notify.assert_called_once_with(
+            mock.ANY, mock.ANY, 'evacuate', 'end', host=HERE)
+
+    def test_what_fails_is_left_to_be_tried_again_and_nothing_deleted(self):
+        self._volume()
+        self.driver.attach_volume.side_effect = RuntimeError('no route')
+
+        self._told()
+
+        move = self._move()
+        self.assertEqual('rebuilding', move['status'])
+        self.assertEqual(reasons.NOT_REBUILT, move['detail'])
+        capsule = self._capsule()
+        self.assertEqual(consts.REBUILDING, capsule.status)
+        self.assertEqual(reasons.NOT_REBUILT, capsule.status_reason)
+        # A volume made for it holds what was written to it since.
+        self.driver.delete_volume.assert_not_called()
+        self.assertEqual(1, len(objects.VolumeMapping.list_by_container(
+            self.context, self.member['uuid'])))
+        self.driver.make_moved.assert_not_called()
+        self.notify.assert_not_called()
+
+    def test_tried_again_what_an_earlier_try_attached_is_not_again(self):
+        self._volume(host=HERE, connection_info='{"data": {}}')
+
+        self._told()
+
+        self.driver.attach_volume.assert_not_called()
+        self.driver.make_moved.assert_called_once()
+        self.assertEqual('done', self._move()['status'])
+
+    def test_told_while_a_try_is_under_way_nothing_is_started(self):
+        self.manager._moving_in.add(self.uuid)
+
+        self._told()
+
+        self.driver.make_moved.assert_not_called()
+
+    def test_a_move_to_another_host_is_not_this_hosts(self):
+        dbapi.update_move(self.context, self.move['uuid'],
+                          {'dest_host': 'node-3'})
+
+        self._told()
+
+        self.driver.make_moved.assert_not_called()
+        self.assertEqual('rebuilding', self._move()['status'])
+
+    def test_a_restart_goes_on_with_it(self):
+        with mock.patch.object(objects.Capsule, 'list_by_host',
+                               return_value=[self._capsule()]):
+            self.manager._resume_capsules(self.context)
+
+        self.driver.make_moved.assert_called_once()
+        # Not as a create that died: that would take its ports with it.
+        self.driver.resume_capsule.assert_not_called()
+        self.assertEqual('done', self._move()['status'])
+
+    def _given_up(self):
+        dbapi.update_move(self.context, self.move['uuid'],
+                          {'status': 'abandoning'})
+        self.manager.capsule_move_abandon(self.context, self._capsule(),
+                                          self.move['uuid'])
+
+    def test_given_up_it_is_unmade_and_written_off(self):
+        self._volume(host=HERE, connection_info='{"data": {}}')
+
+        self._given_up()
+
+        self.driver.abandon_create.assert_called_once_with(self.uuid)
+        self.driver.unmake_moved.assert_called_once()
+        self.driver.detach_volume.assert_called_once()
+        self.driver.delete_volume.assert_not_called()
+        self.manager.reportclient.delete_allocation_for_container. \
+            assert_called_once_with(mock.ANY, self.uuid)
+        capsule = self._capsule()
+        self.assertEqual(consts.ERROR, capsule.status)
+        self.assertEqual(reasons.NOT_MOVED, capsule.status_reason)
+        self.assertEqual('abandoned', self._move()['status'])
+        mapping = self._mapping()
+        self.assertIsNone(mapping.connection_info)
+        self.assertIsNone(mapping.host)
+        self.driver.forget_abandoned.assert_called_once_with(self.uuid)
+
+    def test_not_written_off_while_a_volume_is_not_let_go(self):
+        self._volume(host=HERE, connection_info='{"data": {}}')
+        self.driver.detach_volume.side_effect = RuntimeError('busy')
+
+        self._given_up()
+
+        move = self._move()
+        self.assertEqual('abandoning', move['status'])
+        self.assertIn('busy', move['detail'])
+        self.assertEqual(consts.REBUILDING, self._capsule().status)
+        self.assertIsNotNone(self._mapping().connection_info)
+        self.driver.forget_abandoned.assert_called_once_with(self.uuid)
+
+    def test_given_up_it_is_not_made(self):
+        dbapi.update_move(self.context, self.move['uuid'],
+                          {'status': 'abandoning'})
+
+        self._told()
+
+        self.driver.make_moved.assert_not_called()

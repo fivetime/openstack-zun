@@ -49,6 +49,7 @@ from zun.common import utils
 from zun.compute import reasons
 import zun.conf
 from zun.container import driver
+from zun.container import ended
 from zun.container import exec_output
 from zun.container import pieces
 from zun.container import orphan
@@ -111,25 +112,10 @@ def _init_backoff(failures):
                INIT_BACKOFF_MAX)
 
 
-def _is_sidecar(container):
-    """Whether this init container is a Kubernetes native sidecar.
-
-    Marked by restart policy, as in a pod spec. The API gives a plain init
-    container its capsule's policy with `always` turned into `on-failure`,
-    so nothing else among init containers carries this name, and no column
-    or migration is needed for it.
-    """
-    return (container.restart_policy or {}).get('Name') == 'always'
+_is_sidecar = ended.is_sidecar
 
 
-def _sidecars_of(capsule):
-    # Read as _member_resources reads them: a list that cannot be loaded must
-    # not stop the sweep, the delete or the sandbox.
-    try:
-        return [m for m in getattr(capsule, 'init_containers', None) or []
-                if _is_sidecar(m)]
-    except Exception:
-        return []
+_sidecars_of = ended.sidecars_of
 
 
 def _grpc_on_native_threads():
@@ -759,13 +745,7 @@ def _health_time():
     return timeutils.utcnow().strftime('%Y-%m-%dT%H:%M:%S.%fZ')
 
 
-def _restart_count(container):
-    """How many times a probe has had this container replaced."""
-    state = (container.healthcheck or {}).get('k8s_probe_state') or {}
-    try:
-        return int(state.get('restarts') or 0)
-    except (TypeError, ValueError):
-        return 0
+_restart_count = ended.restart_count
 
 
 #: How much of a failed probe's output is kept: kubelet's own limit
@@ -3762,23 +3742,7 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
             if changed:
                 capsule.save(context)
 
-    @staticmethod
-    def _mains_finished(members):
-        """Whether none of a capsule's main containers will run again."""
-        for member in members:
-            if member.status != consts.STOPPED:
-                return False
-            policy = member.restart_policy or {}
-            name = policy.get('Name')
-            if name in ('always', 'unless-stopped'):
-                return False
-            if name == 'on-failure':
-                code = member.exit_code
-                limit = int(policy.get('MaximumRetryCount') or 0)
-                if (code is not None and int(code) != 0 and
-                        (not limit or _restart_count(member) < limit)):
-                    return False
-        return True
+    _mains_finished = staticmethod(ended.mains_finished)
 
     def trim_logs(self, capsules):
         """Hold what is under cri_log_root to cri_log_budget.
@@ -3850,22 +3814,8 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
                 consts.CAPSULE_RELEASED)
 
     def finished(self, capsule):
-        """Whether nothing of a capsule will run again, by itself or asked.
-
-        Each main container must say how it ended. One its owner stopped
-        says so instead, and may be started again; one with no word at
-        all is not known to have ended.
-        """
-        members = getattr(capsule, 'containers', None)
-        if not members or capsule.status != consts.STOPPED:
-            return False
-        for member in members:
-            if not (member.status_detail or '').startswith('exit:'):
-                return False
-        if not self._mains_finished(members):
-            return False
-        return all(member.status != consts.RUNNING
-                   for member in _sidecars_of(capsule))
+        """Whether nothing of a capsule will run again, by itself or asked."""
+        return ended.finished(capsule)
 
     def release_finished(self, context, capsule):
         """Take down the sandbox of a finished capsule, and its addresses.
@@ -4716,7 +4666,10 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
         context = zun_context.RequestContext(
             user_id=capsule.user_id, project_id=capsule.project_id,
             is_admin=True, overwrite=False)
-        self._delete_sandbox(context, capsule, capsule.container_id)
+        if capsule.container_id:
+            # None for one moved here from a host that lost power: what it
+            # ran as there is that host's to remove, when it is back.
+            self._delete_sandbox(context, capsule, capsule.container_id)
         requested_networks = self._networks_on_record(capsule)
         self._create_pod_sandbox(context, capsule, requested_networks)
         capsule.save(context)
@@ -4747,6 +4700,30 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
         if not capsule.started_at:
             capsule.started_at = timeutils.utcnow()
         capsule.save(context)
+
+    def make_moved(self, context, capsule):
+        """Make here a capsule taken from a host that lost power.
+
+        As a capsule whose sandbox died is made again: on its ports, which
+        are bound to this host by that, with its init containers run again
+        and every image pulled that this host does not have. Its volumes
+        are attached by the caller before this. Raises what stopped it;
+        tried again, whatever an earlier try made here is replaced.
+        """
+        self._rebuild_capsule(context, capsule)
+
+    def unmake_moved(self, context, capsule):
+        """Remove what make_moved made here; its ports are kept.
+
+        They are the capsule's, and go when it is deleted.
+        """
+        if capsule.container_id:
+            self._delete_sandbox(context, capsule, capsule.container_id)
+            capsule.container_id = None
+            capsule.save(context)
+        else:
+            self._release_cgroup_of_no_sandbox(capsule)
+        self._release_shares(capsule)
 
     @staticmethod
     def _networks_on_record(capsule):

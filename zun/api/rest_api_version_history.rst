@@ -793,3 +793,32 @@ user documentation.
   off is asked of the policy ``zun-service:clear_forced_down``, and setting it
   of ``zun-service:force_down`` as before; setting it, also when it is set
   already, makes the node not ``cleaned``.
+
+1.85
+----
+
+  ``POST /v1/capsules/{id}/evacuate`` makes a capsule again on another host
+  after its own lost power: on the same ports, so with the same addresses,
+  with its volumes attached there and everything in it started anew. It is
+  taken only from a host that was forced down and has not been heard from
+  for ``[DEFAULT] host_down_after`` seconds. The answer is 202 and the move;
+  asked again while the move is under way, it is the same move, and the move
+  is taken on from wherever a step left it. ``host`` in the body names the
+  host to make it on. ``DELETE`` on the same path gives the move up: what was
+  made is unmade and the capsule ends as ``Error``; 404 when no move was ever
+  asked for, 409 when it has been moved.
+
+  A capsule that is not moved is answered 409, and ``errors[0].code`` says
+  why: ``move.host-not-fenced``, ``move.fenced-too-recent`` (with
+  ``retry_after`` seconds there and in ``Retry-After``), ``move.finished``,
+  ``move.being-deleted``, ``move.no-compatible-host``, ``move.busy``.
+
+  ``GET /v1/moves`` lists the moves: ``uuid``, ``resource_uuid``,
+  ``resource_type``, ``source_host``, ``dest_host``, ``status`` (``claimed``,
+  ``releasing``, ``scheduling``, ``rebuilding``, ``abandoning``; ended:
+  ``done``, ``error``, ``abandoned``), ``reason``, ``detail``, ``created_at``,
+  ``updated_at``, ``finished_at``, ``source_cleaned``. Filters:
+  ``source_host``, ``dest_host``, ``status`` (several with commas),
+  ``resource_type``, ``resource_uuid``; ``limit``, ``marker`` (a move's uuid),
+  ``sort_key``, ``sort_dir``. Both are for administrators by default
+  (``capsule:evacuate``, ``move:get_all``).

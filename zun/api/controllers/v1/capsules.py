@@ -31,6 +31,7 @@ from zun.api.controllers import base
 from zun.api.controllers import link
 from zun.api.controllers.v1 import collection
 from zun.api.controllers.v1 import containers as container_controller
+from zun.api.controllers.v1 import moves as moves_controller
 from zun.api.controllers.v1.schemas import capsules as schema
 from zun.api.controllers.v1.schemas import parameter_types
 from zun.api.controllers.v1.views import capsules_view as view
@@ -46,6 +47,7 @@ from zun.common import policy
 from zun.common import quota
 from zun.common import utils
 import zun.conf
+from zun.compute import move
 from zun.container import driver
 from zun.db import api as dbapi
 from zun.network import neutron
@@ -198,6 +200,7 @@ class CapsuleController(base.Controller):
         'stats': ['GET'],
         'update_file': ['POST'],
         'extend_volume': ['POST'],
+        'evacuate': ['POST'],
     }
 
     @base.Controller.api_version("1.1", "1.31")
@@ -1094,6 +1097,43 @@ class CapsuleController(base.Controller):
             if ident in (c.name, c.uuid):
                 return c
         raise exception.ContainerNotFound(container=ident)
+
+    def _handle_delete(self, method, remainder, request=None):
+        # pecan reads a DELETE as /capsules/<action>/<id>, the other way
+        # round from a POST. Giving a move up is asked for at the address
+        # it was asked for at.
+        parts = [part for part in remainder if part]
+        if len(parts) == 2 and parts[1] == 'evacuate':
+            return self.evacuate, parts[:1]
+        return super()._handle_delete(method, remainder, request)
+
+    @pecan.expose('json')
+    @exception.wrap_pecan_controller_exception
+    def evacuate(self, capsule_ident, **body):
+        """Move a capsule off a host that lost power, or give that up.
+
+        POST starts the move, or goes on with the one under way; asked
+        again it answers with the same move, so it is how a caller both
+        follows a move and takes it on where a step left it. DELETE gives
+        the move up. Both answer 202 and the move.
+        """
+        moves_controller.refuse_before()
+        context = pecan.request.context
+        policy.enforce(context, 'capsule:evacuate',
+                       action='capsule:evacuate')
+        context.all_projects = True
+        capsule = api_utils.get_resource('Capsule', capsule_ident)
+        mover = move.Mover(pecan.request.compute_api)
+        if pecan.request.method == 'DELETE':
+            answer = mover.give_up(context, capsule)
+        else:
+            unknown = sorted(set(body) - {'host'})
+            if unknown:
+                raise exception.InvalidValue(_(
+                    'A move is not asked for with %s') % ', '.join(unknown))
+            answer = mover.take(context, capsule, host=body.get('host'))
+        pecan.response.status = 202
+        return moves_controller.format_move(answer)
 
     @pecan.expose('json')
     @exception.wrap_pecan_controller_exception
