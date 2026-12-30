@@ -1075,6 +1075,26 @@ class TestCapsuleController(api_base.FunctionalTest):
         context = mock_capsule_save.call_args[0][0]
         self.assertIs(False, context.all_projects)
 
+    @patch('zun.compute.api.API.container_delete')
+    @patch('zun.objects.Capsule.get_by_uuid')
+    @patch('zun.objects.Capsule.save')
+    def test_one_on_a_host_that_is_down_is_deleted_later(
+            self, mock_save, mock_get, mock_delete):
+        capsule = objects.Capsule(self.context, **utils.get_test_container(
+            host='h-1'))
+        mock_get.return_value = capsule
+        mock_delete.side_effect = exception.ContainerHostNotUp(
+            container=capsule.uuid, host='h-1')
+
+        response = self.app.delete('/v1/capsules/%s' % capsule.uuid,
+                                   expect_errors=True)
+
+        self.assertEqual(409, response.status_int)
+        self.assertIn('Try again later', response.text)
+        self.assertNotIn('h-1', response.text)
+        # The wish to delete it is on the record for its host to find.
+        self.assertEqual(consts.CONTAINER_DELETING, capsule.task_state)
+
     @patch('zun.common.policy.enforce')
     @patch('zun.compute.api.API.container_delete')
     @patch('zun.objects.Capsule.get_by_uuid')
