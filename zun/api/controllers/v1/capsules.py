@@ -1157,15 +1157,18 @@ class CapsuleController(base.Controller):
             try:
                 compute_api.container_delete(context, capsule)
             except exception.ContainerHostNotUp as e:
-                # As for a container: the record stays, with the wish to
-                # delete it on it, which its host carries out when it is
-                # back. Something to come back for, and not this service
-                # failing, which is what the 500 this was said. The host's
-                # name is for the log.
-                LOG.warning('Capsule not deleted: %s', e)
-                raise exception.Conflict(_(
-                    'The host of the capsule is not available, so it '
-                    'cannot be deleted now. Try again later.'))
+                # A host known to be off will not do it, and need not: a
+                # host that is up deletes what there is to delete.
+                if not move.Mover(compute_api).delete(context, capsule):
+                    # Only not heard from: the record stays, with the wish
+                    # to delete it on it, which its host carries out when
+                    # it is back. Something to come back for, and not this
+                    # service failing, which is what the 500 this was
+                    # said. The host's name is for the log.
+                    LOG.warning('Capsule not deleted: %s', e)
+                    raise exception.Conflict(_(
+                        'The host of the capsule is not available, so it '
+                        'cannot be deleted now. Try again later.'))
         else:
             merged_containers = (
                 list(capsule.containers)

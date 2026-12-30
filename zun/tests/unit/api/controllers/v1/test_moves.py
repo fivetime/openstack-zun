@@ -24,6 +24,7 @@ from oslo_utils import timeutils
 from oslo_utils import uuidutils
 
 from zun.common import consts
+from zun.common import exception
 from zun.compute import move as move_module
 from zun.db import api as dbapi
 from zun.db.sqlalchemy import api as sqlalchemy_api
@@ -43,7 +44,8 @@ class TestMoves(api_base.FunctionalTest):
         self.policy.set_rules({'capsule:evacuate': '@',
                                'move:get_all': '@',
                                'capsule:get': '@',
-                               'capsule:get_all': '@'})
+                               'capsule:get_all': '@',
+                               'capsule:delete': '@'})
         for host in (OFF, 'node-2'):
             utils.create_test_zun_service(host=host, binary='zun-compute')
             utils.create_test_compute_node(
@@ -164,6 +166,36 @@ class TestMoves(api_base.FunctionalTest):
         with mock.patch('zun.db.api.last_moves') as asked:
             self.get('/v1/capsules', headers=NEW)
         asked.assert_not_called()
+
+    def _delete_on_a_silent_host(self):
+        told = []
+
+        def rpc(rpcapi, context, capsule, *args):
+            if capsule.host == OFF:
+                raise exception.ContainerHostNotUp(container=capsule.uuid,
+                                                   host=OFF)
+            told.append(capsule.host)
+        with mock.patch('zun.compute.rpcapi.API.container_delete', rpc), \
+                mock.patch.object(move_module.Mover, '_a_host_that_is_up',
+                                  return_value='node-2'):
+            response = self.delete('/v1/capsules/%s' % self.uuid,
+                                   expect_errors=True)
+        return response, told
+
+    def test_one_on_a_host_known_to_be_off_is_deleted_by_another(self):
+        self._off()
+
+        response, told = self._delete_on_a_silent_host()
+
+        self.assertEqual(204, response.status_int)
+        self.assertEqual(['node-2'], told)
+
+    def test_one_on_a_host_only_not_heard_from_is_deleted_later(self):
+        response, told = self._delete_on_a_silent_host()
+
+        self.assertEqual(409, response.status_int)
+        self.assertEqual([], told)
+        self.assertIn('Try again later', response.text)
 
     def test_given_up(self):
         self._off()

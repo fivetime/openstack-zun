@@ -467,3 +467,98 @@ class TestAMoveIsGivenUp(_Base):
         self.assertRaises(exception.Conflict, self.mover.give_up,
                           self.context, self._capsule())
         self.assertEqual(OTHER, self._capsule().host)
+
+
+class TestOneOnAHostThatIsOffIsDeleted(_Base):
+    """Its host will not do it: a host that is up does."""
+
+    def setUp(self):
+        super().setUp()
+        patch = mock.patch.object(move_module.Mover, '_a_host_that_is_up',
+                                  return_value=OTHER)
+        self.live = patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_let_go_of_and_given_to_a_host_that_is_up(self):
+        self._off()
+        self._volume(connection_info='{"data": {}}')
+
+        self.assertTrue(self.mover.delete(self.context, self._capsule()))
+
+        capsule = self._capsule()
+        self.assertEqual(OTHER, capsule.host)
+        self.assertIsNone(capsule.container_id)
+        self.assertEqual(consts.CONTAINER_DELETING, capsule.task_state)
+        self.cinder.release_from_a_host_that_is_off.assert_called_once()
+        told = self.api.rpcapi.container_delete.call_args[0][1]
+        self.assertEqual(OTHER, told.host)
+        # Taken from its host, which removes what it has of it once back.
+        self.assertEqual({self.uuid}, dbapi.taken_from(self.context, OFF))
+        move = dbapi.move_under_way(self.context, self.uuid)
+        self.assertEqual(('abandoning', 'move.deleted'),
+                         (move['status'], move['reason']))
+
+    def test_not_while_its_host_is_only_not_heard_from(self):
+        self.assertFalse(self.mover.delete(self.context, self._capsule()))
+
+        self.assertEqual(OFF, self._capsule().host)
+        self.api.rpcapi.container_delete.assert_not_called()
+        self.assertIsNone(dbapi.move_under_way(self.context, self.uuid))
+
+    def test_not_before_its_host_was_silent_for_long_enough(self):
+        self._off(ago=30)
+
+        self.assertFalse(self.mover.delete(self.context, self._capsule()))
+
+        self.api.rpcapi.container_delete.assert_not_called()
+
+    def test_not_while_a_volume_is_not_let_go(self):
+        self._off()
+        self._volume(connection_info='{"data": {}}')
+        self.cinder.release_from_a_host_that_is_off.side_effect = \
+            RuntimeError('cinder is away')
+
+        self.assertFalse(self.mover.delete(self.context, self._capsule()))
+
+        self.assertEqual(OFF, self._capsule().host)
+        self.api.rpcapi.container_delete.assert_not_called()
+        # Asked again, it goes on from there.
+        self.cinder.release_from_a_host_that_is_off.side_effect = None
+        self.assertTrue(self.mover.delete(self.context, self._capsule()))
+
+    def test_one_waiting_for_a_host_to_move_to_is_deleted_instead(self):
+        self._off()
+        self.api._schedule_container.return_value = None
+        self.mover.take(self.context, self._capsule())
+
+        self.assertTrue(self.mover.delete(self.context, self._capsule()))
+
+        self.assertEqual(OTHER, self._capsule().host)
+
+    def test_not_one_another_host_is_making(self):
+        self._off()
+        self.mover.take(self.context, self._capsule())
+        self.api.rpcapi.container_delete.reset_mock()
+
+        self.assertFalse(self.mover.delete(self.context, self._capsule()))
+
+        self.api.rpcapi.container_delete.assert_not_called()
+
+    def test_one_written_off_after_a_move_is_deleted_too(self):
+        self._off()
+        self.api._schedule_container.return_value = None
+        self.mover.take(self.context, self._capsule())
+        self.mover.give_up(self.context, self._capsule())
+        self.assertEqual(consts.ERROR, self._capsule().status)
+
+        self.assertTrue(self.mover.delete(self.context, self._capsule()))
+
+        self.assertEqual(OTHER, self._capsule().host)
+
+    def test_not_when_no_host_is_up(self):
+        self._off()
+        self.live.return_value = None
+
+        self.assertFalse(self.mover.delete(self.context, self._capsule()))
+
+        self.assertEqual(OFF, self._capsule().host)

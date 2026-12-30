@@ -1080,8 +1080,8 @@ class TestCapsuleController(api_base.FunctionalTest):
     @patch('zun.objects.Capsule.save')
     def test_one_on_a_host_that_is_down_is_deleted_later(
             self, mock_save, mock_get, mock_delete):
-        capsule = objects.Capsule(self.context, **utils.get_test_container(
-            host='h-1'))
+        capsule = objects.Capsule(self.context, **utils.create_test_container(
+            context=self.context, host='h-1'))
         mock_get.return_value = capsule
         mock_delete.side_effect = exception.ContainerHostNotUp(
             container=capsule.uuid, host='h-1')

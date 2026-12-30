@@ -27,7 +27,11 @@ one who drives writes to the move at every step, and a move written to
 within MOVE_IDLE seconds is somebody's.
 """
 
+import random
+
 from oslo_log import log as logging
+
+from zun.api import servicegroup
 
 from zun.common import consts
 from zun.common import exception
@@ -128,6 +132,70 @@ class Mover(object):
                           'yet', {'move': move['uuid'], 'uuid': capsule.uuid})
             dbapi.update_move(context, move['uuid'], {'detail': _said(e)})
         return dbapi.get_move(context, move['uuid'])
+
+    def delete(self, context, capsule):
+        """Have a capsule deleted whose host is known to be off.
+
+        Its host cannot do it, and may not be back. It is taken from the
+        host as for a move, so that what the host has of it is removed
+        when the host is back; what the host had attached is let go; and
+        the record is given to a host that is up, which deletes what a
+        delete deletes -- ports, volumes made for it, the claim, the
+        record -- of a capsule that has no sandbox.
+
+        True once that host is told. False when the capsule cannot be
+        taken -- its host is not known to be off, or not for long enough,
+        or another host has part of it -- and the wish to delete it stays
+        on its record, for whoever asks again.
+        """
+        uuid = capsule.uuid
+        move = dbapi.move_under_way(context, uuid)
+        if move is None:
+            try:
+                move, fresh = dbapi.claim_move(
+                    context, uuid, CONF.host_down_after, {})
+            except exception.MoveRefused:
+                return False
+        if move['dest_host']:
+            return False
+        if move['status'] != 'abandoning':
+            dbapi.update_move(context, move['uuid'],
+                              {'status': 'abandoning',
+                               'reason': 'move.deleted'},
+                              only_from=WAITING)
+            move = dbapi.get_move(context, move['uuid'])
+            if move['status'] != 'abandoning' or move['dest_host']:
+                return False
+        live = self._a_host_that_is_up(context, but=move['source_host'])
+        if live is None:
+            return False
+        try:
+            self._release(context, uuid)
+        except Exception as e:
+            LOG.exception('Capsule %s, on a host that is off, cannot be '
+                          'deleted yet: a volume was not let go', uuid)
+            dbapi.update_move(context, move['uuid'], {'detail': _said(e)})
+            return False
+        capsule = objects.Capsule.get_by_uuid(context, uuid)
+        capsule.host = live
+        capsule.task_state = consts.CONTAINER_DELETING
+        capsule.save(context)
+        LOG.info('Capsule %(uuid)s was on %(host)s, which is off: %(live)s '
+                 'deletes it (move %(move)s)',
+                 {'uuid': uuid, 'host': move['source_host'], 'live': live,
+                  'move': move['uuid']})
+        self.api.rpcapi.container_delete(context, capsule, False)
+        return True
+
+    @staticmethod
+    def _a_host_that_is_up(context, but):
+        group = servicegroup.ServiceGroup()
+        up = [service.host
+              for service in objects.ZunService.list_by_binary(
+                  context, 'zun-compute')
+              if service.host != but and not service.forced_down and
+              group.service_is_up(service)]
+        return random.choice(up) if up else None
 
     def _write_off_unmade(self, context, capsule):
         """End a capsule its host was still making when it lost power.
