@@ -201,6 +201,8 @@ REST_API_VERSION_HISTORY = """REST API Version History:
              fenced_at to services.
     * 1.82 - Add fields to the listings of containers and capsules: the
              columns asked for, read alone.
+    * 1.83 - Add host and labels to what the listing of capsules can be
+             asked for, as the listing of containers already could.
 
     ⚠️ The fields this fork adds are served to every caller rather than
     gated on the requested version: a client asking for 1.40 still receives
@@ -213,7 +215,7 @@ REST_API_VERSION_HISTORY = """REST API Version History:
 """
 
 BASE_VER = '1.1'
-CURRENT_MAX_VER = '1.82'
+CURRENT_MAX_VER = '1.83'
 
 
 class Version(object):

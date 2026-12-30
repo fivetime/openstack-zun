@@ -1929,3 +1929,11 @@ Zun→Kata direct-volume 通道,见 DESIGN §8.2 P3)。
 - **已知问题（kuryr，未处理）**：从 dockerd 删除容器时，kuryr-libnetwork 的 `ReleaseAddress` 按 IP 找到 Neutron 端口并清空它的 `device_owner` 和 `binding:host_id`，不看端口现在绑在哪台主机。现在没有影响（Zun 没有搬迁）；以后做 Docker 容器的疏散时，如果新主机沿用同一个端口，旧主机的清理会把新副本的端口解绑。CRI 路径（zun-cni）只在本机拔接口，不改端口的绑定主机。
 - 测试床实测（node-04 CRI、node-06 Docker，2026-12-30）：旧代码下 dockerd 自行拉起全部三个带重启策略的容器，zun-compute 启动后不清任何残留，周期任务约 10 分钟后只清掉了“没有行”的 CRI 沙箱；新代码启动约 4 秒内清掉全部五个残留，本机名下的三个不受影响；身份文件改错后进程退出、无心跳、不删除。没有真实断电重启（用停 dockerd 并杀掉容器进程模拟）。
 
+### 2026-12-30 胶囊列表按主机和标签过滤(1.83)
+
+主机故障迁移的调用方(Masakari)要问"这台主机上带某个标签的胶囊有哪些"。容器列表早就能按 `host`、`labels` 过滤,胶囊列表收下这两个参数却不理会,返回全部。
+
+- 1.83 起 `GET /v1/capsules` 认 `host=` 和 `labels=`,写法与容器列表相同:`labels=k=v,other`,只写键表示"有这个键",多项要同时满足。
+- 标签是查出一页后再筛的(与容器列表一样),所以一页可能不满 `limit` 而仍有 `next`:翻页以有没有 `next` 为准。`labels` 不能与 `fields=` 同用(400),`host` 可以。
+- 1.82 及以前的调用方行为不变(两个参数照旧被忽略)。
+- 只读,不涉及搬迁。测试:`zun/tests/unit/api/controllers/v1/test_capsules_of_a_host.py`。

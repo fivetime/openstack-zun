@@ -157,6 +157,10 @@ def check_capsule_template(tpl):
     return spec_field, tpl_json
 
 
+# The version from which the listing can be asked for a host's capsules.
+_OF_A_HOST_SINCE = '1.83'
+
+
 class CapsuleCollection(collection.Collection):
     """API representation of a collection of Capsules."""
 
@@ -223,7 +227,24 @@ class CapsuleController(base.Controller):
         sort_key = kwargs.get('sort_key', 'id')
         resource_url = kwargs.get('resource_url')
         expand = kwargs.get('expand')
+        # What was asked, as it was asked: the next page is asked the same.
+        asked = {key: kwargs[key] for key in ('all_projects',)
+                 if key in kwargs}
         filters = None
+        if pecan.request.version >= versions.Version(
+                '', '', '', _OF_A_HOST_SINCE):
+            # Which capsules a host held, and which of them carry a label:
+            # what one who empties a host has to ask. A caller of before is
+            # answered as before, with all of them.
+            filters = {}
+            if 'host' in kwargs:
+                asked['host'] = filters['host'] = kwargs['host']
+            if 'labels' in kwargs:
+                asked['labels'] = kwargs['labels']
+                # Given as for containers: `labels=k=v,other`.
+                filters['labels'] = [
+                    item for item in str(kwargs['labels']).split(',')
+                    if item]
         marker_obj = None
         marker = kwargs.get('marker')
         if marker:
@@ -231,16 +252,18 @@ class CapsuleController(base.Controller):
                                                      marker)
         fields = api_utils.listing_fields(kwargs)
         if fields:
+            if filters and 'labels' in filters:
+                # Labels need more of each row than was asked for.
+                raise exception.InvalidValue(_(
+                    "fields cannot be asked for together with labels"))
             # The rows alone: not a capsule's containers, a query each.
             listed = CapsuleCollection()
             listed.capsules = api_utils.list_fields(
                 objects.Capsule, context, fields, limit, marker_obj,
-                sort_key, sort_dir)
+                sort_key, sort_dir, filters=filters)
             listed.next = listed.get_next(
                 limit, url=resource_url, sort_key=sort_key,
-                sort_dir=sort_dir, fields=','.join(fields),
-                **{key: kwargs[key] for key in ('all_projects',)
-                   if key in kwargs})
+                sort_dir=sort_dir, fields=','.join(fields), **asked)
             return listed
         capsules = objects.Capsule.list(context,
                                         limit,
@@ -252,9 +275,7 @@ class CapsuleController(base.Controller):
         return CapsuleCollection.convert_with_links(
             capsules, limit, url=resource_url, expand=expand,
             sort_key=sort_key, sort_dir=sort_dir,
-            legacy_api_version=legacy_api_version,
-            **{key: kwargs[key] for key in ('all_projects',)
-               if key in kwargs})
+            legacy_api_version=legacy_api_version, **asked)
 
     @base.Controller.api_version("1.1", "1.31")
     @pecan.expose('json')

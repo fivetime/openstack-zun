@@ -767,3 +767,13 @@ user documentation.
   the containers of a capsule. For a caller that lists everything to learn
   what exists. Paging, order, ``all_projects`` and the filters that are
   columns work as without it; ``labels`` and ``size`` are refused with it.
+
+1.83
+----
+
+  ``GET /v1/capsules`` takes ``host``, the capsules on that host, and
+  ``labels``, given as for containers: ``labels=k=v,other`` keeps those that
+  carry ``k`` with the value ``v`` and carry ``other`` with any value. Labels
+  are matched after a page is read, so a page can hold fewer than ``limit``
+  and still have a ``next``; they are refused together with ``fields``.
+  Before this version both were taken and ignored.
