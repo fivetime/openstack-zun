@@ -18,6 +18,23 @@ CONTAINER = 'container:%s'
 
 rules = [
     policy.DocumentedRuleDefault(
+        name=CONTAINER % 'evacuate',
+        check_str=base.RULE_ADMIN_API,
+        description=('Move a container off a host that lost power, or give '
+                     'such a move up. For whoever watches the hosts, not for '
+                     'the owner of the container.'),
+        operations=[
+            {
+                'path': '/v1/containers/{container_ident}/evacuate',
+                'method': 'POST'
+            },
+            {
+                'path': '/v1/containers/{container_ident}/evacuate',
+                'method': 'DELETE'
+            }
+        ]
+    ),
+    policy.DocumentedRuleDefault(
         name=CONTAINER % 'create',
         check_str=base.RULE_ADMIN_OR_OWNER,
         description='Create a new container.',

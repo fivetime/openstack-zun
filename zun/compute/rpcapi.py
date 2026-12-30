@@ -348,6 +348,16 @@ class API(rpc_service.API):
         self._cast(capsule.host, 'capsule_move_abandon', capsule=capsule,
                    move_uuid=move_uuid)
 
+    def container_move(self, context, container, move_uuid):
+        """Tell the host a container was moved to that it is to make it."""
+        self._cast(container.host, 'container_move', container=container,
+                   move_uuid=move_uuid)
+
+    def container_move_abandon(self, context, container, move_uuid):
+        """Tell the host a container was moved to that the move is given up."""
+        self._cast(container.host, 'container_move_abandon',
+                   container=container, move_uuid=move_uuid)
+
     def capsule_delete(self, context, capsule):
         return self._call(capsule.host, 'capsule_delete',
                           capsule=capsule)

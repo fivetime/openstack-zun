@@ -55,6 +55,9 @@ MOVE_IDLE = 60
 #: What a move still under way reads as, to the one who owns the capsule.
 WAITING = ('claimed', 'releasing', 'scheduling')
 
+#: The states of a container of its own that is started where it is moved.
+RAN = (consts.RUNNING, consts.PAUSED, consts.RESTARTING)
+
 
 def known_to_be_off(context, host):
     """Whether a host was forced down and silent since for long enough."""
@@ -262,6 +265,8 @@ class Mover(object):
     @staticmethod
     def _why_it_ended(capsule, move):
         """What the owner of a written-off capsule reads."""
+        if not isinstance(capsule, objects.Capsule):
+            return reasons.NOT_MOVED
         if move.get('reason') == 'move.was-being-created' and not any(
                 getattr(member, 'started_at', None)
                 for member in (list(capsule.init_containers or []) +
@@ -271,8 +276,15 @@ class Mover(object):
             return reasons.SANDBOX_NOT_STARTED
         return reasons.NOT_MOVED
 
+    @staticmethod
+    def _kind(move):
+        """The class of what a move moves: a capsule, or a container."""
+        if move.get('resource_type') == 'container':
+            return objects.Container
+        return objects.Capsule
+
     def _wind_up(self, context, uuid, move):
-        capsule = objects.Capsule.get_by_uuid(context, uuid)
+        capsule = self._kind(move).get_by_uuid(context, uuid)
         if move['dest_host']:
             # Another host has it, or part of it, or is about to be told:
             # only that host can say the volumes are let go. If it is off
@@ -282,10 +294,14 @@ class Mover(object):
             if capsule.host != move['dest_host']:
                 capsule.host = move['dest_host']
                 capsule.save(context)
-            self.api.rpcapi.capsule_move_abandon(context, capsule,
-                                                 move['uuid'])
+            if isinstance(capsule, objects.Capsule):
+                self.api.rpcapi.capsule_move_abandon(context, capsule,
+                                                     move['uuid'])
+            else:
+                self.api.rpcapi.container_move_abandon(context, capsule,
+                                                       move['uuid'])
             return
-        self._release(context, uuid)
+        self._release(context, uuid, self._kind(move))
         self.api.scheduler_client.placement_client. \
             delete_allocation_for_container(context, uuid)
         capsule.status = consts.ERROR
@@ -315,6 +331,11 @@ class Mover(object):
                 capsule.status in (consts.DELETING, consts.DELETED) or
                 getattr(capsule, 'auto_remove', False)):
             raise exception.MoveOfBeingDeleted()
+        if (not isinstance(capsule, objects.Capsule) and
+                capsule.status not in RAN + (consts.CREATING,)):
+            # Stopped, or never started: it is not started elsewhere, and
+            # stays its host's, to be started or deleted there.
+            raise exception.MoveOfFinished()
         if not self._another_host_could(context, capsule):
             raise exception.MoveNoCompatibleHost()
 
@@ -333,6 +354,10 @@ class Mover(object):
 
         Not whether one has room now: that changes, and is waited for.
         """
+        if not isinstance(capsule, objects.Capsule):
+            nodes = objects.ComputeNode.list(context)
+            others = {node.hostname for node in nodes} - {capsule.host}
+            return bool(others - Mover._not_of_its_kind(nodes, capsule))
         for node in objects.ComputeNode.list(context):
             if node.hostname == capsule.host:
                 continue
@@ -342,6 +367,23 @@ class Mover(object):
             if not capsule.runtime or capsule.runtime in runtimes:
                 return True
         return False
+
+    @staticmethod
+    def _not_of_its_kind(nodes, container):
+        """The hosts that would not make a container as its own did.
+
+        A container is made again by the program that made it, docker or
+        the CRI: what the two take, and how what they make behaves, is
+        not the same. A host that has not said which it has -- its own
+        among them, if it lost power before it could -- counts as
+        neither.
+        """
+        kinds = {node.hostname: node.container_driver for node in nodes}
+        own = kinds.get(container.host)
+        return {node.hostname for node in nodes
+                if own is None or node.container_driver != own or (
+                    container.runtime and
+                    container.runtime not in (node.runtimes or []))}
 
     # -- the steps ---------------------------------------------------------
 
@@ -363,7 +405,7 @@ class Mover(object):
             if move is None:
                 return
         if move['status'] == 'releasing':
-            self._release(context, uuid)
+            self._release(context, uuid, self._kind(move))
             move = dbapi.update_move(context, move['uuid'],
                                      {'status': 'scheduling', 'detail': None},
                                      only_from=('releasing',))
@@ -440,9 +482,16 @@ class Mover(object):
 
         None when no host has room now: the move waits, and says so.
         """
-        capsule = objects.Capsule.get_by_uuid(context, uuid)
+        capsule = self._kind(move).get_by_uuid(context, uuid)
         source = move['source_host']
         extra_spec = {'ignore_hosts': [source]}
+        if not isinstance(capsule, objects.Capsule):
+            # By the host it was on: its record may name another by now.
+            was_on = capsule.obj_clone()
+            was_on.host = source
+            extra_spec['ignore_hosts'] = sorted(
+                {source} | self._not_of_its_kind(
+                    objects.ComputeNode.list(context), was_on))
         if host:
             extra_spec['requested_host'] = host
         # What it asked for when it was created was not kept. The host it
@@ -482,7 +531,7 @@ class Mover(object):
         Told again whenever asked: a host that is at it ignores that, and
         one whose try failed tries again.
         """
-        capsule = objects.Capsule.get_by_uuid(context, uuid)
+        capsule = self._kind(move).get_by_uuid(context, uuid)
         if capsule.host != move['dest_host']:
             capsule.host = move['dest_host']
             capsule.save(context)
@@ -490,7 +539,10 @@ class Mover(object):
             # Given up meanwhile. The record names the new host either
             # way: that is who winds it up.
             return
-        self.api.rpcapi.capsule_move(context, capsule, move['uuid'])
+        if isinstance(capsule, objects.Capsule):
+            self.api.rpcapi.capsule_move(context, capsule, move['uuid'])
+        else:
+            self.api.rpcapi.container_move(context, capsule, move['uuid'])
 
 
 def _said(error):

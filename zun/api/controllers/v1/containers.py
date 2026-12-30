@@ -31,6 +31,7 @@ import pecan
 from zun.api.controllers import base
 from zun.api.controllers import link
 from zun.api.controllers.v1 import collection
+from zun.api.controllers.v1 import moves as moves_controller
 from zun.api.controllers.v1.schemas import containers as schema
 from zun.api.controllers.v1.schemas import parameter_types
 from zun.api.controllers.v1.views import actions_view
@@ -429,7 +430,8 @@ class ContainersController(base.Controller):
         'network_detach': ['POST'],
         'network_attach': ['POST'],
         'network_list': ['GET'],
-        'remove_security_group': ['POST']
+        'remove_security_group': ['POST'],
+        'evacuate': ['POST'],
     }
 
     container_actions = ContainersActionsController()
@@ -1228,6 +1230,43 @@ class ContainersController(base.Controller):
         pecan.response.status = 202
         return view.format_container(context, pecan.request.host_url,
                                      container)
+
+    def _handle_delete(self, method, remainder, request=None):
+        # pecan reads a DELETE as /containers/<action>/<id>, the other
+        # way round from a POST. Giving a move up is asked for at the
+        # address it was asked for at.
+        parts = [part for part in remainder if part]
+        if len(parts) == 2 and parts[1] == 'evacuate':
+            return self.evacuate, parts[:1]
+        return super()._handle_delete(method, remainder, request)
+
+    @pecan.expose('json')
+    @exception.wrap_pecan_controller_exception
+    def evacuate(self, container_ident, **body):
+        """Move a container off a host that lost power, or give that up.
+
+        As for a capsule: POST starts the move or goes on with the one
+        under way, DELETE gives it up, and both answer 202 and the move.
+        It is made again, from its image, by a host that makes containers
+        with the same program, with the addresses and the volumes it had.
+        """
+        moves_controller.refuse_before()
+        context = pecan.request.context
+        policy.enforce(context, 'container:evacuate',
+                       action='container:evacuate')
+        context.all_projects = True
+        container = api_utils.get_resource('Container', container_ident)
+        mover = move.Mover(pecan.request.compute_api)
+        if pecan.request.method == 'DELETE':
+            answer = mover.give_up(context, container)
+        else:
+            unknown = sorted(set(body) - {'host'})
+            if unknown:
+                raise exception.InvalidValue(_(
+                    'A move is not asked for with %s') % ', '.join(unknown))
+            answer = mover.take(context, container, host=body.get('host'))
+        pecan.response.status = 202
+        return moves_controller.format_move(answer)
 
     @pecan.expose('json')
     @exception.wrap_pecan_controller_exception

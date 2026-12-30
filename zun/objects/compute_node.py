@@ -38,7 +38,9 @@ class ComputeNode(base.ZunPersistentObject, base.ZunObject):
     # Version 1.14: Add rp_uuid field
     # Version 1.15: Add capsule_runtimes field -- the runtimes a capsule can
     #               ask for, which are not the container driver's
-    VERSION = '1.15'
+    # Version 1.16: Add container_driver field -- docker or cri: which
+    #               program makes containers on the host
+    VERSION = '1.16'
 
     fields = {
         'uuid': fields.UUIDField(read_only=True, nullable=False),
@@ -69,6 +71,7 @@ class ComputeNode(base.ZunPersistentObject, base.ZunObject):
         'disk_quota_supported': fields.BooleanField(nullable=False),
         'runtimes': fields.ListOfStringsField(nullable=True),
         'capsule_runtimes': fields.ListOfStringsField(nullable=True),
+        'container_driver': fields.StringField(nullable=True),
         'enable_cpu_pinning': fields.BooleanField(nullable=False),
     }
 

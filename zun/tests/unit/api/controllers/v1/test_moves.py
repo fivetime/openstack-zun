@@ -29,6 +29,7 @@ from zun.compute import move as move_module
 from zun.db import api as dbapi
 from zun.db.sqlalchemy import api as sqlalchemy_api
 from zun.db.sqlalchemy import models
+from zun import objects
 from zun.tests.unit.api import base as api_base
 from zun.tests.unit.db import utils
 
@@ -46,7 +47,8 @@ class TestMoves(api_base.FunctionalTest):
                                'capsule:get': '@',
                                'capsule:get_all': '@',
                                'capsule:delete': '@',
-                               'container:delete': '@'})
+                               'container:delete': '@',
+                               'container:evacuate': '@'})
         for host in (OFF, 'node-2'):
             utils.create_test_zun_service(host=host, binary='zun-compute')
             utils.create_test_compute_node(
@@ -205,6 +207,36 @@ class TestMoves(api_base.FunctionalTest):
             host=OFF, status=status, container_id='old-id',
             container_type=consts.TYPE_CONTAINER)
         return uuid
+
+    def test_a_container_is_moved_and_its_move_given_up_at_its_address(self):
+        self._off()
+        uuid = self._a_container(consts.RUNNING)
+        path = '/v1/containers/%s/evacuate' % uuid
+        # What the mover does with it is its own test's; here, that the
+        # address reaches it with a container.
+        with mock.patch('zun.compute.rpcapi.API.'
+                        'container_move_abandon') as told:
+            response = self.post(path, headers=NEW, expect_errors=True)
+            self.assertEqual(202, response.status_int, response.text)
+            self.assertEqual(('container', 'rebuilding', 'node-2'),
+                             (response.json['resource_type'],
+                              response.json['status'],
+                              response.json['dest_host']))
+            self._hand_over.assert_called_once()
+            response = self.delete(path, headers=NEW, expect_errors=True)
+            self.assertEqual(202, response.status_int, response.text)
+            self.assertEqual('abandoning', response.json['status'])
+            self.assertIsInstance(told.call_args[0][1], objects.Container)
+
+    def test_a_container_is_not_moved_by_its_owner(self):
+        self._off()
+        self.policy.set_rules({'container:evacuate': '!'})
+        uuid = self._a_container(consts.RUNNING)
+
+        response = self.post('/v1/containers/%s/evacuate' % uuid,
+                             headers=NEW, expect_errors=True)
+
+        self.assertEqual(403, response.status_int)
 
     def test_a_container_on_a_host_known_to_be_off_is_deleted(self):
         self._off()

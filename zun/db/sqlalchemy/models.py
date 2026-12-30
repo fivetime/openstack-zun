@@ -500,6 +500,7 @@ class ComputeNode(Base):
                                   server_default=sql.false())
     runtimes = Column(JSONEncodedList, nullable=True)
     capsule_runtimes = Column(JSONEncodedList, nullable=True)
+    container_driver = Column(String(64), nullable=True)
     enable_cpu_pinning = Column(Boolean, nullable=False, default=sql.false(),
                                 server_default=sql.false())
 

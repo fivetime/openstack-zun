@@ -298,3 +298,154 @@ class TestAMovedCapsuleIsMadeHere(base.DbTestCase):
         self._told()
 
         self.driver.make_moved.assert_not_called()
+
+
+class TestAMovedContainerIsMadeHere(base.DbTestCase):
+    """A container of its own, moved here: made from its record and
+    started, with the ports and the volumes it had.
+    """
+
+    def setUp(self):
+        super().setUp()
+        zun.conf.CONF.set_override('container_driver', 'fake')
+        with mock.patch(
+                'zun.scheduler.client.report.SchedulerReportClient'):
+            self.manager = manager.Manager()
+        self.here = self.manager.host
+        self.driver = self.manager.driver = mock.Mock()
+        # A driver of containers, to the manager that asks.
+        self.driver.__class__ = manager.driver_module.ContainerDriver
+        self.driver.pulls_own_images = True
+        self.driver.check_container_exist.return_value = False
+        self.driver.create.side_effect = lambda c, one, *a, **k: one
+        self.driver.start.side_effect = self._started
+        for name in ('zun.common.utils.spawn_n',):
+            patch = mock.patch(name,
+                               side_effect=lambda f, *a, **k: f(*a, **k))
+            patch.start()
+            self.addCleanup(patch.stop)
+        patch = mock.patch('zun.compute.notifications.notify')
+        self.notify = patch.start()
+        self.addCleanup(patch.stop)
+        patch = mock.patch.object(self.manager, '_get_network_info',
+                                  return_value=[{'network': 'n',
+                                                 'port': 'p'}])
+        patch.start()
+        self.addCleanup(patch.stop)
+
+        self.uuid = uuidutils.generate_uuid()
+        utils.create_test_container(
+            context=self.context, uuid=self.uuid, name='one',
+            host=self.here, container_id=None, status=consts.REBUILDING,
+            container_type=consts.TYPE_CONTAINER)
+        with sqlalchemy_api._session_for_write() as session:
+            session.add(models.ContainerMove(
+                uuid=uuidutils.generate_uuid(), resource_uuid=self.uuid,
+                resource_type='container', source_host=OFF,
+                dest_host=self.here, source_container_id='old',
+                status='rebuilding', under_way=self.uuid))
+        self.move = dbapi.move_under_way(self.context, self.uuid)
+
+    @staticmethod
+    def _started(context, container):
+        container.status = consts.RUNNING
+        container.container_id = 'new-id'
+        return container
+
+    def _container(self):
+        return objects.Container.get_by_uuid(self.context, self.uuid)
+
+    def _move(self):
+        return dbapi.get_move(self.context, self.move['uuid'])
+
+    def _told(self):
+        self.manager.container_move(self.context, self._container(),
+                                    self.move['uuid'])
+
+    def _volume(self):
+        volume = utils.create_test_volume(
+            context=self.context, uuid=uuidutils.generate_uuid(),
+            cinder_volume_id=uuidutils.generate_uuid(), host=None,
+            volume_provider='cinder', connection_info=None)
+        utils.create_test_volume_mapping(
+            context=self.context, uuid=uuidutils.generate_uuid(),
+            container_uuid=self.uuid, volume_id=volume['id'])
+
+    def test_it_is_made_with_its_ports_and_volumes_and_started(self):
+        self._volume()
+
+        self._told()
+
+        self.driver.attach_volume.assert_called_once()
+        networks = self.driver.create.call_args[0][3]
+        self.assertEqual('p', networks[0]['port'])
+        volumes = self.driver.create.call_args[0][4]
+        self.assertEqual(1, len(volumes[self.uuid]))
+        container = self._container()
+        self.assertEqual((consts.RUNNING, 'new-id'),
+                         (container.status, container.container_id))
+        self.assertIsNotNone(container.started_at)
+        self.assertEqual('done', self._move()['status'])
+
+    def test_a_try_that_failed_ends_nothing_and_is_tried_again(self):
+        # Not as a create that fails: that ends the container as an
+        # error and removes the volumes made for it.
+        self._volume()
+        self.driver.create.side_effect = RuntimeError('not now')
+
+        self._told()
+
+        self.assertEqual(consts.REBUILDING, self._container().status)
+        self.assertEqual('rebuilding', self._move()['status'])
+        self.assertIsNotNone(self._move()['detail'])
+        self.driver.delete_volume.assert_not_called()
+        self.driver.detach_volume.assert_not_called()
+        self.assertEqual(1, len(objects.VolumeMapping.list_by_container(
+            self.context, self.uuid)))
+
+        self.driver.create.side_effect = lambda c, one, *a, **k: one
+        self._told()
+        self.assertEqual('done', self._move()['status'])
+
+    def test_what_an_earlier_try_left_is_removed_and_its_ports_kept(self):
+        container = self._container()
+        container.addresses = {'n': [{'port': 'p', 'addr': '10.0.0.5',
+                                      'preserve_on_delete': False}]}
+        container.save(self.context)
+        self.driver.check_container_exist.return_value = True
+
+        self._told()
+
+        removed = self.driver.delete.call_args[0][1]
+        self.assertTrue(removed.addresses['n'][0]['preserve_on_delete'])
+        # Only for that removal: deleted later, its ports go with it.
+        self.assertFalse(
+            self._container().addresses['n'][0]['preserve_on_delete'])
+
+    def test_one_that_cannot_be_made_is_written_off(self):
+        self.driver.create.side_effect = exception.ImageNotFound(
+            image='gone')
+
+        self._told()
+
+        move = self._move()
+        self.assertEqual(('error', 'move.cannot-be-made'),
+                         (move['status'], move['reason']))
+        self.assertEqual(consts.ERROR, self._container().status)
+
+    def test_given_up_it_is_unmade_and_written_off(self):
+        dbapi.update_move(self.context, self.move['uuid'],
+                          {'status': 'abandoning'})
+
+        self.manager.container_move_abandon(
+            self.context, self._container(), self.move['uuid'])
+
+        self.assertEqual('abandoned', self._move()['status'])
+        container = self._container()
+        self.assertEqual((consts.ERROR, reasons.NOT_MOVED),
+                         (container.status, container.status_reason))
+
+    def test_found_at_start_it_is_gone_on_with(self):
+        self.manager._resume_container_moves(self.context)
+
+        self.assertEqual('done', self._move()['status'])

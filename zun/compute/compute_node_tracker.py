@@ -76,6 +76,7 @@ class ComputeNodeTracker(object):
         capsule_runtimes = self._capsule_runtimes()
         if capsule_runtimes is not None:
             resources['capsule_runtimes'] = capsule_runtimes
+        resources['container_driver'] = self._driver_kind()
 
         # Check if the compute_node is already registered
         node = self._get_compute_node(context)
@@ -93,6 +94,13 @@ class ComputeNodeTracker(object):
         self._update_available_resource(context)
         # NOTE(sbiswas7): Consider removing the return statement if not needed
         return node
+
+    def _driver_kind(self):
+        """docker or cri: the package the container driver is from."""
+        parts = type(self.container_driver).__module__.split('.')
+        if 'container' in parts[:-1]:
+            return parts[parts.index('container') + 1]
+        return parts[-1]
 
     def _capsule_runtimes(self):
         """What the capsule driver offers, or None to keep the last record.
@@ -115,7 +123,7 @@ class ComputeNodeTracker(object):
                 "paused_containers", "stopped_containers", "cpus",
                 "architecture", "os_type", "os", "kernel_version", "cpu_used",
                 "labels", "disk_total", "disk_quota_supported", "runtimes",
-                "capsule_runtimes", "enable_cpu_pinning"]
+                "capsule_runtimes", "container_driver", "enable_cpu_pinning"]
         for key in keys:
             if key in resources:
                 setattr(node, key, resources[key])

@@ -282,6 +282,22 @@ class Manager(periodic_task.PeriodicTasks):
             except Exception:
                 LOG.exception("Could not resume capsule %s", capsule.uuid)
 
+    def _resume_container_moves(self, context):
+        """Go on making the containers moved here when this service stopped."""
+        try:
+            containers = objects.Container.list_by_host(context, self.host)
+        except Exception:
+            LOG.exception("Could not look for containers moved here")
+            return
+        for container in containers:
+            if container.status != consts.REBUILDING:
+                continue
+            move = self._move_to_here(context, container.uuid)
+            if move is not None:
+                LOG.info("Container %s was being made here after a move "
+                         "when this service stopped", container.uuid)
+                self.container_move(context, container, move['uuid'])
+
     def _move_to_here(self, context, uuid):
         """The move that brought a capsule to this host and is not over."""
         try:
@@ -363,6 +379,154 @@ class Manager(periodic_task.PeriodicTasks):
         notifications.notify(context, capsule, 'evacuate', 'end',
                              host=self.host)
 
+    def container_move(self, context, container, move_uuid):
+        """Make and start here a container moved off a host without power.
+
+        As capsule_move: told by the API, again whenever whoever asked
+        asks again, and by this service's own start; one try at a time.
+        """
+        uuid = container.uuid
+        if uuid in self._moving_in:
+            return
+        self._moving_in.add(uuid)
+        utils.spawn_n(self._container_move, context, uuid, move_uuid)
+
+    def _container_move(self, context, uuid, move_uuid):
+        try:
+            with lockutils.lock(uuid, lock_file_prefix=consts.NAME_PREFIX):
+                self._do_container_move(context, uuid, move_uuid)
+        except Exception:
+            LOG.exception("Could not make container %s here after its move",
+                          uuid)
+        finally:
+            self._moving_in.discard(uuid)
+
+    def _do_container_move(self, context, uuid, move_uuid):
+        move = dbapi.get_move(context, move_uuid)
+        if move['status'] != 'rebuilding' or move['dest_host'] != self.host:
+            return
+        try:
+            container = objects.Container.get_by_uuid(context, uuid)
+        except exception.ContainerNotFound:
+            return
+        if (container.host != self.host or
+                container.status != consts.REBUILDING):
+            return
+        try:
+            self._attach_volumes_of_moved(context, container)
+            container = self._make_moved_container(context, container)
+        except Exception as e:
+            # As for a capsule: left for the next try, unless trying
+            # again makes it no better.
+            reason = reasons.for_tenant(e, reasons.NOT_REBUILT)
+            if reason in reasons.will_not_mend():
+                LOG.error("Container %(uuid)s cannot be made after its "
+                          "move: %(reason)s", {'uuid': uuid, 'reason': reason})
+                self._write_off_moved(context, container, move_uuid, 'error',
+                                      reason, only_from=('rebuilding',),
+                                      code='move.cannot-be-made')
+                return
+            LOG.exception("Container %s could not be made here yet", uuid)
+            if container.status_reason != reason:
+                container.status_reason = reason
+                container.save(context)
+            dbapi.update_move(context, move_uuid, {'detail': reason},
+                              only_from=('rebuilding',))
+            return
+        dbapi.update_move(context, move_uuid,
+                          {'status': 'done', 'detail': None},
+                          only_from=('rebuilding',))
+        LOG.info("Container %(uuid)s, moved off %(source)s, runs here",
+                 {'uuid': uuid, 'source': move['source_host']})
+        notifications.notify(context, container, 'evacuate', 'end',
+                             host=self.host)
+
+    def _make_moved_container(self, context, container):
+        """Make a moved container from its record, and start it.
+
+        ⚠️ Not by the path a create or a rebuild takes: those, when they
+        fail, end the container as an error and remove the volumes made
+        for it, and here every volume holds what its owner wrote. Nothing
+        but what an earlier try made here is removed, and a failure is
+        raised for the try after it.
+
+        Its ports are the ones it had, so its addresses stay; what it
+        wrote outside its volumes is gone with its host.
+        """
+        self._unmake_moved_container(context, container)
+        network_info = self._get_network_info(context, container)
+        volumes = {container.uuid: self._get_vol_info(context, container)}
+        repo, tag = utils.parse_image_name(
+            container.image, container.image_driver,
+            registry=container.registry)
+        builder = self._get_driver(container)
+        if builder.pulls_own_images:
+            image = {'driver': container.image_driver, 'path': None,
+                     'repo': repo, 'tag': tag}
+        else:
+            image, loaded = self._pull_image(
+                context, container, builder, repo, tag,
+                utils.get_image_pull_policy(container.image_pull_policy,
+                                            tag))
+            if not loaded:
+                builder.load_image(image['path'])
+        container = self.driver.create(context, container, image,
+                                       network_info, volumes)
+        container = self.driver.start(context, container)
+        container.started_at = timeutils.utcnow()
+        container.status_reason = None
+        container.task_state = None
+        container.save(context)
+        return container
+
+    def _unmake_moved_container(self, context, container):
+        """Remove what a try at making a moved container left here.
+
+        Its ports are kept: they are the container's, and go when it is
+        deleted. On a copy, so that the record does not come to say they
+        are kept then too.
+        """
+        if not self.driver.check_container_exist(container):
+            return
+        kept = container.obj_clone()
+        for addresses in (kept.addresses or {}).values():
+            for address in addresses:
+                address['preserve_on_delete'] = True
+        self.driver.delete(context, kept, True)
+
+    def container_move_abandon(self, context, container, move_uuid):
+        """Unmake here a container whose move was given up; write it off."""
+        utils.spawn_n(self._container_move_abandon, context, container.uuid,
+                      move_uuid)
+
+    def _container_move_abandon(self, context, uuid, move_uuid):
+        try:
+            with lockutils.lock(uuid, lock_file_prefix=consts.NAME_PREFIX):
+                move = dbapi.get_move(context, move_uuid)
+                if (move['status'] != 'abandoning' or
+                        move['dest_host'] != self.host):
+                    return
+                try:
+                    container = objects.Container.get_by_uuid(context, uuid)
+                except exception.ContainerNotFound:
+                    container = None
+                if container is not None and container.host != self.host:
+                    container = None
+                self._write_off_moved(context, container, move_uuid,
+                                      'abandoned', reasons.NOT_MOVED,
+                                      only_from=('abandoning',))
+                LOG.info("Container %s, whose move here was given up, is "
+                         "written off", uuid)
+        except Exception as e:
+            # Still being given up: asked again, this is tried again.
+            LOG.exception("Could not unmake container %s, whose move was "
+                          "given up", uuid)
+            try:
+                dbapi.update_move(context, move_uuid, {'detail': str(e)[:255]},
+                                  only_from=('abandoning',))
+            except Exception:
+                LOG.exception("Could not say so on move %s", move_uuid)
+
     def capsule_move_abandon(self, context, capsule, move_uuid):
         """Unmake here a capsule whose move was given up, and write it off.
 
@@ -413,7 +577,10 @@ class Manager(periodic_task.PeriodicTasks):
         holds no volume and no claim.
         """
         if capsule is not None:
-            self.capsule_driver.unmake_moved(context, capsule)
+            if isinstance(capsule, objects.Capsule):
+                self.capsule_driver.unmake_moved(context, capsule)
+            else:
+                self._unmake_moved_container(context, capsule)
             self._detach_volumes_of_moved(context, capsule)
             self._release_allocation(context, capsule)
             capsule.status = consts.ERROR
@@ -425,6 +592,14 @@ class Manager(periodic_task.PeriodicTasks):
             values.update(reason=code, detail=reason)
         dbapi.update_move(context, move_uuid, values, only_from=only_from)
 
+    @staticmethod
+    def _holders_of_volumes(moved):
+        """Whose records the volumes of a moved capsule or container are on."""
+        if not isinstance(moved, objects.Capsule):
+            return [moved]
+        return (list(moved.init_containers or []) +
+                list(moved.containers or []))
+
     def _detach_volumes_of_moved(self, context, capsule):
         """Let go of what _attach_volumes_of_moved attached; keep the records.
 
@@ -433,8 +608,7 @@ class Manager(periodic_task.PeriodicTasks):
         """
         driver = self._get_driver(capsule)
         context = context.elevated()
-        members = (list(capsule.init_containers or []) +
-                   list(capsule.containers or []))
+        members = self._holders_of_volumes(capsule)
         let_go = []
         for member in members:
             for volmap in objects.VolumeMapping.list_by_container(
@@ -464,8 +638,7 @@ class Manager(periodic_task.PeriodicTasks):
         """
         driver = self._get_driver(capsule)
         context = context.elevated()
-        members = (list(capsule.init_containers or []) +
-                   list(capsule.containers or []))
+        members = self._holders_of_volumes(capsule)
         for member in members:
             for volmap in objects.VolumeMapping.list_by_container(
                     context, member.uuid):
@@ -614,6 +787,7 @@ class Manager(periodic_task.PeriodicTasks):
     def _init_containers(self, context):
         self._backfill_mac_addresses(context)
         self._resume_capsules(context)
+        self._resume_container_moves(context)
         if not isinstance(self.driver, driver_module.ContainerDriver):
             # Capsule-only host: no container was ever started through the
             # Container API here, so there is nothing to reconcile.

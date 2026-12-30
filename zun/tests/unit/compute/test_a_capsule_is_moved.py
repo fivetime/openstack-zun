@@ -657,3 +657,102 @@ class TestAContainerOnAHostThatIsOffIsDeleted(_Base):
 
         self.assertEqual(OFF, self._container().host)
         self.assertEqual('old-id', self._container().container_id)
+
+
+class TestAContainerIsMoved(_Base):
+    """A container of its own is moved as a capsule is, to a host that
+    makes containers with the same program.
+    """
+
+    CRI = 'node-3'
+
+    def setUp(self):
+        super().setUp()
+        utils.create_test_zun_service(host=self.CRI, binary='zun-compute',
+                                      availability_zone='az1')
+        utils.create_test_compute_node(
+            context=self.context, uuid=uuidutils.generate_uuid(),
+            rp_uuid=uuidutils.generate_uuid(), hostname=self.CRI,
+            container_driver='cri')
+        self.one = uuidutils.generate_uuid()
+        self._make(consts.RUNNING)
+
+    def _make(self, status):
+        self.one = uuidutils.generate_uuid()
+        utils.create_test_container(
+            context=self.context, uuid=self.one, name='c-' + self.one[:6],
+            host=OFF, container_id='old-id', status=status,
+            container_type=consts.TYPE_CONTAINER)
+
+    def _container(self):
+        return objects.Container.get_by_uuid(self.context, self.one)
+
+    def test_one_that_ran_is_made_by_a_host_of_the_same_kind(self):
+        self._off()
+
+        move = self.mover.take(self.context, self._container())
+
+        self.assertEqual('rebuilding', move['status'])
+        self.assertEqual('container', move['resource_type'])
+        self.assertEqual(OTHER, move['dest_host'])
+        container = self._container()
+        self.assertEqual((OTHER, consts.REBUILDING, None),
+                         (container.host, container.status,
+                          container.container_id))
+        told = self.api.rpcapi.container_move.call_args[0]
+        self.assertIsInstance(told[1], objects.Container)
+        self.assertEqual(move['uuid'], told[2])
+        self.api.rpcapi.capsule_move.assert_not_called()
+        spec = self.api._schedule_container.call_args[0][2]
+        self.assertEqual({OFF, self.CRI}, set(spec['ignore_hosts']))
+
+    def test_one_that_did_not_run_stays_where_it_is(self):
+        self._off()
+        for status in (consts.STOPPED, consts.CREATED, consts.ERROR):
+            self._make(status)
+            self.assertRaises(exception.MoveOfFinished, self.mover.take,
+                              self.context, self._container())
+            self.assertEqual(OFF, self._container().host)
+
+    def test_not_when_no_other_host_is_of_its_kind(self):
+        self._off()
+        with sqlalchemy_api._session_for_write() as session:
+            session.query(models.ComputeNode).filter_by(
+                hostname=OTHER).update({'container_driver': 'cri'})
+
+        self.assertRaises(exception.MoveNoCompatibleHost, self.mover.take,
+                          self.context, self._container())
+
+    def test_one_being_created_is_written_off(self):
+        self._off()
+        self._make(consts.CREATING)
+
+        move = self.mover.take(self.context, self._container())
+
+        self.assertEqual(('abandoned', 'move.was-being-created'),
+                         (move['status'], move['reason']))
+        container = self._container()
+        self.assertEqual((consts.ERROR, reasons.NOT_MOVED),
+                         (container.status, container.status_reason))
+
+    def test_given_up_once_a_host_has_it_that_host_is_told(self):
+        self._off()
+        self.mover.take(self.context, self._container())
+
+        move = self.mover.give_up(self.context, self._container())
+
+        self.assertEqual('abandoning', move['status'])
+        told = self.api.rpcapi.container_move_abandon.call_args[0]
+        self.assertIsInstance(told[1], objects.Container)
+        self.api.rpcapi.capsule_move_abandon.assert_not_called()
+
+    def test_given_up_before_a_host_has_it(self):
+        self._off()
+        self.api._schedule_container.side_effect = exception.NoValidHost(
+            reason='none')
+        self.mover.take(self.context, self._container())
+
+        move = self.mover.give_up(self.context, self._container())
+
+        self.assertEqual('abandoned', move['status'])
+        self.assertEqual(consts.ERROR, self._container().status)
