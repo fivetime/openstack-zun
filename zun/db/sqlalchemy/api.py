@@ -246,9 +246,23 @@ class Connection(object):
             query = self._add_container_type_filter(container_type, query)
             labels = (filters or {}).pop('labels', None)
             query = self._add_containers_filters(query, filters)
-            containers = _paginate_query(models.Container, limit, marker,
-                                         sort_key, sort_dir, query)
-            return self._filter_by_labels(containers, labels)
+            if not labels or not limit:
+                containers = _paginate_query(models.Container, limit, marker,
+                                             sort_key, sort_dir, query)
+                return self._filter_by_labels(containers, labels)
+            # Labels are matched after the rows are read, so a page cut to
+            # its size first comes back short, and a short page is taken
+            # for the last. It is filled from the rows that follow, and
+            # ends at the last it kept: the next begins after that one.
+            kept = []
+            while len(kept) < limit:
+                rows = _paginate_query(models.Container, limit, marker,
+                                       sort_key, sort_dir, query)
+                kept.extend(self._filter_by_labels(rows, labels))
+                if len(rows) < limit:
+                    break
+                marker = rows[-1]
+            return kept[:limit]
 
     def list_container_fields(self, context, container_type, fields,
                               filters=None, limit=None, marker=None,
