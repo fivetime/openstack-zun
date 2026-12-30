@@ -15,6 +15,7 @@
 """SQLAlchemy storage backend."""
 
 import hashlib
+import math
 import re
 import threading
 
@@ -816,6 +817,140 @@ class Connection(object):
     def moves_to_clean(self, context, hosts):
         with _session_for_read() as session:
             return self._moves_to_clean(session, list(hosts))
+
+    #: The states of a move that is over; any other is under way.
+    MOVE_OVER = ('done', 'error', 'abandoned')
+
+    @staticmethod
+    def _move_dict(row):
+        return {key: row[key] for key in (
+            'uuid', 'resource_uuid', 'resource_type', 'project_id',
+            'source_host', 'source_container_id', 'dest_host', 'status',
+            'reason', 'detail', 'created_at', 'updated_at', 'finished_at',
+            'source_cleaned')}
+
+    @oslo_db_api.retry_on_deadlock
+    def claim_move(self, context, resource_uuid, silent_for, became):
+        """Take a container or capsule from its host, to be made elsewhere.
+
+        One transaction, under the lock of its host's service record: the
+        heartbeat writes that record too, so either the host was heard
+        from first and this is refused, or this is first and the host,
+        once heard from, finds the move and starts nothing of it.
+
+        The host must have been forced down and silent for `silent_for`
+        seconds, by the clock of the database. The record of what it ran
+        as there is emptied: a host that comes back half way would
+        otherwise pair its old container with it and call it its own.
+        `became` are the values the container's row is given.
+
+        Returns (the move, whether it was made now): asked again while a
+        move is under way, that move is the answer.
+        """
+        with _session_for_write() as session:
+            try:
+                ref = session.query(models.Container).filter_by(
+                    uuid=resource_uuid).with_for_update().one()
+            except NoResultFound:
+                raise exception.ContainerNotFound(container=resource_uuid)
+            under_way = session.query(models.ContainerMove).filter_by(
+                under_way=resource_uuid).first()
+            if under_way is not None:
+                return self._move_dict(under_way), False
+            service = session.query(models.ZunService).filter_by(
+                host=ref.host, binary='zun-compute').with_for_update().first()
+            if service is None or service.fenced_at is None:
+                raise exception.MoveHostNotFenced()
+            now = session.query(_db_utcnow()).scalar()
+            waited = timeutils.delta_seconds(service.fenced_at, now)
+            if waited < silent_for:
+                raise exception.MoveFencedTooRecent(
+                    retry_after=math.ceil(silent_for - waited))
+            move = models.ContainerMove(
+                uuid=uuidutils.generate_uuid(),
+                resource_uuid=resource_uuid,
+                resource_type=('capsule'
+                               if ref.container_type == consts.TYPE_CAPSULE
+                               else 'container'),
+                project_id=ref.project_id, source_host=ref.host,
+                source_container_id=ref.container_id, status='claimed',
+                under_way=resource_uuid)
+            session.add(move)
+            ref.update(dict(became, container_id=None))
+            session.flush()
+            session.refresh(move)
+            return self._move_dict(move), True
+
+    def get_move(self, context, move_uuid):
+        with _session_for_read() as session:
+            row = session.query(models.ContainerMove).filter_by(
+                uuid=move_uuid).first()
+            if row is None:
+                raise exception.MoveNotFound(resource=move_uuid)
+            return self._move_dict(row)
+
+    def move_under_way(self, context, resource_uuid):
+        """The move of it that is under way, or None."""
+        with _session_for_read() as session:
+            row = session.query(models.ContainerMove).filter_by(
+                under_way=resource_uuid).first()
+            return self._move_dict(row) if row is not None else None
+
+    def last_move(self, context, resource_uuid):
+        """The move of it that was taken on last, or None."""
+        with _session_for_read() as session:
+            row = session.query(models.ContainerMove).filter_by(
+                resource_uuid=resource_uuid).order_by(
+                    desc(models.ContainerMove.id)).first()
+            return self._move_dict(row) if row is not None else None
+
+    def list_moves(self, context, filters=None, limit=None, marker=None,
+                   sort_key=None, sort_dir=None):
+        filters = filters or {}
+        with _session_for_read() as session:
+            query = session.query(models.ContainerMove)
+            for name in ('source_host', 'dest_host', 'resource_type',
+                         'resource_uuid'):
+                if filters.get(name) is not None:
+                    query = query.filter(
+                        getattr(models.ContainerMove, name) == filters[name])
+            if filters.get('status'):
+                query = query.filter(
+                    models.ContainerMove.status.in_(list(filters['status'])))
+            marker_row = None
+            if marker:
+                marker_row = session.query(models.ContainerMove).filter_by(
+                    uuid=marker).first()
+                if marker_row is None:
+                    raise exception.MoveNotFound(resource=marker)
+            rows = _paginate_query(
+                models.ContainerMove, limit, marker_row,
+                sort_key or 'created_at', sort_dir or 'asc', query)
+            return [self._move_dict(row) for row in rows]
+
+    @oslo_db_api.retry_on_deadlock
+    def update_move(self, context, move_uuid, values, only_from=None):
+        """Write a move's progress; ended, it is no longer under way.
+
+        only_from: the states it may be in for this to be written. A move
+        that is elsewhere by then was taken on by another, and the answer
+        is None.
+        """
+        with _session_for_write() as session:
+            row = session.query(models.ContainerMove).filter_by(
+                uuid=move_uuid).with_for_update().first()
+            if row is None:
+                raise exception.MoveNotFound(resource=move_uuid)
+            if only_from is not None and row.status not in only_from:
+                return None
+            row.update(values)
+            if row.status in self.MOVE_OVER:
+                row.under_way = None
+                if row.finished_at is None:
+                    row.finished_at = session.query(_db_utcnow()).scalar()
+            session.flush()
+            session.refresh(row)
+            return self._move_dict(row)
 
     def moves_left_on(self, context, host):
         with _session_for_read() as session:

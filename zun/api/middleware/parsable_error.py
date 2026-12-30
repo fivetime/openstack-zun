@@ -79,14 +79,18 @@ class ParsableErrorMiddleware(object):
                 # code is service-name.error-code.
                 code = '.'.join(['container', error_code])
 
-                errs.append({
+                said = {
                     'request_id': '',
-                    'code': code,
+                    # One written to be acted on is given as it is.
+                    'code': err.get('error_code') or code,
                     'status': state['status_code'],
                     'title': title,
                     'detail': desc,
                     'links': []
-                })
+                }
+                if 'retry_after' in err:
+                    said['retry_after'] = err['retry_after']
+                errs.append(said)
 
             body = [json.dumps({'errors': errs}).encode("latin-1")]
 

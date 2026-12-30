@@ -167,13 +167,21 @@ def wrap_pecan_controller_exception(func):
 
     def _func_client_error(excp, status_code):
         pecan.response.status = status_code
-        return {
+        fault = {
             'faultcode': 'Client',
             'faultstring': convert_excp_to_err_code(excp.__class__.__name__),
             'status_code': status_code,
             'title': str(excp),
             'description': str(excp),
         }
+        # A refusal its caller acts on by code says the code itself, and
+        # for how long it holds when it knows.
+        if getattr(excp, 'error_code', None):
+            fault['error_code'] = excp.error_code
+        if getattr(excp, 'retry_after', None) is not None:
+            fault['retry_after'] = excp.retry_after
+            pecan.response.headers['Retry-After'] = str(excp.retry_after)
+        return fault
 
     return wrap_controller_exception(func,
                                      _func_server_error,
@@ -392,6 +400,56 @@ class Conflict(ZunException):
 
 class HostNotClean(Conflict):
     message = _("Host %(host)s is not let back: %(why)s.")
+
+
+class MoveRefused(Conflict):
+    """A container or capsule that is not moved off its host, and why.
+
+    `error_code` is what the caller acts on, and is the whole of the code
+    in the answer; the words are for a person.
+    """
+    message = _("It cannot be moved.")
+    error_code = 'move.refused'
+    #: Seconds after which the same request may be answered otherwise.
+    retry_after = None
+
+
+class MoveHostNotFenced(MoveRefused):
+    message = _("Its host is not known to be without power.")
+    error_code = 'move.host-not-fenced'
+
+
+class MoveFencedTooRecent(MoveRefused):
+    message = _("Its host has not been silent for long enough yet.")
+    error_code = 'move.fenced-too-recent'
+
+    def __init__(self, retry_after):
+        super().__init__()
+        self.retry_after = int(retry_after)
+
+
+class MoveOfFinished(MoveRefused):
+    message = _("It has finished, and moving it would run it again.")
+    error_code = 'move.finished'
+
+
+class MoveOfBeingDeleted(MoveRefused):
+    message = _("It is being deleted, or is removed when it ends.")
+    error_code = 'move.being-deleted'
+
+
+class MoveNoCompatibleHost(MoveRefused):
+    message = _("No other host can run it.")
+    error_code = 'move.no-compatible-host'
+
+
+class MoveBusy(MoveRefused):
+    message = _("Another operation holds it.")
+    error_code = 'move.busy'
+
+
+class MoveNotFound(ResourceNotFound):
+    message = _("No move of %(resource)s is under way.")
 
 
 class ConflictOptions(Conflict):

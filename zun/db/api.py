@@ -351,6 +351,47 @@ def update_zun_service(host, binary, values, if_cleaned=False):
 
 
 @profiler.trace("db")
+def claim_move(context, resource_uuid, silent_for, became):
+    """Take a container or capsule from a host that is fenced.
+
+    :returns: (the move, whether it was made now)."""
+    return _get_dbdriver_instance().claim_move(context, resource_uuid, silent_for, became)
+
+
+@profiler.trace("db")
+def get_move(context, move_uuid):
+    """A move by its uuid."""
+    return _get_dbdriver_instance().get_move(context, move_uuid)
+
+
+@profiler.trace("db")
+def move_under_way(context, resource_uuid):
+    """The move of a container or capsule that is under way, or None."""
+    return _get_dbdriver_instance().move_under_way(context, resource_uuid)
+
+
+@profiler.trace("db")
+def last_move(context, resource_uuid):
+    """The move of a container or capsule taken on last, or None."""
+    return _get_dbdriver_instance().last_move(context, resource_uuid)
+
+
+@profiler.trace("db")
+def update_move(context, move_uuid, values, only_from=None):
+    """Write the progress of a move."""
+    return _get_dbdriver_instance().update_move(context, move_uuid, values, only_from=only_from)
+
+
+@profiler.trace("db")
+def list_moves(context, filters=None, limit=None, marker=None, sort_key=None,
+               sort_dir=None):
+    """Moves, by the host they were from and how far they are."""
+    return _get_dbdriver_instance().list_moves(
+        context, filters=filters, limit=limit, marker=marker,
+        sort_key=sort_key, sort_dir=sort_dir)
+
+
+@profiler.trace("db")
 def moves_left_on(context, host):
     """The ids of the moves from the host that left something on it."""
     return _get_dbdriver_instance().moves_left_on(context, host)
