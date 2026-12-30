@@ -822,3 +822,8 @@ user documentation.
   ``resource_type``, ``resource_uuid``; ``limit``, ``marker`` (a move's uuid),
   ``sort_key``, ``sort_dir``. Both are for administrators by default
   (``capsule:evacuate``, ``move:get_all``).
+
+  A capsule has ``move_status``: ``moving`` while it is being made on another
+  host, ``waiting`` when that cannot go on for now and will be tried again,
+  ``failed`` when the move was given up or cannot be made and the capsule is
+  the ``Error`` that left; null otherwise.

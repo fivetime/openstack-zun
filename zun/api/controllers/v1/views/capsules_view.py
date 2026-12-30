@@ -17,7 +17,10 @@ import itertools
 from zun.api.controllers import link
 from zun.api.controllers.v1.views import containers_view
 from zun.api import servicegroup
+from zun.common import consts
 from zun.common.policies import capsule as policies
+from zun.compute import move
+from zun.db import api as dbapi
 
 
 _basic_keys = (
@@ -43,6 +46,7 @@ _basic_keys = (
     'containers',
     'host',
     'host_status',
+    'move_status',
     # The tier this capsule actually runs under. Serialized so a caller can
     # verify the runtime it asked for is the one it got -- an asked-for tier
     # that silently fell back to the default is exactly the failure mode the
@@ -56,8 +60,28 @@ def host_statuses(context, capsules):
         context, capsules, policies.CAPSULE % 'get:host_status')
 
 
+#: The states a capsule is in while it is being moved, or after a move of
+#: it failed. Any other has no move worth asking the records about, which
+#: is nearly every capsule of nearly every listing.
+_MAY_BE_IN_A_MOVE = (consts.REBUILDING, consts.CREATING, consts.ERROR)
+
+
+def move_statuses(context, capsules):
+    """{uuid: moving, waiting or failed} of those a move says so of."""
+    asked = [c.uuid for c in capsules if c.status in _MAY_BE_IN_A_MOVE]
+    if not asked:
+        return {}
+    by_uuid = {c.uuid: c for c in capsules}
+    said = {}
+    for uuid, last in dbapi.last_moves(context, asked).items():
+        status = move.status_for_owner(last, by_uuid[uuid].status)
+        if status:
+            said[uuid] = status
+    return said
+
+
 def format_capsule(url, capsule, context, legacy_api_version=False,
-                   hosts=None):
+                   hosts=None, moves=None):
     def transform(key, value):
         if key not in _basic_keys:
             return
@@ -117,5 +141,8 @@ def format_capsule(url, capsule, context, legacy_api_version=False,
     if hosts is not None:
         fields['host_status'] = hosts.get(capsule.host,
                                           servicegroup.HOST_NONE)
+    if moves is None:
+        moves = move_statuses(context, [capsule])
+    fields['move_status'] = moves.get(capsule.uuid)
     return dict(itertools.chain.from_iterable(
         transform(k, v) for k, v in fields.items()))

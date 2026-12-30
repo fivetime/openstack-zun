@@ -922,6 +922,20 @@ class Connection(object):
                     desc(models.ContainerMove.id)).first()
             return self._move_dict(row) if row is not None else None
 
+    def last_moves(self, context, uuids):
+        """{uuid: the move taken on last} of those of these ever moved."""
+        uuids = sorted(set(uuids))
+        if not uuids:
+            return {}
+        found = {}
+        with _session_for_read() as session:
+            rows = session.query(models.ContainerMove).filter(
+                models.ContainerMove.resource_uuid.in_(uuids)).order_by(
+                    models.ContainerMove.id)
+            for row in rows:
+                found[row.resource_uuid] = self._move_dict(row)
+        return found
+
     def list_moves(self, context, filters=None, limit=None, marker=None,
                    sort_key=None, sort_dir=None):
         filters = filters or {}

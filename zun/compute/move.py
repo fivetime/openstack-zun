@@ -387,14 +387,20 @@ def _said(error):
     return ('%s: %s' % (type(error).__name__, error))[:255]
 
 
-def status_for_owner(move):
-    """What its owner reads of a move: moving, waiting, failed or None."""
-    if move is None:
+def status_for_owner(move, capsule_status=None):
+    """What its owner reads of a capsule's last move, or None.
+
+    moving: it is being made on another host after its own lost power.
+    waiting: that cannot go on for now and will be tried again; the
+    capsule's status_reason, where there is one, says why. failed: the
+    move was given up or cannot be made, and the capsule is the Error
+    that left.
+    """
+    if move is None or move['status'] == 'done':
         return None
-    if move['status'] in ('done', 'abandoned'):
-        return None
-    if move['status'] == 'error':
+    if move['status'] == 'abandoning':
         return 'failed'
-    if move['status'] in WAITING and move.get('detail'):
-        return 'waiting'
-    return 'moving'
+    if move['status'] in ('error', 'abandoned'):
+        # Deleted and made anew, or mended since, it is not that Error.
+        return 'failed' if capsule_status in (None, consts.ERROR) else None
+    return 'waiting' if move.get('detail') else 'moving'

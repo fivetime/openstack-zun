@@ -378,6 +378,12 @@ def host_silent_for(context, host):
 
 
 @profiler.trace("db")
+def last_moves(context, uuids):
+    """The move taken on last of each of these that was ever moved."""
+    return _get_dbdriver_instance().last_moves(context, uuids)
+
+
+@profiler.trace("db")
 def get_move(context, move_uuid):
     """A move by its uuid."""
     return _get_dbdriver_instance().get_move(context, move_uuid)

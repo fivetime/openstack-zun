@@ -41,7 +41,9 @@ class TestMoves(api_base.FunctionalTest):
     def setUp(self):
         super().setUp()
         self.policy.set_rules({'capsule:evacuate': '@',
-                               'move:get_all': '@'})
+                               'move:get_all': '@',
+                               'capsule:get': '@',
+                               'capsule:get_all': '@'})
         for host in (OFF, 'node-2'):
             utils.create_test_zun_service(host=host, binary='zun-compute')
             utils.create_test_compute_node(
@@ -121,6 +123,47 @@ class TestMoves(api_base.FunctionalTest):
         self.assertTrue(88 <= error['retry_after'] <= 91, error)
         self.assertEqual(str(error['retry_after']),
                          response.headers['Retry-After'])
+
+    def _move_status(self):
+        shown = self.get('/v1/capsules/%s' % self.uuid, headers=NEW).json
+        listed = self.get('/v1/capsules', headers=NEW).json['capsules']
+        self.assertEqual(shown['move_status'],
+                         [c for c in listed
+                          if c['uuid'] == self.uuid][0]['move_status'])
+        return shown['move_status']
+
+    def test_its_owner_reads_how_the_move_goes(self):
+        self.assertIsNone(self._move_status())
+        self._off()
+        self._choose.return_value = None
+        move = self._evacuate().json
+        self.assertEqual('moving', self._move_status())
+
+        dbapi.update_move(self.context, move['uuid'], {'detail': 'no room'})
+        self.assertEqual('waiting', self._move_status())
+
+        dbapi.update_move(self.context, move['uuid'],
+                          {'status': 'rebuilding', 'detail': None})
+        self.assertEqual('moving', self._move_status())
+
+        dbapi.update_move(self.context, move['uuid'], {'status': 'done'})
+        dbapi.update_container(self.context, consts.TYPE_CAPSULE, self.uuid,
+                               {'status': consts.RUNNING})
+        self.assertIsNone(self._move_status())
+
+    def test_a_move_that_failed_is_read_while_it_is_that_error(self):
+        self._off()
+        self._choose.return_value = None
+        move = self._evacuate().json
+        dbapi.update_move(self.context, move['uuid'], {'status': 'abandoned'})
+        dbapi.update_container(self.context, consts.TYPE_CAPSULE, self.uuid,
+                               {'status': consts.ERROR})
+        self.assertEqual('failed', self._move_status())
+
+    def test_one_never_moved_asks_the_records_nothing(self):
+        with mock.patch('zun.db.api.last_moves') as asked:
+            self.get('/v1/capsules', headers=NEW)
+        asked.assert_not_called()
 
     def test_given_up(self):
         self._off()
