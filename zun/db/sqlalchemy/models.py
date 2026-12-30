@@ -163,6 +163,9 @@ class ContainerMove(Base):
                             server_default=sql.false())
     #: The object's uuid while the move is under way, empty once ended.
     under_way = Column(String(36), nullable=True)
+    #: What the host it was from had connected of its volumes: let go in
+    #: Cinder by the move, on the host only by the host, when it is back.
+    source_volumes = Column(JSONEncodedList, nullable=True)
 
 
 class Container(Base):

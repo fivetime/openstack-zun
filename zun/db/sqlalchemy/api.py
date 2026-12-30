@@ -1096,6 +1096,36 @@ class Connection(object):
                     models.ContainerMove.source_cleaned == sa.false())]
 
     @oslo_db_api.retry_on_deadlock
+    def keep_move_volumes(self, context, move_uuid, volumes):
+        """Add to what the host a move was from had connected.
+
+        Added to, never written over: a second try at letting them go
+        finds none connected, and what the first wrote is still to be
+        looked for on the host.
+        """
+        with _session_for_write() as session:
+            row = session.query(models.ContainerMove).filter_by(
+                uuid=move_uuid).with_for_update().first()
+            if row is None:
+                raise exception.MoveNotFound(resource=move_uuid)
+            kept = list(row.source_volumes or [])
+            known = {one.get('volume') for one in kept}
+            for one in volumes:
+                if one['volume'] not in known:
+                    known.add(one['volume'])
+                    kept.append(one)
+            row.source_volumes = kept
+
+    def volumes_of_moves(self, context, ids):
+        if not ids:
+            return []
+        with _session_for_read() as session:
+            rows = session.query(models.ContainerMove.source_volumes).filter(
+                models.ContainerMove.id.in_(list(ids))).order_by(
+                    models.ContainerMove.id).all()
+            return [one for row in rows for one in (row[0] or [])]
+
+    @oslo_db_api.retry_on_deadlock
     def moves_cleaned(self, context, ids):
         if not ids:
             return

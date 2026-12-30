@@ -30,6 +30,7 @@ within MOVE_IDLE seconds is somebody's.
 import random
 
 from oslo_log import log as logging
+from oslo_serialization import jsonutils
 
 from zun.api import servicegroup
 
@@ -187,7 +188,7 @@ class Mover(object):
             return False
         kind = type(capsule)
         try:
-            self._release(context, uuid, kind)
+            self._release(context, uuid, kind, move['uuid'])
         except Exception as e:
             LOG.exception('%s, on a host that is off, cannot be deleted '
                           'yet: a volume was not let go', uuid)
@@ -301,7 +302,7 @@ class Mover(object):
                 self.api.rpcapi.container_move_abandon(context, capsule,
                                                        move['uuid'])
             return
-        self._release(context, uuid, self._kind(move))
+        self._release(context, uuid, self._kind(move), move['uuid'])
         self.api.scheduler_client.placement_client. \
             delete_allocation_for_container(context, uuid)
         capsule.status = consts.ERROR
@@ -405,7 +406,8 @@ class Mover(object):
             if move is None:
                 return
         if move['status'] == 'releasing':
-            self._release(context, uuid, self._kind(move))
+            self._release(context, uuid, self._kind(move),
+                          move['uuid'])
             move = dbapi.update_move(context, move['uuid'],
                                      {'status': 'scheduling', 'detail': None},
                                      only_from=('releasing',))
@@ -447,16 +449,21 @@ class Mover(object):
         return (list(capsule.init_containers or []) +
                 list(capsule.containers or []))
 
-    def _release(self, context, uuid, kind=None):
+    def _release(self, context, uuid, kind=None, move_uuid=None):
         """Let go, in Cinder, of the volumes the old host had attached.
 
         Before another host attaches them, and not after: both attachments
         are made for the same container, and ending "its" attachment then
         would end the new one.
+
+        Which they were is kept with the move first. Nothing is done on
+        the old host here, and one that was only thought to be without
+        power still has them connected when it is back: the move is what
+        tells it which to let go, the connection being forgotten below.
         """
         capsule = (kind or objects.Capsule).get_by_uuid(context, uuid)
         cinder = cinder_workflow.CinderWorkflow(context)
-        attached = []
+        connected = []
         for member in self._members(capsule):
             for volmap in objects.VolumeMapping.list_by_container(
                     context, member.uuid):
@@ -464,12 +471,19 @@ class Mover(object):
                         at_start.waiting(volmap) or
                         not volmap.connection_info):
                     continue
-                if cinder.release_from_a_host_that_is_off(volmap):
-                    LOG.info('Volume %(volume)s is released from the host '
-                             'capsule %(uuid)s was on',
-                             {'volume': volmap.cinder_volume_id,
-                              'uuid': uuid})
-                attached.append(volmap)
+                connected.append(volmap)
+        if move_uuid and connected:
+            dbapi.keep_move_volumes(
+                context, move_uuid,
+                [_as_connected(volmap) for volmap in connected])
+        attached = []
+        for volmap in connected:
+            if cinder.release_from_a_host_that_is_off(volmap):
+                LOG.info('Volume %(volume)s is released from the host '
+                         'capsule %(uuid)s was on',
+                         {'volume': volmap.cinder_volume_id,
+                          'uuid': uuid})
+            attached.append(volmap)
         # Only when every one is let go: the connection of one says how the
         # others of the same volume are let go.
         for volmap in attached:
@@ -543,6 +557,22 @@ class Mover(object):
             self.api.rpcapi.capsule_move(context, capsule, move['uuid'])
         else:
             self.api.rpcapi.container_move(context, capsule, move['uuid'])
+
+
+def _as_connected(volmap):
+    """What a host is told to look for of a volume it had connected.
+
+    Its kind and the name its backend knows it by, and no more of the
+    connection: the rest is how to get in, which a record has no need to
+    hold twice.
+    """
+    try:
+        connection = jsonutils.loads(volmap.connection_info)
+    except (TypeError, ValueError):
+        connection = {}
+    return {'volume': volmap.cinder_volume_id,
+            'type': connection.get('driver_volume_type'),
+            'name': (connection.get('data') or {}).get('name')}
 
 
 def _said(error):

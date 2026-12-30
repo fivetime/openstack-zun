@@ -430,6 +430,19 @@ def moves_left_on(context, host):
 
 
 @profiler.trace("db")
+def keep_move_volumes(context, move_uuid, volumes):
+    """Add to the volumes the host a move was from had connected."""
+    return _get_dbdriver_instance().keep_move_volumes(context, move_uuid,
+                                                      volumes)
+
+
+@profiler.trace("db")
+def volumes_of_moves(context, ids):
+    """What the hosts those moves were from had connected."""
+    return _get_dbdriver_instance().volumes_of_moves(context, ids)
+
+
+@profiler.trace("db")
 def moves_cleaned(context, ids):
     """Mark the moves as leaving nothing on the host they were from."""
     return _get_dbdriver_instance().moves_cleaned(context, ids)

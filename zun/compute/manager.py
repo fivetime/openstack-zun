@@ -63,6 +63,7 @@ from zun import objects
 from zun.objects import container as container_objects
 from zun.scheduler.client import report
 from zun.volume import at_start
+from zun.volume import left_behind
 from zun.volume import storage_network
 from zun.volume import storage_tls
 from zun.websocket import console_token
@@ -4005,8 +4006,28 @@ class Manager(periodic_task.PeriodicTasks):
                 clean = False
                 log('Orphan container sweep failed on %(drv)s: %(err)s',
                     {'drv': type(drv).__name__, 'err': e})
-        if clean:
+        # After the sandboxes, which are what holds a device open, and
+        # only when all of them went.
+        if clean and self._moved_volumes_are_let_go(ctx, moved):
             self._say_clean(ctx, moved)
+
+    def _moved_volumes_are_let_go(self, ctx, moved):
+        """Disconnect here the volumes that were moved from this host.
+
+        A move lets them go in Cinder and leaves the host alone: a host
+        without power has nothing connected. One that was only thought to
+        be off is back with every device still there, a client of the
+        backend that keeps the volume from being deleted. False while one
+        is left or could not be looked for, and the host is not clean.
+        """
+        try:
+            left = left_behind.let_go(ctx, self.host,
+                                      dbapi.volumes_of_moves(ctx, moved))
+        except Exception as e:
+            LOG.warning('Could not let go of the volumes moved from this '
+                        'host: %s', e)
+            return False
+        return not left
 
     def _say_clean(self, ctx, moved):
         """Tell who waits to let this host back that it holds only its own.
