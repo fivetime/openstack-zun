@@ -378,6 +378,13 @@ def host_silent_for(context, host):
 
 
 @profiler.trace("db")
+def hosts_known_to_be_off(context, silent_for):
+    """The hosts forced down and silent for at least `silent_for` s."""
+    return _get_dbdriver_instance().hosts_known_to_be_off(context,
+                                                          silent_for)
+
+
+@profiler.trace("db")
 def last_moves(context, uuids):
     """The move taken on last of each of these that was ever moved."""
     return _get_dbdriver_instance().last_moves(context, uuids)

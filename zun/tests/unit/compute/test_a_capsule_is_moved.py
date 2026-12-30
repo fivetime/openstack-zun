@@ -522,9 +522,10 @@ class TestOneOnAHostThatIsOffIsDeleted(_Base):
 
         self.assertEqual(OFF, self._capsule().host)
         self.api.rpcapi.container_delete.assert_not_called()
-        # Asked again, it goes on from there.
-        self.cinder.release_from_a_host_that_is_off.side_effect = None
+        # Asked again at once, it is said to be under way, which it is
+        # for whoever takes it on next.
         self.assertTrue(self.mover.delete(self.context, self._capsule()))
+        self.api.rpcapi.container_delete.assert_not_called()
 
     def test_one_waiting_for_a_host_to_move_to_is_deleted_instead(self):
         self._off()
@@ -562,3 +563,47 @@ class TestOneOnAHostThatIsOffIsDeleted(_Base):
         self.assertFalse(self.mover.delete(self.context, self._capsule()))
 
         self.assertEqual(OFF, self._capsule().host)
+
+    def test_asked_twice_at_once_it_is_given_to_one_host(self):
+        self._off()
+        self.assertTrue(self.mover.delete(self.context, self._capsule()))
+        dbapi.update_container(self.context, consts.TYPE_CAPSULE, self.uuid,
+                               {'host': OFF})
+
+        # The answer is that it is being deleted; nobody is told again.
+        self.assertTrue(self.mover.delete(self.context, self._capsule()))
+
+        self.api.rpcapi.container_delete.assert_called_once()
+
+    def test_left_where_it_was_it_is_taken_on_again(self):
+        self._off()
+        self._volume(connection_info='{"data": {}}')
+        self.cinder.release_from_a_host_that_is_off.side_effect = \
+            RuntimeError('cinder is away')
+        self.assertFalse(self.mover.delete(self.context, self._capsule()))
+        self.cinder.release_from_a_host_that_is_off.side_effect = None
+        self._left_idle(dbapi.move_under_way(self.context, self.uuid))
+
+        self.assertTrue(self.mover.delete(self.context, self._capsule()))
+
+        self.api.rpcapi.container_delete.assert_called_once()
+
+    def test_the_wish_left_with_a_host_now_off_is_carried_out(self):
+        dbapi.update_container(
+            self.context, consts.TYPE_CAPSULE, self.uuid,
+            {'task_state': consts.CONTAINER_DELETING})
+        self.assertEqual(0, self.mover.delete_what_was_to_be(self.context))
+        self._off()
+
+        self.assertEqual(1, self.mover.delete_what_was_to_be(self.context))
+
+        self.assertEqual(OTHER, self._capsule().host)
+        self.api.rpcapi.container_delete.assert_called_once()
+
+    def test_one_nobody_asked_to_delete_is_left_on_its_host(self):
+        self._off()
+
+        self.assertEqual(0, self.mover.delete_what_was_to_be(self.context))
+
+        self.assertEqual(OFF, self._capsule().host)
+        self.assertIsNone(dbapi.move_under_way(self.context, self.uuid))

@@ -150,9 +150,10 @@ class Mover(object):
         """
         uuid = capsule.uuid
         move = dbapi.move_under_way(context, uuid)
+        mine = False
         if move is None:
             try:
-                move, fresh = dbapi.claim_move(
+                move, mine = dbapi.claim_move(
                     context, uuid, CONF.host_down_after, {})
             except exception.MoveRefused:
                 return False
@@ -166,6 +167,12 @@ class Mover(object):
             move = dbapi.get_move(context, move['uuid'])
             if move['status'] != 'abandoning' or move['dest_host']:
                 return False
+        elif not mine and dbapi.lease_move(
+                context, move['uuid'], 'abandoning', MOVE_IDLE) is None:
+            # Another is at it now: the request, or a host that found the
+            # wish to delete it. Done twice, two hosts would be given the
+            # record. A move being given up is not a delete under way.
+            return move['reason'] == 'move.deleted'
         live = self._a_host_that_is_up(context, but=move['source_host'])
         if live is None:
             return False
@@ -186,6 +193,28 @@ class Mover(object):
                   'move': move['uuid']})
         self.api.rpcapi.container_delete(context, capsule, False)
         return True
+
+    def delete_what_was_to_be(self, context):
+        """Delete the capsules a host that is off was asked to delete.
+
+        Asked while it was only not heard from, the wish stayed on the
+        record for the host to carry out, and nobody need ask again: not
+        every caller does. Any host that is up may do this, and several
+        doing it do no harm (see delete). Returns how many it took on.
+        """
+        taken = 0
+        for host in dbapi.hosts_known_to_be_off(context,
+                                                CONF.host_down_after):
+            for capsule in objects.Capsule.list(
+                    context, filters={
+                        'host': host,
+                        'task_state': consts.CONTAINER_DELETING}):
+                try:
+                    taken += bool(self.delete(context, capsule))
+                except Exception:
+                    LOG.exception('Capsule %s, to be deleted on a host that '
+                                  'is off, was not taken on', capsule.uuid)
+        return taken
 
     @staticmethod
     def _a_host_that_is_up(context, but):

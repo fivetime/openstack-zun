@@ -1036,6 +1036,21 @@ class Connection(object):
             now = session.query(_db_utcnow()).scalar()
             return timeutils.delta_seconds(fenced_at, now)
 
+    def hosts_known_to_be_off(self, context, silent_for):
+        """The hosts forced down and not heard from for `silent_for` s.
+
+        One query that as a rule finds nothing: asked by every host, it
+        must not cost what reading every host's record does.
+        """
+        with _session_for_read() as session:
+            now = session.query(_db_utcnow()).scalar()
+            rows = session.query(
+                models.ZunService.host, models.ZunService.fenced_at).filter(
+                    models.ZunService.binary == 'zun-compute',
+                    models.ZunService.fenced_at.isnot(None))
+            return [host for host, fenced_at in rows
+                    if timeutils.delta_seconds(fenced_at, now) >= silent_for]
+
     def moves_left_on(self, context, host):
         with _session_for_read() as session:
             return [row.id for row in session.query(

@@ -43,10 +43,12 @@ from zun.compute import compute_node_tracker
 from zun.compute import container_actions
 from zun.compute import identity
 from zun.compute import in_parts
+from zun.compute import move
 from zun.compute import node_files
 from zun.compute import notifications
 from zun.compute import reasons
 from zun.compute import records
+from zun.compute import rpcapi as compute_rpcapi
 from zun.compute import runtime_watch
 import zun.conf
 from zun.container import driver as driver_module
@@ -3586,6 +3588,23 @@ class Manager(periodic_task.PeriodicTasks):
         # actually ran them.
         self.capsule_driver.check_probes(
             ctx, objects.Capsule.list_by_host(ctx, self.host))
+
+    @periodic_task.periodic_task(spacing=120)
+    @context.set_context
+    def delete_for_hosts_that_are_off(self, ctx):
+        """Carry out the deletes a host that is off was left with."""
+        try:
+            self._mover().delete_what_was_to_be(ctx.elevated())
+        except Exception:
+            LOG.exception('Could not look for what hosts that are off '
+                          'were to delete; looked for again later')
+
+    def _mover(self):
+        if getattr(self, '_mover_of_others', None) is None:
+            told = type('Told', (), {})()
+            told.rpcapi = compute_rpcapi.API()
+            self._mover_of_others = move.Mover(told)
+        return self._mover_of_others
 
     @periodic_task.periodic_task(
         spacing=CONF.compute.reclaim_orphan_ports_interval)
