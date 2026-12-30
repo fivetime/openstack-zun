@@ -6920,6 +6920,11 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
                 # Left by a create whose sandbox never came up, before
                 # _undo_create released it.
                 self._release_cgroup_of_no_sandbox(capsule)
+                if not self.is_released(capsule):
+                    # Or written off after a move, with its ports kept
+                    # for it: nothing else gives those back. One whose
+                    # create was undone has none on record.
+                    self._delete_neutron_ports(context, capsule)
             self._release_shares(capsule)
         except Exception:
             with excutils.save_and_reraise_exception():

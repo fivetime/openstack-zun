@@ -131,6 +131,18 @@ class ReleaseTest(base.TestCase):
         self._delete_sandbox.assert_called_once()
         self._delete_neutron_ports.assert_called_once()
 
+    def test_one_with_no_sandbox_and_its_ports_still_gives_them_back(self):
+        # Taken from a host without power and written off: its sandbox is
+        # gone and its ports were kept for it.
+        capsule = _capsule([_member()], status=consts.ERROR)
+        capsule.container_id = None
+
+        self.driver.delete_capsule(mock.sentinel.context, capsule, False)
+
+        self._delete_sandbox.assert_not_called()
+        self._delete_neutron_ports.assert_called_once_with(
+            mock.sentinel.context, capsule)
+
     def test_the_sweep_leaves_one_released_alone(self):
         capsule = _capsule([_member()], detail=consts.CAPSULE_RELEASED)
 
