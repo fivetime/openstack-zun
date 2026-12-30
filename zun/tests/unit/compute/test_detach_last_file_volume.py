@@ -74,7 +74,9 @@ class DetachLastFileVolumeTest(base.DbTestCase):
         volume = utils.create_test_volume(
             context=self.context, uuid=uuidutils.generate_uuid(),
             cinder_volume_id=None, volume_provider='local',
-            auto_remove=True, project_id=self.context.project_id)
+            auto_remove=True, project_id=self.context.project_id,
+            # Attached by this host, as every attach records.
+            host=self.manager.host)
         utils.create_test_volume_mapping(
             context=self.context, uuid=uuidutils.generate_uuid(),
             volume_id=volume.id, project_id=self.context.project_id,
@@ -163,7 +165,9 @@ class DetachCinderVolumeTest(base.DbTestCase):
         volume = utils.create_test_volume(
             context=self.context, uuid=uuidutils.generate_uuid(),
             cinder_volume_id=self.cinder_id, volume_provider='cinder',
-            auto_remove=True, project_id=self.context.project_id)
+            auto_remove=True, project_id=self.context.project_id,
+            # Attached by this host, as every attach records.
+            host=self.manager.host)
         utils.create_test_volume_mapping(
             context=self.context, uuid=uuidutils.generate_uuid(),
             volume_id=volume.id, project_id=self.context.project_id,
