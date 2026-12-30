@@ -10,8 +10,8 @@
 #    License for the specific language governing permissions and limitations
 #    under the License.
 
-from oslo_utils import strutils
 from oslo_log import log as logging
+from oslo_utils import strutils
 import pecan
 
 from zun.api.controllers import base
@@ -32,6 +32,7 @@ CONF = zun.conf.CONF
 
 
 LOG = logging.getLogger(__name__)
+
 
 class ZunServiceCollection(collection.Collection):
 
