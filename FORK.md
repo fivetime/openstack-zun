@@ -1913,3 +1913,17 @@ Zun→Kata direct-volume 通道,见 DESIGN §8.2 P3)。
 
 改了 capsule schema / driver 加载 / CRI 版本,需要证明 API 契约没破:
 `zun-tempest-plugin` 的 `test_capsules.py` 是最贴近我们用法的一组。
+
+## 2026-12-30 主机回来时清掉不属于它的东西（启动清理、本机身份文件）
+
+主机离线期间，它上面的容器可能已被主人删除，或已在别的主机重新启动。它的运行时不知道：沙箱还在；Docker 主机上带重启策略的容器，dockerd 一启动就自己拉起来，与 zun-compute 无关。
+
+- **判断规则（两种驱动相同）**：运行时里带 Zun 标记的对象（CRI 沙箱的 owner 标签；dockerd 里名为 `zun-<uuid>` 的容器），数据库里没有这一行、行的 `host` 是别的主机、或 `host` 为空，都不是本机的，删除。只查运行时里有的那些 uuid（`hosts_of_containers`），不再每轮读全库的容器和胶囊。数据库读不到时什么都不删。
+- **启动时做一次**：在恢复任何容器之前、开始接收请求之前（`init_containers` 最前面；RPC 监听在它之后才开始），不设最小存在时间，因为服务没起来的主机上不会有正在创建的对象。之后每个周期（`reclaim_orphan_containers_interval`）照旧做，仍带最小存在时间。开关沿用 `[compute] reclaim_orphan_containers`（`off` 时启动也不做）和 `reclaim_orphan_containers_dry_run`。
+- **Docker 驱动补上的一半**：原来只清“containerd 里有、dockerd 不认识”的任务；dockerd 认识而没有任何行指向本机的容器，没有代码处理。现在处理。只从 dockerd 里删容器，不动端口和卷（它们属于那一行，不管它现在在哪）。
+- **删不掉不挡启动**：启动时某个对象删除失败，记 ERROR，服务照常启动，周期任务会再试。
+- **本机身份文件** `[compute] identity_file`（默认 `$state_path/compute_id`，必须在主机自己的磁盘上；置空则不比对）：内容是本机 compute node 记录的 uuid。第一次启动遇到记录时写下，以后每次启动、发第一次心跳之前比对。不一致（主机名改了、被别的机器占用、连到了别的云的数据库）时进程以状态 1 退出，不发心跳，不删任何东西；错误信息里写明两个 uuid 和文件路径。原因：启动清理是照记录删运行时的，拿错记录会把本机的容器全删掉。确认记录是对的、要以这个主机名重新开始时，删掉该文件。Nova 的 `compute_id` 是同样的用途。
+- **没有做的**：Docker 容器的重启策略仍交给 dockerd，所以主机重启后到 zun-compute 启动之前，旧容器会先跑一小段时间。
+- **已知问题（kuryr，未处理）**：从 dockerd 删除容器时，kuryr-libnetwork 的 `ReleaseAddress` 按 IP 找到 Neutron 端口并清空它的 `device_owner` 和 `binding:host_id`，不看端口现在绑在哪台主机。现在没有影响（Zun 没有搬迁）；以后做 Docker 容器的疏散时，如果新主机沿用同一个端口，旧主机的清理会把新副本的端口解绑。CRI 路径（zun-cni）只在本机拔接口，不改端口的绑定主机。
+- 测试床实测（node-04 CRI、node-06 Docker，2026-12-30）：旧代码下 dockerd 自行拉起全部三个带重启策略的容器，zun-compute 启动后不清任何残留，周期任务约 10 分钟后只清掉了“没有行”的 CRI 沙箱；新代码启动约 4 秒内清掉全部五个残留，本机名下的三个不受影响；身份文件改错后进程退出、无心跳、不删除。没有真实断电重启（用停 dockerd 并杀掉容器进程模拟）。
+

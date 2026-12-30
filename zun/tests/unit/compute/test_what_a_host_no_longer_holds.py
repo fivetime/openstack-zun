@@ -32,6 +32,7 @@ import zun.conf
 from zun.container.cri import driver as cri_driver
 from zun.container.docker import driver as docker_driver
 from zun.container import orphan
+from zun.cmd import compute as compute_cmd
 from zun.common import consts
 from zun.common import exception
 from zun.db import api as dbapi
@@ -326,3 +327,32 @@ class TestTheOrderOfAStart(base.TestCase):
                           rpc_service.Service.start, service)
         group.setup.assert_not_called()
         endpoint.init_containers.assert_not_called()
+
+
+class TestTheCommandItself(base.TestCase):
+
+    @mock.patch.object(compute_cmd.service, 'launch')
+    @mock.patch.object(compute_cmd.rpc_service.Service, 'create')
+    @mock.patch.object(compute_cmd.zun_service, 'prepare_service')
+    @mock.patch.object(compute_cmd.priv_context, 'init')
+    @mock.patch('zun.compute.manager.Manager')
+    def test_it_ends_rather_than_try_again_for_ever(
+            self, mgr, _priv, _prepare, create, launch):
+        mgr.return_value.know_this_host.side_effect = (
+            exception.HostIdentityMismatch(
+                host=HERE, path='p', kept='a', recorded='b'))
+        self.assertEqual(
+            1, self.assertRaises(SystemExit, compute_cmd.main).code)
+        create.assert_not_called()
+        launch.assert_not_called()
+
+    @mock.patch.object(compute_cmd.service, 'launch')
+    @mock.patch.object(compute_cmd.rpc_service.Service, 'create')
+    @mock.patch.object(compute_cmd.zun_service, 'prepare_service')
+    @mock.patch.object(compute_cmd.priv_context, 'init')
+    @mock.patch('zun.compute.manager.Manager')
+    def test_the_machine_the_records_know_is_launched(
+            self, mgr, _priv, _prepare, create, launch):
+        compute_cmd.main()
+        mgr.return_value.know_this_host.assert_called_once()
+        launch.return_value.wait.assert_called_once_with()

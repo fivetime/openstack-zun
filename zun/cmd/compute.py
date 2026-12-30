@@ -20,6 +20,8 @@ from oslo_log import log as logging
 from oslo_privsep import priv_context
 from oslo_service import service
 
+from zun.common import context as zun_context
+from zun.common import exception
 from zun.common import rpc_service
 from zun.common import service as zun_service
 from zun.common import utils
@@ -42,6 +44,17 @@ def main():
     endpoints = [
         compute_manager.Manager(),
     ]
+
+    # Here as well as where the service starts: there a failure ends a
+    # worker that is then started again, for ever, under a process that
+    # looks well. Records that are about another machine are not put
+    # right by trying again, and whoever runs this must see it stop.
+    try:
+        endpoints[0].know_this_host(
+            zun_context.get_admin_context(all_projects=True))
+    except exception.HostIdentityMismatch as e:
+        LOG.critical('%s', e)
+        sys.exit(1)
 
     server = rpc_service.Service.create(CONF.compute.topic, CONF.host,
                                         endpoints, binary='zun-compute')
