@@ -3594,17 +3594,15 @@ class Manager(periodic_task.PeriodicTasks):
     def delete_for_hosts_that_are_off(self, ctx):
         """Carry out the deletes a host that is off was left with."""
         try:
-            self._mover().delete_what_was_to_be(ctx.elevated())
+            ctx = ctx.elevated()
+            # A client of its own, made with this context: it sends the
+            # one it was made with.
+            told = type('Told', (), {})()
+            told.rpcapi = compute_rpcapi.API(context=ctx)
+            move.Mover(told).delete_what_was_to_be(ctx)
         except Exception:
             LOG.exception('Could not look for what hosts that are off '
                           'were to delete; looked for again later')
-
-    def _mover(self):
-        if getattr(self, '_mover_of_others', None) is None:
-            told = type('Told', (), {})()
-            told.rpcapi = compute_rpcapi.API()
-            self._mover_of_others = move.Mover(told)
-        return self._mover_of_others
 
     @periodic_task.periodic_task(
         spacing=CONF.compute.reclaim_orphan_ports_interval)

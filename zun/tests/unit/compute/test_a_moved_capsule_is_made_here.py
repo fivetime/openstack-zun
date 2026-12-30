@@ -111,6 +111,18 @@ class TestAMovedCapsuleIsMadeHere(base.DbTestCase):
         self.assertEqual([], objects.VolumeMapping.list_by_container(
             self.context, self.member['uuid']))
 
+    def test_who_deletes_for_a_host_that_is_off_says_who_it_is(self):
+        # The client sends the context it was made with, and none of its
+        # own: made with none, the message could not be sent.
+        with mock.patch.object(manager.compute_rpcapi, 'API') as client, \
+                mock.patch.object(manager.move.Mover,
+                                  'delete_what_was_to_be') as look:
+            self.manager.delete_for_hosts_that_are_off(self.context)
+
+        made_with = client.call_args[1]['context']
+        self.assertIsNotNone(made_with)
+        look.assert_called_once_with(made_with)
+
     def test_its_volumes_are_attached_and_then_it_is_made(self):
         self._volume()
         order = mock.Mock()
