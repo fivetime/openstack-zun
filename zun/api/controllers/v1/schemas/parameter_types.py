@@ -1026,9 +1026,23 @@ capsule_dns_config = {
     'additionalProperties': False,
 }
 
+# 1.87 -- where a pod's own address goes in what its containers are started
+# with, the caller writes a mark of its own making, and says here what each
+# stands for. Made up at random by the caller, 128 bits, so that no text of
+# the tenant's is mistaken for one.
+capsule_address_placeholders = {
+    'type': 'object',
+    'patternProperties': {
+        '^[0-9a-f]{32}$': {'type': 'string', 'enum': ['podIP', 'podIPs']},
+    },
+    'additionalProperties': False,
+    'maxProperties': 16,
+}
+
 capsule_spec = {
     'type': ['object'],
     "properties": {
+        "address_placeholders": capsule_address_placeholders,
         "containers": capsule_containers_list,
         # Held to the same fields as a main container. Unlisted, its fields
         # went into the record unchecked, privileged among them.

@@ -2026,3 +2026,18 @@ dockerd 一启动就按重启策略把容器拉起来,早于 zun-compute 核对�
 - 对象版本没有加(`ContainerBase` 多一个字段,仍是 1.52/1.10,理由见 `objects/container.py` 的说明):新旧节点混跑时旧节点忽略它。
 - 实现:`dbapi.create_container` 插入被唯一键拒绝、事务回滚后,再查 (project_id, client_token) 是谁,抛 `DuplicateClientToken(uuid=…)`;
   API 的错误输出多带一个 `uuid`(`common/exception.py`、`api/middleware/parsable_error.py`)。
+
+## 胶囊自己的地址写进环境变量和命令:`address_placeholders`(接口 1.87,2026-12-30)
+
+给 kubezun 的 `status.podIP`/`status.podIPs` 环境变量用:Pod 的地址在请求建胶囊时还不知道,而变量可能被别的变量、命令、参数引用。
+
+- 胶囊模板的 `spec.address_placeholders`:对象,键是调用方自己随机生成的占位串(32 位小写十六进制,128 位随机,避免和租户文本撞上),
+  值是 `podIP`(第一个地址)或 `podIPs`(全部,逗号分隔);最多 16 个。低于 1.87 带它返回 400;键或值不合规返回 400。
+- CRI 驱动在**沙箱已有地址之后、创建每个成员容器之前**(`_get_container_config`)把占位串替换掉,范围只有:环境变量的值、
+  entrypoint、command(主容器和 init 容器都一样)。探针和生命周期钩子不替换(kubelet 也不替换)。
+- **数据库里保留占位串**:成员重启/重建时重新替换,用的是当时的地址;搬迁后地址不变,结果也不变。
+- 地址的取法和顺序在 `zun/container/cri/placeholders.py:pod_addresses`:网络按键名升序,每个地址族取第一个非空地址,IPv4 在前。
+  ⚠必须和 kubezun 的 `zun.PodAddresses`(`pkg/zun/status.go`)一致,否则 Pod 状态里写的地址和容器里拿到的不同。改一边要同时改另一边。
+- 胶囊还没有地址就要建成员时报错,不带着占位串启动。
+- 占位表不在 GET/列表里回显(只有调用方和节点用得上)。存在 `container` 表的 `address_placeholders` 列(迁移 `b2d6f8a0c4e5`);对象版本不加。
+- 只有 CRI 路径(胶囊)支持;Docker 驱动的普通容器没有这个字段。`status.hostIP` 仍然拒绝(在 kubezun 一侧)。

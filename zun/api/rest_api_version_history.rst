@@ -839,3 +839,16 @@ user documentation.
   nothing of the second is kept. The token is free again once the capsule is
   deleted. A capsule shows its ``client_token``, null when it was made
   without one.
+
+1.87
+----
+
+  Add ``address_placeholders`` to a capsule's ``spec``: an object whose keys
+  are marks of 32 lowercase hexadecimal digits the caller made up, and whose
+  values say what each stands for, ``podIP`` (the capsule's first address) or
+  ``podIPs`` (all of them, with commas). Where a mark is written in the value
+  of a variable, in a command or in an argument of a container or an init
+  container, the container is started with the address in its place. The
+  addresses are the first of each family over the capsule's networks by name,
+  IPv4 before IPv6. Probes and hooks are left as given. The capsule's record
+  keeps the marks, which are not shown.

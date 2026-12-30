@@ -58,6 +58,7 @@ from zun.container.cri import healthcheck
 from zun.container.cri import hostio
 from zun.container.cri import hostsfile
 from zun.container.cri import logfiles
+from zun.container.cri import placeholders
 from zun.container.cri import nri
 from zun.container.cri import resources as cri_resources
 from zun.criapi import api_pb2
@@ -1746,13 +1747,22 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
                               requested_volumes, attempt=None,
                               image=None, disk_size=None):
         command, args = _what_runs(container)
-        envs = []
-        if container.environment:
-            # KeyValue.value is bytes in the v1 runtime API, unlike the
-            # v1alpha2 message this code was written against, and protobuf
-            # refuses a str for it.
-            envs = [api_pb2.KeyValue(key=str(k), value=str(v).encode())
-                    for k, v in container.environment.items()]
+        environment = {str(k): str(v) for k, v in
+                       (container.environment or {}).items()}
+        # The pod's own addresses, where it left marks for them (API 1.87).
+        # Only in what is sent: the record keeps the marks.
+        marks = getattr(capsule, 'address_placeholders', None)
+        if isinstance(marks, dict) and marks:
+            said = placeholders.values(marks, capsule.addresses)
+            command = [placeholders.fill(part, said) for part in command]
+            args = [placeholders.fill(part, said) for part in args]
+            environment = {k: placeholders.fill(v, said)
+                           for k, v in environment.items()}
+        # KeyValue.value is bytes in the v1 runtime API, unlike the
+        # v1alpha2 message this code was written against, and protobuf
+        # refuses a str for it.
+        envs = [api_pb2.KeyValue(key=k, value=v.encode())
+                for k, v in environment.items()]
         mounts = []
         if container.uuid in requested_volumes:
             # One that is attached at the start has no connection yet and

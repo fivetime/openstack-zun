@@ -111,6 +111,9 @@ class ContainerBase(base.ZunPersistentObject, base.ZunObject):
         'labels': fields.DictOfStringsField(nullable=True),
         # What its maker calls it (API 1.86). Same version: see Container.
         'client_token': fields.StringField(nullable=True),
+        # A capsule's marks for its own addresses (API 1.87), filled as
+        # its members are made. Same version: see Container.
+        'address_placeholders': fields.DictOfStringsField(nullable=True),
         'addresses': z_fields.JsonField(nullable=True),
         'image_pull_policy': fields.StringField(nullable=True),
         'host': fields.StringField(nullable=True),

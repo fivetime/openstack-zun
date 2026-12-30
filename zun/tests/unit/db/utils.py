@@ -54,6 +54,7 @@ def get_test_container(**kwargs):
         'hostname': kwargs.get('hostname', 'testhost'),
         'labels': kwargs.get('labels', {'key1': 'val1', 'key2': 'val2'}),
         'client_token': kwargs.get('client_token'),
+        'address_placeholders': kwargs.get('address_placeholders'),
         'addresses': kwargs.get('addresses', {
             kwargs.get('network', 'private'): [
                 {

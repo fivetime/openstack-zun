@@ -560,6 +560,9 @@ class CapsuleController(base.Controller):
 
         if 'client_token' in capsule_dict:
             api_utils.version_check('client_token', '1.86')
+        marks = spec_content.get('address_placeholders') or None
+        if 'address_placeholders' in spec_content:
+            api_utils.version_check('address_placeholders', '1.87')
         new_capsule = objects.Capsule(context, **capsule_dict)
         new_capsule.project_id = context.project_id
         new_capsule.user_id = context.user_id
@@ -616,6 +619,7 @@ class CapsuleController(base.Controller):
             new_capsule.hostname = hostname
         new_capsule.extra_hosts = extra_hosts
         new_capsule.dns_options = dns_options
+        new_capsule.address_placeholders = marks
 
         if metadata_info:
             new_capsule.name = metadata_info.get('name', None)

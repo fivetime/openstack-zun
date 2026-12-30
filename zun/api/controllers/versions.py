@@ -212,6 +212,9 @@ REST_API_VERSION_HISTORY = """REST API Version History:
     * 1.86 - Add client_token to the creation of a capsule: a second
              with the token of one the project has is refused with 409
              capsule.duplicate-client-token and that capsule's uuid.
+    * 1.87 - Add address_placeholders to a capsule's spec: marks the
+             caller left where the pod's own addresses go, filled in the
+             variables, commands and arguments its containers start with.
 
     ⚠️ The fields this fork adds are served to every caller rather than
     gated on the requested version: a client asking for 1.40 still receives
@@ -224,7 +227,7 @@ REST_API_VERSION_HISTORY = """REST API Version History:
 """
 
 BASE_VER = '1.1'
-CURRENT_MAX_VER = '1.86'
+CURRENT_MAX_VER = '1.87'
 
 
 class Version(object):

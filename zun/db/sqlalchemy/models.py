@@ -182,6 +182,8 @@ class Container(Base):
     uuid = Column(String(36))
     # What its maker calls it; one of each in a project.
     client_token = Column(String(255))
+    # A capsule's marks for its own addresses: {mark: podIP or podIPs}.
+    address_placeholders = Column(JSONEncodedDict)
     container_id = Column(String(36))
     name = Column(String(255))
     image = Column(String(255))
