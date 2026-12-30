@@ -827,3 +827,15 @@ user documentation.
   host, ``waiting`` when that cannot go on for now and will be tried again,
   ``failed`` when the move was given up or cannot be made and the capsule is
   the ``Error`` that left; null otherwise.
+
+1.86
+----
+
+  Add ``client_token`` to the body of ``POST /v1/capsules``, beside
+  ``template``: what the caller calls the capsule, at most 255 characters,
+  unique in its project. A second request with the token of a capsule the
+  project has is refused with 409, ``code``
+  ``capsule.duplicate-client-token``, and the ``uuid`` of that capsule;
+  nothing of the second is kept. The token is free again once the capsule is
+  deleted. A capsule shows its ``client_token``, null when it was made
+  without one.

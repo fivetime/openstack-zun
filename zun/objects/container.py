@@ -109,6 +109,8 @@ class ContainerBase(base.ZunPersistentObject, base.ZunObject):
         'ports': z_fields.ListOfIntegersField(nullable=True),
         'hostname': fields.StringField(nullable=True),
         'labels': fields.DictOfStringsField(nullable=True),
+        # What its maker calls it (API 1.86). Same version: see Container.
+        'client_token': fields.StringField(nullable=True),
         'addresses': z_fields.JsonField(nullable=True),
         'image_pull_policy': fields.StringField(nullable=True),
         'host': fields.StringField(nullable=True),

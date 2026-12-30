@@ -171,12 +171,17 @@ class Container(Base):
     __tablename__ = 'container'
     __table_args__ = (
         schema.UniqueConstraint('uuid', name='uniq_container0uuid'),
+        schema.UniqueConstraint(
+            'project_id', 'client_token',
+            name='uniq_container0project_id0client_token'),
         table_args()
     )
     id = Column(Integer, primary_key=True)
     project_id = Column(String(255))
     user_id = Column(String(255))
     uuid = Column(String(36))
+    # What its maker calls it; one of each in a project.
+    client_token = Column(String(255))
     container_id = Column(String(36))
     name = Column(String(255))
     image = Column(String(255))

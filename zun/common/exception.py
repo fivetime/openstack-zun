@@ -178,6 +178,8 @@ def wrap_pecan_controller_exception(func):
         # for how long it holds when it knows.
         if getattr(excp, 'error_code', None):
             fault['error_code'] = excp.error_code
+        if getattr(excp, 'uuid', None):
+            fault['uuid'] = excp.uuid
         if getattr(excp, 'retry_after', None) is not None:
             fault['retry_after'] = excp.retry_after
             pecan.response.headers['Retry-After'] = str(excp.retry_after)
@@ -396,6 +398,20 @@ class HTTPNotFound(ResourceNotFound):
 class Conflict(ZunException):
     message = _('Conflict.')
     code = 409
+
+
+class DuplicateClientToken(Conflict):
+    """A capsule of the project was already made for this token.
+
+    `uuid` is that capsule's: who asked again after losing the answer
+    takes it up rather than making another.
+    """
+    message = _("A capsule was already made for this client_token.")
+    error_code = 'capsule.duplicate-client-token'
+
+    def __init__(self, uuid=None, **kwargs):
+        super(DuplicateClientToken, self).__init__(**kwargs)
+        self.uuid = uuid
 
 
 class HostNotClean(Conflict):

@@ -15,7 +15,9 @@
 from zun.api.controllers.v1.schemas import parameter_types
 
 _capsule_properties = {
-    'template': parameter_types.capsule_template
+    'template': parameter_types.capsule_template,
+    # What the caller calls this capsule (1.86): one of each in a project.
+    'client_token': {'type': 'string', 'minLength': 1, 'maxLength': 255},
 }
 
 capsule_create = {

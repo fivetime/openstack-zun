@@ -209,6 +209,9 @@ REST_API_VERSION_HISTORY = """REST API Version History:
     * 1.85 - Add POST and DELETE /v1/capsules/<id>/evacuate and
              GET /v1/moves: a capsule is made again on another host after
              its own lost power.
+    * 1.86 - Add client_token to the creation of a capsule: a second
+             with the token of one the project has is refused with 409
+             capsule.duplicate-client-token and that capsule's uuid.
 
     ⚠️ The fields this fork adds are served to every caller rather than
     gated on the requested version: a client asking for 1.40 still receives
@@ -221,7 +224,7 @@ REST_API_VERSION_HISTORY = """REST API Version History:
 """
 
 BASE_VER = '1.1'
-CURRENT_MAX_VER = '1.85'
+CURRENT_MAX_VER = '1.86'
 
 
 class Version(object):

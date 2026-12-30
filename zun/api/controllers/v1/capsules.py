@@ -558,6 +558,8 @@ class CapsuleController(base.Controller):
         extra_hosts = self._extra_hosts(spec_content)
         dns_options = self._dns_options(spec_content)
 
+        if 'client_token' in capsule_dict:
+            api_utils.version_check('client_token', '1.86')
         new_capsule = objects.Capsule(context, **capsule_dict)
         new_capsule.project_id = context.project_id
         new_capsule.user_id = context.user_id

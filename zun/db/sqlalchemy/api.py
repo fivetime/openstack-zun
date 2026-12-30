@@ -500,6 +500,29 @@ class Connection(object):
 
     @oslo_db_api.retry_on_deadlock
     def create_container(self, context, values, quota_limits=None):
+        try:
+            return self._create_container(context, values, quota_limits)
+        except exception.ContainerAlreadyExists:
+            # The key of (project, client_token) refused it, or the uuid's
+            # did. Asked once the insert is rolled back: which.
+            held = self._made_for_token(values)
+            if held:
+                raise exception.DuplicateClientToken(uuid=held)
+            raise
+
+    @staticmethod
+    def _made_for_token(values):
+        """The uuid of what the project already has for this token."""
+        token = values.get('client_token')
+        if not token:
+            return None
+        with _session_for_read() as session:
+            row = session.query(models.Container.uuid).filter_by(
+                project_id=values.get('project_id'),
+                client_token=token).first()
+        return row[0] if row else None
+
+    def _create_container(self, context, values, quota_limits=None):
         if quota_limits is not None:
             self._ensure_quota_lock(values['project_id'])
         with _session_for_write() as session:

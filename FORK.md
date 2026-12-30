@@ -2010,3 +2010,19 @@ dockerd 一启动就按重启策略把容器拉起来,早于 zun-compute 核对�
 **还没做的**:宿主机挂载的共享卷要撤掉旧主机那条 `/32` 授权;放弃后 `host` 仍是旧主机的胶囊,要等"主机 DOWN 时允许删除"做完才能在旧主机回来前删掉;容器(非胶囊)的搬迁;容器(非胶囊)的 `move_status`。**升级顺序**:zun-compute 先于 zun-api,否则旧的 zun-compute 不认识 `capsule_move`。
 
 测试:`zun/tests/unit/db/test_a_move_is_taken_once.py`、`compute/test_a_capsule_is_moved.py`、`compute/test_a_moved_capsule_is_made_here.py`、`api/controllers/v1/test_moves.py`、`volume/test_released_from_a_host_that_is_off.py`。测试床上还没跑过(12-30 测试床 01 迁移中)。
+
+## 胶囊创建去重:`client_token`(接口 1.86,2026-12-30)
+
+给替别的系统建胶囊的调用方用(kubezun 用 Pod 的 uid):应答丢了重发一次,不会建出两份。
+
+- `POST /v1/capsules` 的请求体里,与 `template` 并列,可选的 `client_token`(字符串,1–255)。低于 1.86 带它返回 400。
+- 同一项目里唯一,由数据库的唯一约束保证(`container` 表新增一列 `client_token`,约束 `uniq_container0project_id0client_token`;
+  迁移 `a1c5e7d9f3b4`)。**不复用 `name`**:名字是先查后插,两个请求同时到会都通过。不带标识的行不受约束(唯一键允许多个 NULL),
+  docker/podman 网关和普通容器不受影响。
+- 重复时返回 409,`code` 固定为 `capsule.duplicate-client-token`,同一个错误对象里带 `uuid`(已有那个胶囊的)。第二次请求什么都不留下
+  (记录、成员、配额占用都随事务回滚)。调用方应接管那个胶囊;它若正在删除,等它消失后再建。
+- 胶囊真删行,所以删掉后标识立即可以再用。
+- GET 和列表里回显 `client_token`,没带的为 null(和本 fork 其它新增字段一样,不按请求版本隐藏)。
+- 对象版本没有加(`ContainerBase` 多一个字段,仍是 1.52/1.10,理由见 `objects/container.py` 的说明):新旧节点混跑时旧节点忽略它。
+- 实现:`dbapi.create_container` 插入被唯一键拒绝、事务回滚后,再查 (project_id, client_token) 是谁,抛 `DuplicateClientToken(uuid=…)`;
+  API 的错误输出多带一个 `uuid`(`common/exception.py`、`api/middleware/parsable_error.py`)。

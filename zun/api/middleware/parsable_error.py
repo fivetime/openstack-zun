@@ -90,6 +90,8 @@ class ParsableErrorMiddleware(object):
                 }
                 if 'retry_after' in err:
                     said['retry_after'] = err['retry_after']
+                if 'uuid' in err:
+                    said['uuid'] = err['uuid']
                 errs.append(said)
 
             body = [json.dumps({'errors': errs}).encode("latin-1")]
