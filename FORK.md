@@ -1997,6 +1997,7 @@ dockerd 一启动就按重启策略把容器拉起来,早于 zun-compute 核对�
 
 - **正在创建的胶囊不搬**(设计 §5.7):照样占住(这样旧主机回来时会清掉它已经建出的部分),放卷、删占用后置 Error,搬迁记录直接以 `abandoned` 结束,`reason` 是 `move.was-being-created`。所有成员都没有 `started_at` 时,`status_reason` 用现有的"沙箱没有启动"那一句(kubezun 据此重建),否则用上面那句。**已经是 Error/Dead 的胶囊**不搬,返回 `move.finished`(调用方跳过,不算失败)。
 
+- **搬迁途中被删除**:胶囊记录被删时,它正在进行的搬迁在同一个事务里以 `abandoned` 结束,`reason` 为 `move.deleted`(测试床实测发现:原来记录会一直停在 rebuilding,调用方白等,旧主机的"待清理搬迁数"也永远不归零)。
 - **胶囊的 `move_status`**(查看和列表里都有,租户可读):空、`moving`(正在别的主机上重建)、`waiting`(暂时做不下去、会重试,原因看 `status_reason` 或搬迁记录)、`failed`(搬迁被放弃或做不成,胶囊是它留下的 Error)。只对状态是 Rebuilding/Creating/Error 的胶囊查搬迁记录,一页一次查询;其余的不查,所以平时的列表不多一次查询。带 `fields=` 的列表不给这个字段。
 
 **还没做的**:宿主机挂载的共享卷要撤掉旧主机那条 `/32` 授权;放弃后 `host` 仍是旧主机的胶囊,要等"主机 DOWN 时允许删除"做完才能在旧主机回来前删掉;容器(非胶囊)的搬迁;容器(非胶囊)的 `move_status`。**升级顺序**:zun-compute 先于 zun-api,否则旧的 zun-compute 不认识 `capsule_move`。

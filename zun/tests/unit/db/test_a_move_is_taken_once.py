@@ -115,6 +115,18 @@ class TestAMoveIsTakenOnce(base.DbTestCase):
         self.assertEqual(first['uuid'], again['uuid'])
         self.assertEqual(1, len(dbapi.list_moves(self.context)))
 
+    def test_deleted_while_it_moves_the_move_is_over(self):
+        self._fence()
+        move, _made = self._claim()
+
+        dbapi.destroy_container(self.context, consts.TYPE_CAPSULE, self.uuid)
+
+        ended = dbapi.get_move(self.context, move['uuid'])
+        self.assertEqual('abandoned', ended['status'])
+        self.assertEqual('move.deleted', ended['reason'])
+        self.assertIsNotNone(ended['finished_at'])
+        self.assertEqual(set(), dbapi.taken_from(self.context, HOST))
+
     def test_ended_it_can_be_taken_again(self):
         self._fence()
         first, _made = self._claim()

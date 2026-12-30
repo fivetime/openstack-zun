@@ -583,9 +583,21 @@ class Connection(object):
             query = session.query(models.Container)
             query = self._add_container_type_filter(container_type, query)
             query = add_identity_filter(query, container_id)
+            uuids = [row.uuid for row in query]
             count = query.delete()
             if count != 1:
                 raise exception.ContainerNotFound(container=container_id)
+            # A move of it that was under way has nothing left to move:
+            # ended here, with the record, or whoever asked for the move
+            # waits for it and the host it was taken from never has all
+            # its moves over.
+            now = session.query(_db_utcnow()).scalar()
+            session.query(models.ContainerMove).filter(
+                models.ContainerMove.resource_uuid.in_(uuids),
+                models.ContainerMove.under_way.isnot(None)).update(
+                    {'status': 'abandoned', 'reason': 'move.deleted',
+                     'under_way': None, 'updated_at': now,
+                     'finished_at': now}, synchronize_session=False)
 
     # Marked here, where oslo.db reads it: off the method a caller
     # names. On the one below that does the writing nothing saw it, and
