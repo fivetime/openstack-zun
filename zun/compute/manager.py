@@ -3346,6 +3346,13 @@ class Manager(periodic_task.PeriodicTasks):
     def inventory_host(self, context):
         rt = self._get_resource_tracker()
         rt.update_available_resources(context)
+        try:
+            # Also here: a host that could not be told, or was changed
+            # in the database, reports it within one look.
+            rt.report_scheduling(context)
+        except Exception as e:
+            LOG.warning('Could not report whether this host is scheduled '
+                        'to; tried again at the next look: %s', e)
         if not self._identity_kept:
             # The very first start made the record just now.
             try:
@@ -3362,7 +3369,7 @@ class Manager(periodic_task.PeriodicTasks):
         to its next look, a host just enabled is not chosen for up to a
         minute, and one just disabled may still be.
         """
-        self._get_resource_tracker().update_available_resources(context)
+        self._get_resource_tracker().report_scheduling(context)
 
     def _get_cpuset_limits(self, compute_node, container):
         for numa_node in compute_node.numa_topology.nodes:

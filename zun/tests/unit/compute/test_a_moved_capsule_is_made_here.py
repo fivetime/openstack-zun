@@ -144,7 +144,7 @@ class TestAMovedCapsuleIsMadeHere(base.DbTestCase):
         with mock.patch.object(self.manager,
                                '_get_resource_tracker') as tracker:
             self.manager.scheduling_changed(self.context)
-        tracker.return_value.update_available_resources \
+        tracker.return_value.report_scheduling \
             .assert_called_once_with(self.context)
 
     def test_its_volumes_are_attached_and_then_it_is_made(self):

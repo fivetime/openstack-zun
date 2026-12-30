@@ -357,6 +357,25 @@ class ComputeNodeTracker(object):
         if self.pci_tracker:
             self.pci_tracker.save()
 
+    @utils.synchronized(COMPUTE_RESOURCE_SEMAPHORE)
+    def report_scheduling(self, context):
+        """Write to placement whether this host is scheduled to, if new.
+
+        The trait that says so goes with everything else written there,
+        and that is written only when what the node has changes: on a
+        quiet host a disable was never written, and an enable left the
+        host out of every choice until something else changed.
+        """
+        if self.compute_node is None:
+            return
+        service = objects.ZunService.get_by_host_and_binary(
+            context, self.host, 'zun-compute')
+        disabled = bool(service is not None and service.disabled)
+        if disabled == getattr(self, '_disabled_written', None):
+            return
+        self._update_to_placement(context, self.compute_node)
+        self._disabled_written = disabled
+
     def _resource_change(self, compute_node):
         """Check to see if any resources have changed."""
         hostname = compute_node.hostname
