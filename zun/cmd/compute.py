@@ -49,9 +49,12 @@ def main():
     # worker that is then started again, for ever, under a process that
     # looks well. Records that are about another machine are not put
     # right by trying again, and whoever runs this must see it stop.
+    # (What can only be told by asking the runtime is left to the
+    # worker: this process must not touch gRPC before it forks.)
     try:
         endpoints[0].know_this_host(
-            zun_context.get_admin_context(all_projects=True))
+            zun_context.get_admin_context(all_projects=True),
+            use_runtime=False)
     except exception.HostIdentityMismatch as e:
         LOG.critical('%s', e)
         sys.exit(1)

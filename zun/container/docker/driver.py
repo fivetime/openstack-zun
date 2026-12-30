@@ -962,6 +962,10 @@ class DockerDriver(driver.BaseDriver, driver.ContainerDriver,
                 if value is not None:
                     host_config[key] = [{'Path': dev, 'Rate': value}]
 
+    def owners_held(self):
+        with docker_utils.docker_client() as docker:
+            return self._get_container_uuids(docker.list_containers())
+
     def reap_orphans(self, context, min_age, dry_run=False):
         """Reap containerd tasks in the moby namespace dockerd disowns.
 

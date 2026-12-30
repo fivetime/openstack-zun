@@ -80,20 +80,26 @@ def check(context, host):
     With no file yet there is nothing to disagree with: the record's uuid
     is written down if there is a record, and :func:`remember` does it
     once the first one is made.
+
+    False when there is neither file nor record, which is what a new
+    machine looks like -- and a machine under a new name, or one shown
+    another cloud's database, that never had a file. The caller tells
+    them apart by what the runtime holds. True otherwise.
     """
     path = CONF.compute.identity_file
     if not path:
-        return
+        return True
     kept = _kept(path)
     recorded = _recorded(context, host)
     if kept is None:
         if recorded:
             _keep(path, recorded)
-        return
+        return bool(recorded)
     if kept != recorded:
         raise exception.HostIdentityMismatch(
             host=host, path=path, kept=kept,
             recorded=recorded or '(no record under this name)')
+    return True
 
 
 def remember(context, host):

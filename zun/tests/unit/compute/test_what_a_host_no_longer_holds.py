@@ -267,8 +267,48 @@ class TestWhichMachineThisIs(base.TestCase):
 
     def test_no_file_named_compares_nothing(self):
         CONF.set_override('identity_file', '', group='compute')
-        identity.check(None, HERE)
+        self.assertTrue(identity.check(None, HERE))
         self.node.assert_not_called()
+
+    def _manager(self, held):
+        mgr = mock.Mock(spec=manager.Manager)
+        mgr.host = HERE
+        mgr.driver = mock.Mock()
+        mgr.driver.owners_held.return_value = held
+        mgr.capsule_driver = mock.Mock()
+        mgr.capsule_driver.owners_held.return_value = []
+        self.node.side_effect = exception.ComputeNodeNotFound(
+            compute_node=HERE)
+        return mgr
+
+    def test_a_new_machine_holding_nothing_starts(self):
+        manager.Manager.know_this_host(self._manager([]), None)
+
+    def test_one_no_record_knows_that_holds_containers_does_not(self):
+        # Under a new name, or shown another cloud's records, with no
+        # file yet: everything it runs would be removed as no host's.
+        mgr = self._manager([MINE, GONE])
+        self.assertRaises(exception.HostHoldsWhatNoRecordKnows,
+                          manager.Manager.know_this_host, mgr, None)
+        self.assertFalse(os.path.exists(self.path))
+        mgr.driver.reap_orphans.assert_not_called()
+
+    def test_a_runtime_that_cannot_be_asked_does_not_start_it_either(self):
+        mgr = self._manager([])
+        mgr.capsule_driver.owners_held.side_effect = RuntimeError('away')
+        self.assertRaises(RuntimeError,
+                          manager.Manager.know_this_host, mgr, None)
+
+    def test_a_known_machine_is_not_asked_what_it_holds(self):
+        mgr = self._manager([MINE])
+        self.node.side_effect = None
+        manager.Manager.know_this_host(mgr, None)
+        mgr.driver.owners_held.assert_not_called()
+
+    def test_the_command_asks_the_records_alone(self):
+        mgr = self._manager([MINE])
+        manager.Manager.know_this_host(mgr, None, use_runtime=False)
+        mgr.driver.owners_held.assert_not_called()
 
 
 class TestTheOrderOfAStart(base.TestCase):
@@ -354,5 +394,6 @@ class TestTheCommandItself(base.TestCase):
     def test_the_machine_the_records_know_is_launched(
             self, mgr, _priv, _prepare, create, launch):
         compute_cmd.main()
-        mgr.return_value.know_this_host.assert_called_once()
+        mgr.return_value.know_this_host.assert_called_once_with(
+            mock.ANY, use_runtime=False)
         launch.return_value.wait.assert_called_once_with()

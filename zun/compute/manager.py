@@ -332,9 +332,31 @@ class Manager(periodic_task.PeriodicTasks):
             context, capsule, reasons.for_tenant(error, reasons.NOT_CREATED),
             unset_host=True)
 
-    def know_this_host(self, context):
-        """Refuse to start on records that are about another machine."""
-        identity.check(context, self.host)
+    def know_this_host(self, context, use_runtime=True):
+        """Refuse to start on records that are about another machine.
+
+        Called twice: by the command, where only the records can be
+        asked (use_runtime False -- no gRPC before the worker is made),
+        and by the worker.
+        """
+        if identity.check(context, self.host) or not use_runtime:
+            return
+        # Neither a file nor a record: a new machine, which holds nothing
+        # of ours -- or a machine whose records are elsewhere, about to
+        # have everything it runs taken for what no record puts here.
+        # And once the first record is made and written down the two
+        # would agree for ever after.
+        drivers = [self.driver]
+        if self.capsule_driver is not self.driver:
+            drivers.append(self.capsule_driver)
+        held = set()
+        for drv in drivers:
+            held.update(drv.owners_held())
+        if held:
+            raise exception.HostHoldsWhatNoRecordKnows(
+                host=self.host, path=CONF.compute.identity_file,
+                count=len(held),
+                kept='', recorded='')
 
     def init_containers(self, context):
         try:

@@ -3568,6 +3568,13 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
                            errored=False)
         return exit_code == 0
 
+    def owners_held(self):
+        response = self.runtime_stub.ListPodSandbox(
+            api_pb2.ListPodSandboxRequest())
+        owners = [(item.labels or {}).get(self.OWNER_LABEL)
+                  for item in response.items]
+        return [owner for owner in owners if owner]
+
     def reap_orphans(self, context, min_age, dry_run=False):
         """Reap sandboxes we labelled that the records do not put here.
 

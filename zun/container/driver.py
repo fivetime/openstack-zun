@@ -609,6 +609,14 @@ class ContainerDriver(object):
         """List all containers."""
         raise NotImplementedError()
 
+    def owners_held(self):
+        """The uuids this driver's runtime holds anything for, by its mark.
+
+        Whatever the records say of them. Raises when the runtime cannot
+        be asked.
+        """
+        return []
+
     def reap_orphans(self, context, min_age, dry_run=False):
         """Remove runtime objects this driver's authority no longer claims.
 

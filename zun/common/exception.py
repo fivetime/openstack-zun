@@ -454,6 +454,16 @@ class HostIdentityMismatch(ZunException):
                 "name, remove the file.")
 
 
+class HostHoldsWhatNoRecordKnows(HostIdentityMismatch):
+    message = _("The records know no compute node %(host)s and this machine "
+                "keeps no %(path)s, yet its runtime holds %(count)s "
+                "container(s) of this service. A machine that is new holds "
+                "none: the host name changed, or this is another cloud's "
+                "database. Nothing was removed and the service does not "
+                "start. If the records are right and these are to be given "
+                "up, remove them from the runtime.")
+
+
 class ComputeNodeNotFound(HTTPNotFound):
     message = _("Compute node %(compute_node)s could not be found.")
 
