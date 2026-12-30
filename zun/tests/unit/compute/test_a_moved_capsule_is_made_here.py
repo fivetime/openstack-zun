@@ -23,6 +23,7 @@ from unittest import mock
 from oslo_utils import uuidutils
 
 from zun.common import consts
+from zun.common import exception
 from zun.compute import manager
 from zun.compute import reasons
 import zun.conf
@@ -134,6 +135,39 @@ class TestAMovedCapsuleIsMadeHere(base.DbTestCase):
             self.context, self.member['uuid'])))
         self.driver.make_moved.assert_not_called()
         self.notify.assert_not_called()
+
+    def test_what_no_try_will_mend_ends_the_move_as_an_error(self):
+        self._volume(host=HERE, connection_info='{"data": {}}')
+        self.driver.make_moved.side_effect = exception.ImageNotFound(
+            image='gone:1')
+
+        self._told()
+
+        move = self._move()
+        self.assertEqual('error', move['status'])
+        self.assertEqual('move.cannot-be-made', move['reason'])
+        self.assertEqual(reasons.IMAGE_NOT_FOUND, move['detail'])
+        self.assertIsNotNone(move['finished_at'])
+        capsule = self._capsule()
+        self.assertEqual(consts.ERROR, capsule.status)
+        self.assertEqual(reasons.IMAGE_NOT_FOUND, capsule.status_reason)
+        # Written off holding nothing, and with nothing deleted.
+        self.driver.unmake_moved.assert_called_once()
+        self.driver.detach_volume.assert_called_once()
+        self.driver.delete_volume.assert_not_called()
+        self.manager.reportclient.delete_allocation_for_container. \
+            assert_called_once_with(mock.ANY, self.uuid)
+
+    def test_not_ended_as_an_error_while_a_volume_is_not_let_go(self):
+        self._volume(host=HERE, connection_info='{"data": {}}')
+        self.driver.make_moved.side_effect = exception.ImageNotFound(
+            image='gone:1')
+        self.driver.detach_volume.side_effect = RuntimeError('busy')
+
+        self._told()
+
+        self.assertEqual('rebuilding', self._move()['status'])
+        self.assertEqual(consts.REBUILDING, self._capsule().status)
 
     def test_tried_again_what_an_earlier_try_attached_is_not_again(self):
         self._volume(host=HERE, connection_info='{"data": {}}')

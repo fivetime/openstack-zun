@@ -335,8 +335,18 @@ class Manager(periodic_task.PeriodicTasks):
             # Left as it is, for the next try: whoever asked for the move
             # asks again, and decides when to give it up. Its owner reads
             # why it is not there yet.
-            LOG.exception("Capsule %s could not be made here yet", uuid)
             reason = reasons.for_tenant(e, reasons.NOT_REBUILT)
+            if reason in reasons.will_not_mend():
+                # Trying again makes it no better, and whoever asked for
+                # the move would wait for nothing. Written off as a move
+                # given up is; if that fails, it is found here again.
+                LOG.error("Capsule %(uuid)s cannot be made after its move: "
+                          "%(reason)s", {'uuid': uuid, 'reason': reason})
+                self._write_off_moved(context, capsule, move_uuid, 'error',
+                                      reason, only_from=('rebuilding',),
+                                      code='move.cannot-be-made')
+                return
+            LOG.exception("Capsule %s could not be made here yet", uuid)
             if capsule.status_reason != reason:
                 capsule.status_reason = reason
                 capsule.save(context)
@@ -386,19 +396,32 @@ class Manager(periodic_task.PeriodicTasks):
             capsule = objects.Capsule.get_by_uuid(context, uuid)
         except exception.ContainerNotFound:
             capsule = None
-        if capsule is not None and capsule.host == self.host:
+        if capsule is not None and capsule.host != self.host:
+            capsule = None
+        self._write_off_moved(context, capsule, move_uuid, 'abandoned',
+                              reasons.NOT_MOVED, only_from=('abandoning',))
+        LOG.info("Capsule %s, whose move here was given up, is written off",
+                 uuid)
+
+    def _write_off_moved(self, context, capsule, move_uuid, ended_as, reason,
+                         only_from, code=None):
+        """Unmake a moved capsule here, let go of all it held, end its move.
+
+        In that order, and raising where it stops: one that says Error
+        holds no volume and no claim.
+        """
+        if capsule is not None:
             self.capsule_driver.unmake_moved(context, capsule)
             self._detach_volumes_of_moved(context, capsule)
             self._release_allocation(context, capsule)
             capsule.status = consts.ERROR
             capsule.task_state = None
-            capsule.status_reason = reasons.NOT_MOVED
+            capsule.status_reason = reason
             capsule.save(context)
-        dbapi.update_move(context, move_uuid,
-                          {'status': 'abandoned', 'detail': None},
-                          only_from=('abandoning',))
-        LOG.info("Capsule %s, whose move here was given up, is written off",
-                 uuid)
+        values = {'status': ended_as, 'detail': None}
+        if code:
+            values.update(reason=code, detail=reason)
+        dbapi.update_move(context, move_uuid, values, only_from=only_from)
 
     def _detach_volumes_of_moved(self, context, capsule):
         """Let go of what _attach_volumes_of_moved attached; keep the records.

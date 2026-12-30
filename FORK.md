@@ -1980,7 +1980,7 @@ dockerd 一启动就按重启策略把容器拉起来,早于 zun-compute 核对�
 - 不搬的返回 409,`errors[0].code` 原样给出(不加 `container.` 前缀),按下面的顺序取第一个成立的:`move.host-not-fenced`、`move.fenced-too-recent`(同时给 `retry_after` 秒数和 `Retry-After` 头)、`move.finished`、`move.being-deleted`、`move.no-compatible-host`;`move.busy` 已定义,目前没有路径返回它。
 - 1.85 之前的版本这三个地址都是 404。
 
-**状态**:`claimed → releasing → scheduling → rebuilding → done`;放弃:`abandoning → abandoned`;`error` 留给以后"重试也没用"的失败,现在没有路径写它。
+**状态**:`claimed → releasing → scheduling → rebuilding → done`;放弃:`abandoning → abandoned`;`error`:新主机上遇到"重试也没用"的失败(镜像不存在或无权拉取、镜像名无效、命令/用户/组在镜像里找不到、挂载路径无效、共享卷证书被拒;清单在 `reasons.will_not_mend()`)时,先删沙箱、卸卷、删占用,再把胶囊置 Error(`status_reason` 就是那条原因),搬迁以 `error` 结束,`reason` 为 `move.cannot-be-made`,`detail` 是原因。卷没放开就不写,留在 rebuilding 下次再来。其它失败照旧重试。
 
 | 步骤 | 谁做 | 做什么 | 中断后 |
 |---|---|---|---|
@@ -1997,6 +1997,6 @@ dockerd 一启动就按重启策略把容器拉起来,早于 zun-compute 核对�
 
 - **正在创建的胶囊不搬**(设计 §5.7):照样占住(这样旧主机回来时会清掉它已经建出的部分),放卷、删占用后置 Error,搬迁记录直接以 `abandoned` 结束,`reason` 是 `move.was-being-created`。所有成员都没有 `started_at` 时,`status_reason` 用现有的"沙箱没有启动"那一句(kubezun 据此重建),否则用上面那句。**已经是 Error/Dead 的胶囊**不搬,返回 `move.finished`(调用方跳过,不算失败)。
 
-**还没做的**:宿主机挂载的共享卷要撤掉旧主机那条 `/32` 授权;放弃后 `host` 仍是旧主机的胶囊,要等"主机 DOWN 时允许删除"做完才能在旧主机回来前删掉;容器(非胶囊)的搬迁;列表里的 `move_status` 字段;最终失败的分类(现在一律重试到调用方放弃)。**升级顺序**:zun-compute 先于 zun-api,否则旧的 zun-compute 不认识 `capsule_move`。
+**还没做的**:宿主机挂载的共享卷要撤掉旧主机那条 `/32` 授权;放弃后 `host` 仍是旧主机的胶囊,要等"主机 DOWN 时允许删除"做完才能在旧主机回来前删掉;容器(非胶囊)的搬迁;列表里的 `move_status` 字段。**升级顺序**:zun-compute 先于 zun-api,否则旧的 zun-compute 不认识 `capsule_move`。
 
 测试:`zun/tests/unit/db/test_a_move_is_taken_once.py`、`compute/test_a_capsule_is_moved.py`、`compute/test_a_moved_capsule_is_made_here.py`、`api/controllers/v1/test_moves.py`、`volume/test_released_from_a_host_that_is_off.py`。测试床上还没跑过(12-30 测试床 01 迁移中)。

@@ -134,6 +134,22 @@ _WHAT_WAS_ASKED_FOR = (
 )
 
 
+def will_not_mend():
+    """The reasons no further try changes, on this host or another.
+
+    What was asked for cannot be had: an image that is not there or not
+    for this caller, a command or user its image has not, a share whose
+    file server said no. Everything else -- a registry out of reach, a
+    volume that would not attach, a sandbox that did not start -- may be
+    otherwise the next time.
+    """
+    return frozenset((
+        IMAGE_NAME_INVALID, IMAGE_NOT_FOUND, IMAGE_DENIED,
+        COMMAND_NOT_FOUND, COMMAND_DENIED, MOUNT_PATH_INVALID,
+        USER_NOT_FOUND, GROUP_NOT_FOUND, NO_COMMAND,
+        CERTIFICATE_REFUSED, SHARE_TAKES_NO_CERTIFICATE))
+
+
 def _of_a_pull(text):
     if _DENIED.search(text):
         return IMAGE_DENIED
