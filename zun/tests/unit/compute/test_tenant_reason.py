@@ -126,7 +126,8 @@ class WhatKubezunReadsTest(test_base.BaseTestCase):
     """kubezun decides from these words whether a pod is worth trying again.
 
     pkg/zun/status.go: SandboxFailed retries on the first two and gives up on
-    the third, VolumeFailed retries on the exact volume sentence. Changing one
+    the third, VolumeFailed retries on the exact volume sentence, and a
+    network with no address left is waited on (2026-12-30). Changing one
     turns a pod that would have started into one that fails, or into one that
     waits forever: change kubezun first.
     """
@@ -155,6 +156,16 @@ class WhatKubezunReadsTest(test_base.BaseTestCase):
         self.assertIn('no runtime for', reason)
         self.assertNotIn('failed to start sandbox', reason)
         self.assertNotIn('nope', reason)
+
+    def test_a_network_with_no_address_left_is_tried_again(self):
+        # kubezun keeps the pod waiting on exactly this sentence, as the
+        # kubelet would: an address may be given back at any time.
+        self.assertEqual('The network has no IP address left',
+                         reasons.NO_ADDRESS_LEFT)
+        self.assertEqual(
+            'The network has no IP address left',
+            self._reason('No more IP addresses available on network '
+                         '4939555d-c9af-480d-a4b7-4cbf0a06f54c.'))
 
     def test_failed_init_container_sentence(self):
         self.assertEqual(
