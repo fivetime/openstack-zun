@@ -11,6 +11,7 @@
 #    under the License.
 
 from oslo_utils import strutils
+from oslo_log import log as logging
 import pecan
 
 from zun.api.controllers import base
@@ -29,6 +30,8 @@ from zun import objects
 
 CONF = zun.conf.CONF
 
+
+LOG = logging.getLogger(__name__)
 
 class ZunServiceCollection(collection.Collection):
 
@@ -101,6 +104,17 @@ class ZunServiceController(base.Controller):
         """Enable/Disable scheduling for a service."""
         self._update(context, body['host'], body['binary'],
                      params_to_update)
+        if body['binary'] == 'zun-compute':
+            # It writes to placement whether it is scheduled to, where
+            # the scheduler looks first: told now, and not left to find
+            # out at its next look. The change stands either way.
+            try:
+                pecan.request.compute_api.rpcapi.scheduling_changed(
+                    context, body['host'])
+            except Exception as e:
+                LOG.warning('Host %(host)s was not told its scheduling '
+                            'changed, and reports it at its next look: '
+                            '%(err)s', {'host': body['host'], 'err': e})
         res = {
             'service': {
                 'host': body['host'],

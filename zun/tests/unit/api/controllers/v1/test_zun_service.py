@@ -162,3 +162,40 @@ class TestZunServiceEnforcement(api_base.FunctionalTest):
         self._common_policy_check(
             'zun-service:get_all', self.get_json,
             '/services', expect_errors=True)
+
+
+class TestAHostIsToldItsSchedulingChanged(api_base.FunctionalTest):
+    """Whether a host is scheduled to is read from placement first, and
+    the host writes it there: it is told at once, not at its next look.
+    """
+
+    def _put(self, what, binary):
+        with mock.patch('zun.common.policy.enforce', return_value=True), \
+                mock.patch.object(objects.ZunService,
+                                  'get_by_host_and_binary'), \
+                mock.patch.object(objects.ZunService, 'update'), \
+                mock.patch('zun.compute.rpcapi.API.'
+                           'scheduling_changed') as told:
+            self.put_json('/services/' + what,
+                          {'binary': binary, 'host': 'fake-host'})
+        return told
+
+    def test_a_compute_host_is_told_when_enabled_and_when_disabled(self):
+        for what in ('enable', 'disable'):
+            told = self._put(what, 'zun-compute')
+            self.assertEqual('fake-host', told.call_args[0][1], what)
+
+    def test_no_other_service_is(self):
+        self._put('enable', 'zun-scheduler').assert_not_called()
+
+    def test_the_change_stands_when_the_host_cannot_be_told(self):
+        with mock.patch('zun.common.policy.enforce', return_value=True), \
+                mock.patch.object(objects.ZunService,
+                                  'get_by_host_and_binary'), \
+                mock.patch.object(objects.ZunService, 'update'), \
+                mock.patch('zun.compute.rpcapi.API.scheduling_changed',
+                           side_effect=RuntimeError('no broker')):
+            response = self.put_json(
+                '/services/enable',
+                {'binary': 'zun-compute', 'host': 'fake-host'})
+        self.assertFalse(response.json['service']['disabled'])

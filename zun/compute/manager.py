@@ -3354,6 +3354,16 @@ class Manager(periodic_task.PeriodicTasks):
                 LOG.warning('Could not keep which compute node this '
                             'machine is: %s', e)
 
+    def scheduling_changed(self, context):
+        """Report now whether this host is scheduled to.
+
+        It was enabled or disabled. The scheduler asks placement first,
+        and what placement has is what this host last wrote there: left
+        to its next look, a host just enabled is not chosen for up to a
+        minute, and one just disabled may still be.
+        """
+        self._get_resource_tracker().update_available_resources(context)
+
     def _get_cpuset_limits(self, compute_node, container):
         for numa_node in compute_node.numa_topology.nodes:
             if len(numa_node.cpuset) - len(

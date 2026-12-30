@@ -320,6 +320,9 @@ class API(rpc_service.API):
     def image_pull(self, context, image, host):
         self._cast(host, 'image_pull', image=image)
 
+    def scheduling_changed(self, context, host):
+        self._cast(host, 'scheduling_changed')
+
     def image_search(self, context, image, image_driver, exact_match,
                      registry, host=None):
         return self._call(host, 'image_search', image=image,

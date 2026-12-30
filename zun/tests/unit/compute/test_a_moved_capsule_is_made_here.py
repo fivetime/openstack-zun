@@ -140,6 +140,13 @@ class TestAMovedCapsuleIsMadeHere(base.DbTestCase):
         self.assertEqual([], objects.VolumeMapping.list_by_container(
             self.context, self.member['uuid']))
 
+    def test_told_its_scheduling_changed_it_reports_at_once(self):
+        with mock.patch.object(self.manager,
+                               '_get_resource_tracker') as tracker:
+            self.manager.scheduling_changed(self.context)
+        tracker.return_value.update_available_resources \
+            .assert_called_once_with(self.context)
+
     def test_its_volumes_are_attached_and_then_it_is_made(self):
         self._volume()
         order = mock.Mock()
