@@ -1995,6 +1995,8 @@ dockerd 一启动就按重启策略把容器拉起来,早于 zun-compute 核对�
 - **旧主机回来**:搬迁没结束时胶囊的 `host` 可能还是旧主机。它启动时不把这种胶囊当成自己的(不续建——续建会走"创建失败"的收尾,把端口删掉),留在它上面的旧沙箱照常被启动清理删掉(`taken_from`)。读不到搬迁记录时一个胶囊都不续建。
 - "已结束"的判断从 CRI 驱动里搬到 `zun/container/ended.py`,接口和驱动用同一份,只读记录不问运行时。
 
-**还没做的**:正在创建的胶囊(设计 §5.7:不搬,放开后置 Error);宿主机挂载的共享卷要撤掉旧主机那条 `/32` 授权;放弃后 `host` 仍是旧主机的胶囊,要等"主机 DOWN 时允许删除"做完才能在旧主机回来前删掉;容器(非胶囊)的搬迁;列表里的 `move_status` 字段;最终失败的分类(现在一律重试到调用方放弃)。**升级顺序**:zun-compute 先于 zun-api,否则旧的 zun-compute 不认识 `capsule_move`。
+- **正在创建的胶囊不搬**(设计 §5.7):照样占住(这样旧主机回来时会清掉它已经建出的部分),放卷、删占用后置 Error,搬迁记录直接以 `abandoned` 结束,`reason` 是 `move.was-being-created`。所有成员都没有 `started_at` 时,`status_reason` 用现有的"沙箱没有启动"那一句(kubezun 据此重建),否则用上面那句。**已经是 Error/Dead 的胶囊**不搬,返回 `move.finished`(调用方跳过,不算失败)。
+
+**还没做的**:宿主机挂载的共享卷要撤掉旧主机那条 `/32` 授权;放弃后 `host` 仍是旧主机的胶囊,要等"主机 DOWN 时允许删除"做完才能在旧主机回来前删掉;容器(非胶囊)的搬迁;列表里的 `move_status` 字段;最终失败的分类(现在一律重试到调用方放弃)。**升级顺序**:zun-compute 先于 zun-api,否则旧的 zun-compute 不认识 `capsule_move`。
 
 测试:`zun/tests/unit/db/test_a_move_is_taken_once.py`、`compute/test_a_capsule_is_moved.py`、`compute/test_a_moved_capsule_is_made_here.py`、`api/controllers/v1/test_moves.py`、`volume/test_released_from_a_host_that_is_off.py`。测试床上还没跑过(12-30 测试床 01 迁移中)。

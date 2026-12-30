@@ -69,6 +69,8 @@ class Mover(object):
         fresh = False
         if move is None:
             self._refuse_unless_movable(context, capsule)
+            if capsule.status == consts.CREATING:
+                return self._write_off_unmade(context, capsule)
             move, fresh = dbapi.claim_move(
                 context, capsule.uuid, CONF.host_down_after,
                 {'status': consts.REBUILDING, 'task_state': None,
@@ -127,12 +129,52 @@ class Mover(object):
             dbapi.update_move(context, move['uuid'], {'detail': _said(e)})
         return dbapi.get_move(context, move['uuid'])
 
+    def _write_off_unmade(self, context, capsule):
+        """End a capsule its host was still making when it lost power.
+
+        It is not made elsewhere: how far the making got is not known,
+        and its owner, told that nothing of it ran, makes another. It is
+        taken from the host all the same, so that what the host has of
+        it is removed when the host is back, and written off only after
+        what it held is let go.
+        """
+        move, fresh = dbapi.claim_move(
+            context, capsule.uuid, CONF.host_down_after, {})
+        if fresh:
+            LOG.info('Capsule %(uuid)s was being created on %(host)s, which '
+                     'is off: it is not moved, and ends as an error (move '
+                     '%(move)s)', {'uuid': capsule.uuid,
+                                   'host': move['source_host'],
+                                   'move': move['uuid']})
+            dbapi.update_move(context, move['uuid'],
+                              {'status': 'abandoning',
+                               'reason': 'move.was-being-created'},
+                              only_from=('claimed',))
+        return self.give_up(context, capsule)
+
+    @staticmethod
+    def _why_it_ended(capsule, move):
+        """What the owner of a written-off capsule reads."""
+        if move.get('reason') == 'move.was-being-created' and not any(
+                getattr(member, 'started_at', None)
+                for member in (list(capsule.init_containers or []) +
+                               list(capsule.containers or []))):
+            # Nothing of it ever ran: said in the words of a sandbox that
+            # did not start, which is what a caller makes another for.
+            return reasons.SANDBOX_NOT_STARTED
+        return reasons.NOT_MOVED
+
     def _wind_up(self, context, uuid, move):
         capsule = objects.Capsule.get_by_uuid(context, uuid)
-        if move['dest_host'] and capsule.host == move['dest_host']:
-            # Another host has it, or part of it: only that host can say
-            # the volumes are let go. If it is off too, the move stays as
-            # it is until it can.
+        if move['dest_host']:
+            # Another host has it, or part of it, or is about to be told:
+            # only that host can say the volumes are let go. If it is off
+            # too, the move stays as it is until it can. By the move and
+            # not by the capsule's record, which is written a moment
+            # after the move is.
+            if capsule.host != move['dest_host']:
+                capsule.host = move['dest_host']
+                capsule.save(context)
             self.api.rpcapi.capsule_move_abandon(context, capsule,
                                                  move['uuid'])
             return
@@ -141,7 +183,7 @@ class Mover(object):
             delete_allocation_for_container(context, uuid)
         capsule.status = consts.ERROR
         capsule.task_state = None
-        capsule.status_reason = reasons.NOT_MOVED
+        capsule.status_reason = self._why_it_ended(capsule, move)
         capsule.save(context)
         dbapi.update_move(context, move['uuid'],
                           {'status': 'abandoned', 'detail': None},
@@ -157,7 +199,10 @@ class Mover(object):
         if silent < CONF.host_down_after:
             raise exception.MoveFencedTooRecent(
                 retry_after=CONF.host_down_after - int(silent))
-        if self._finished(capsule):
+        if self._finished(capsule) or capsule.status in (
+                consts.ERROR, consts.DEAD):
+            # Nothing of it runs, and nothing of it would by itself:
+            # moving it would run what has ended.
             raise exception.MoveOfFinished()
         if (capsule.task_state == consts.CONTAINER_DELETING or
                 capsule.status in (consts.DELETING, consts.DELETED) or
@@ -194,6 +239,7 @@ class Mover(object):
     # -- the steps ---------------------------------------------------------
 
     def _drive(self, context, uuid, move, fresh, host):
+        move_uuid = move['uuid']
         status = move['status']
         if status not in WAITING:
             if status == 'rebuilding':
@@ -225,8 +271,25 @@ class Mover(object):
                 {'status': 'rebuilding', 'dest_host': dest, 'detail': None},
                 only_from=('scheduling',))
             if move is None:
+                self._unclaim_if_given_up(context, uuid, move_uuid)
                 return
             self._hand_over(context, uuid, move)
+
+    def _unclaim_if_given_up(self, context, uuid, move_uuid):
+        """Give back what was claimed for a move given up meanwhile.
+
+        Choosing a host takes a while, and the one who asked may have
+        given the move up by the time it is done: whoever wound it up
+        gave back what was held then, which was before this.
+        """
+        now = dbapi.get_move(context, move_uuid)
+        if now['status'] in ('abandoning', 'abandoned', 'error') and \
+                not now['dest_host']:
+            LOG.info('Move %(move)s of %(uuid)s was given up while a host '
+                     'was chosen for it: what was claimed is given back',
+                     {'move': move_uuid, 'uuid': uuid})
+            self.api.scheduler_client.placement_client. \
+                delete_allocation_for_container(context, uuid)
 
     def _members(self, capsule):
         return (list(capsule.init_containers or []) +
@@ -313,6 +376,10 @@ class Mover(object):
         if capsule.host != move['dest_host']:
             capsule.host = move['dest_host']
             capsule.save(context)
+        if dbapi.get_move(context, move['uuid'])['status'] != 'rebuilding':
+            # Given up meanwhile. The record names the new host either
+            # way: that is who winds it up.
+            return
         self.api.rpcapi.capsule_move(context, capsule, move['uuid'])
 
 

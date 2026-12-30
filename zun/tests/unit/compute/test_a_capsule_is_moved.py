@@ -284,6 +284,13 @@ class TestWhatIsNotMoved(_Base):
 
         self.assertEqual('rebuilding', move['status'])
 
+    def test_one_that_failed_is_not_run_again(self):
+        self._off()
+        dbapi.update_container(self.context, consts.TYPE_CAPSULE, self.uuid,
+                               {'status': consts.ERROR})
+        self.assertEqual('move.finished', self._refused(
+            exception.MoveOfFinished).error_code)
+
     def test_one_no_other_host_has_the_runtime_for(self):
         self._off()
         dbapi.update_container(self.context, consts.TYPE_CAPSULE, self.uuid,
@@ -296,6 +303,58 @@ class TestWhatIsNotMoved(_Base):
         dbapi.update_container(self.context, consts.TYPE_CAPSULE, self.uuid,
                                {'task_state': consts.CONTAINER_DELETING})
         self._refused(exception.MoveHostNotFenced)
+
+
+class TestOneThatWasBeingCreated(_Base):
+
+    def _creating(self, **member):
+        dbapi.update_container(
+            self.context, consts.TYPE_CAPSULE, self.uuid,
+            {'status': consts.CREATING,
+             'task_state': consts.CONTAINER_CREATING})
+        if member:
+            dbapi.update_container(
+                self.context, consts.TYPE_CAPSULE_CONTAINER,
+                self.member['uuid'], member)
+
+    def test_it_is_not_made_elsewhere_and_ends_as_what_never_started(self):
+        self._off()
+        self._creating(started_at=None)
+        self._volume(connection_info='{"data": {}}')
+
+        move = self.mover.take(self.context, self._capsule())
+
+        self.assertEqual('abandoned', move['status'])
+        self.assertEqual('move.was-being-created', move['reason'])
+        capsule = self._capsule()
+        self.assertEqual(consts.ERROR, capsule.status)
+        self.assertEqual(reasons.SANDBOX_NOT_STARTED, capsule.status_reason)
+        self.assertIsNone(capsule.container_id)
+        self.api._schedule_container.assert_not_called()
+        self.api.rpcapi.capsule_move.assert_not_called()
+        # What it held is let go before it says it holds nothing.
+        self.cinder.release_from_a_host_that_is_off.assert_called_once()
+        self.placement.delete_allocation_for_container.assert_called_once()
+        # And the host still has it to clean.
+        self.assertEqual({OFF: 1},
+                         dbapi.moves_to_clean(self.context, [OFF]))
+
+    def test_one_of_whose_members_ran_is_not_said_never_to_have(self):
+        self._off()
+        self._creating(started_at=timeutils.utcnow())
+
+        self.mover.take(self.context, self._capsule())
+
+        self.assertEqual(reasons.NOT_MOVED, self._capsule().status_reason)
+
+    def test_asked_again_it_is_one_that_ended(self):
+        self._off()
+        self._creating(started_at=None)
+        self.mover.take(self.context, self._capsule())
+
+        self.assertRaises(exception.MoveOfFinished, self.mover.take,
+                          self.context, self._capsule())
+        self.assertEqual(1, len(dbapi.list_moves(self.context)))
 
 
 class TestAMoveIsGivenUp(_Base):
@@ -329,6 +388,49 @@ class TestAMoveIsGivenUp(_Base):
         self.assertEqual(consts.REBUILDING, self._capsule().status)
         self.api.rpcapi.capsule_move_abandon.assert_called_once_with(
             self.context, mock.ANY, move['uuid'])
+
+    def test_given_up_while_a_host_was_chosen_the_claim_is_given_back(self):
+        self._off()
+
+        def choose(*args):
+            # Whoever asked gave it up before the scheduler answered.
+            self.mover.give_up(self.context, self._capsule())
+            self.placement.delete_allocation_for_container.reset_mock()
+            return {'host': OTHER, 'limits': {}}
+        self.api._schedule_container.side_effect = choose
+
+        move = self.mover.take(self.context, self._capsule())
+
+        self.assertEqual('abandoned', move['status'])
+        self.placement.delete_allocation_for_container. \
+            assert_called_once_with(self.context, self.uuid)
+        self.api.rpcapi.capsule_move.assert_not_called()
+        self.assertEqual(OFF, self._capsule().host)
+
+    def test_given_up_as_it_was_handed_over_the_new_host_winds_it_up(self):
+        self._off()
+        self.mover.take(self.context, self._capsule())
+        # The move names the new host; the capsule's record not yet.
+        dbapi.update_container(self.context, consts.TYPE_CAPSULE, self.uuid,
+                               {'host': OFF})
+
+        move = self.mover.give_up(self.context, self._capsule())
+
+        self.assertEqual('abandoning', move['status'])
+        self.assertEqual(OTHER, self._capsule().host)
+        self.assertEqual(consts.REBUILDING, self._capsule().status)
+        self.api.rpcapi.capsule_move_abandon.assert_called_once()
+
+    def test_handed_over_after_it_was_given_up_nobody_is_told_to_make(self):
+        self._off()
+        move = self.mover.take(self.context, self._capsule())
+        self.api.rpcapi.capsule_move.reset_mock()
+        dbapi.update_move(self.context, move['uuid'],
+                          {'status': 'abandoning'})
+
+        self.mover._hand_over(self.context, self.uuid, move)
+
+        self.api.rpcapi.capsule_move.assert_not_called()
 
     def test_given_up_it_is_not_gone_on_with(self):
         self._off()
