@@ -1768,6 +1768,12 @@ class Manager(periodic_task.PeriodicTasks):
             self._get_driver(container).forget_volume(context, volmap)
             volmap.destroy()
             return
+        if volmap.volume_provider == 'cinder' and not volmap.connection_info:
+            # Let go of already, when its capsule was taken from a host
+            # without power and then written off: Cinder has no attachment
+            # of it, and refuses to end one.
+            volmap.destroy()
+            return
         if objects.VolumeMapping.count(
                 context, volume_id=volmap.volume_id) == 1:
             context = context.elevated()

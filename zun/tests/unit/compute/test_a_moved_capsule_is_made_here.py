@@ -99,6 +99,18 @@ class TestAMovedCapsuleIsMadeHere(base.DbTestCase):
         self.manager.capsule_move(self.context, self._capsule(),
                                   self.move['uuid'])
 
+    def test_deleted_what_a_move_let_go_of_is_not_let_go_again(self):
+        # Written off after a move: Cinder has no attachment of it left,
+        # and to end one is refused, which failed the delete.
+        self._volume(host=None, connection_info=None, auto_remove=False)
+        member = self._capsule().containers[0]
+
+        self.manager._detach_volume(self.context, member, self._mapping())
+
+        self.driver.detach_volume.assert_not_called()
+        self.assertEqual([], objects.VolumeMapping.list_by_container(
+            self.context, self.member['uuid']))
+
     def test_its_volumes_are_attached_and_then_it_is_made(self):
         self._volume()
         order = mock.Mock()
