@@ -397,8 +397,13 @@ class Manager(periodic_task.PeriodicTasks):
         local_containers, _ = self.driver.list(context)
         uuid_to_status_map = {container.uuid: container.status
                               for container in local_containers}
+        starts = (CONF.compute.start_containers_the_daemon_left and
+                  getattr(self.driver, 'daemon_starts_containers', False))
         for container in containers:
             current_status = uuid_to_status_map[container.uuid]
+            # As the records had it when the host went down: what follows
+            # may write over it what the runtime says now.
+            recorded_status = container.status
             # Volumes first: an operation _init_container resumes runs in
             # a thread of its own, on this same object, and a start must
             # find them mounted. Not for a container on its way out,
@@ -409,10 +414,49 @@ class Manager(periodic_task.PeriodicTasks):
             resumed = self._init_container(context, container)
             # The resumed operation decides the state it ends in; a
             # restore beside it would race it for the same container.
-            if CONF.compute.resume_container_state and not resumed:
+            if resumed:
+                continue
+            if starts and self._daemon_would_have_started(
+                    container, recorded_status, current_status):
+                # The daemon was told to start nothing (--restart=false),
+                # so that what is no longer this host's was removed, above,
+                # before anything ran. What is this host's is started now.
+                LOG.info('Starting container %s, as its restart policy '
+                         'has it after the host was down', container.uuid)
+                try:
+                    self.container_start(context, container)
+                except Exception:
+                    # One that does not start is its own trouble.
+                    LOG.exception('Could not start container %s again',
+                                  container.uuid)
+            elif CONF.compute.resume_container_state:
                 self.restore_running_container(context,
                                                container,
                                                current_status)
+
+    @staticmethod
+    def _daemon_would_have_started(container, recorded_status,
+                                   current_status):
+        """Whether dockerd, starting, would have started this container.
+
+        `always` whatever it was before. `unless-stopped` and `on-failure`
+        if it was running when the host went down: the first was then not
+        stopped by its owner, and for the second a host going down under
+        it is a failure, as the exit code dockerd finds (255) says too.
+        Without a policy dockerd leaves it stopped, and so is it here.
+        """
+        if current_status != consts.STOPPED:
+            # Running already, or never made, or unknown to the runtime.
+            return False
+        if (container.task_state or
+                recorded_status not in (consts.RUNNING, consts.STOPPED)):
+            return False
+        name = (container.restart_policy or {}).get('Name') or 'no'
+        if name == 'always':
+            return True
+        if name in ('unless-stopped', 'on-failure'):
+            return recorded_status == consts.RUNNING
+        return False
 
     @staticmethod
     def _being_deleted(container):

@@ -1937,3 +1937,15 @@ Zun→Kata direct-volume 通道,见 DESIGN §8.2 P3)。
 - 标签是查出一页后再筛的(与容器列表一样),所以一页可能不满 `limit` 而仍有 `next`:翻页以有没有 `next` 为准。`labels` 不能与 `fields=` 同用(400),`host` 可以。
 - 1.82 及以前的调用方行为不变(两个参数照旧被忽略)。
 - 只读,不涉及搬迁。测试:`zun/tests/unit/api/controllers/v1/test_capsules_of_a_host.py`。
+
+### 2026-12-30 主机回来后由 zun-compute 拉起 Docker 容器(`start_containers_the_daemon_left`)
+
+dockerd 一启动就按重启策略把容器拉起来,早于 zun-compute 核对记录:主机断电期间已搬到别处的容器会在两台主机上同时运行。做法(主机故障迁移设计 §5.9 做法 D,用户 12-30 批准):
+
+- dockerd 用 `--restart=false` 启动(29.8.2 仍接受,提示已弃用;实测带上后一个都不拉起)。它只关掉"dockerd 启动时自动拉起",运行中容器退出后的自动重启不受影响。
+- `[compute] start_containers_the_daemon_left = true`(默认 false):zun-compute 启动时,先做启动清理(删掉记录不在本机的),再把 dockerd 本来会拉起的拉起来——`always` 一律拉起;`unless-stopped`、`on-failure` 只在主机宕掉前记录为 Running 时拉起;没有策略的不拉起。只对 Docker 驱动生效(驱动属性 `daemon_starts_containers`)。
+- 两个要一起开:只开 dockerd 的参数,主机重启后容器没人拉起;只开 Zun 的开关没有坏处(容器已在运行就不动)。
+- 局限:只重启 dockerd、不重启 zun-compute,且没开 live-restore 时,容器会停着直到 zun-compute 重启。开了 live-restore 则容器不受 dockerd 重启影响。
+- 配套:kuryr-libnetwork `c7360d3`(fivetime/2026.2)——dockerd 启动时会对每个已死容器向 Kuryr 释放地址(实测),Kuryr 原来不看端口绑在哪台主机就解绑或删除;现在端口绑在别的主机时不动。
+- 测试床实测(node-06,模拟重启):搬走的容器在启动清理里被删、没有运行过,端口仍绑在新主机;always、unless-stopped 的由 Zun 拉起;无策略的保持 Stopped。没有真断电测试,未上 tk-001-002。
+- 测试:`zun/tests/unit/compute/test_started_again_after_the_host.py`。

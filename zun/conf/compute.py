@@ -22,6 +22,20 @@ compute_opts = [
         help='restart the containers which are running '
              'before the host reboots.'),
     cfg.BoolOpt(
+        'start_containers_the_daemon_left',
+        default=False,
+        help='When this service starts, start the containers of this host '
+             'that dockerd would have started by their restart policies. '
+             'For a dockerd run with --restart=false, which starts none: '
+             'dockerd starts them the moment it is up, before this service '
+             'has removed those the records no longer put on this host, so '
+             'one moved to another host while this one was down would run '
+             'on both. With it the order is: remove what is not held here, '
+             'then start what is. Leave it off where dockerd starts them '
+             'itself. A dockerd restarted alone, without live-restore, '
+             'starts none either, and they stay stopped until this service '
+             'is restarted.'),
+    cfg.BoolOpt(
         'remount_container_volume',
         default=True,
         help='remount the volumes of the containers when zun-compute '

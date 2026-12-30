@@ -395,6 +395,9 @@ class DockerDriver(driver.BaseDriver, driver.ContainerDriver,
     # The VM of a stopped container is gone, and its volumes' devices
     # with it.
     releases_volumes_of_stopped = True
+    # dockerd starts containers by their restart policies when it starts,
+    # unless told not to (--restart=false): then whoever told it does.
+    daemon_starts_containers = True
 
     def __init__(self):
         super(DockerDriver, self).__init__()
