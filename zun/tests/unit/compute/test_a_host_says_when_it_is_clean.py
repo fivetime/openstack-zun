@@ -22,6 +22,7 @@ moved from it is still on it (moves_to_clean 0).
 
 from unittest import mock
 
+from oslo_db import exception as db_exc
 from oslo_utils import uuidutils
 
 from zun.common import exception
@@ -131,7 +132,8 @@ class TestWhatTheRecordsKeep(db_base.DbTestCase):
 
     def test_an_object_has_one_move_under_way(self):
         _move(resource='r', under_way='r')
-        self.assertRaises(Exception, _move, resource='r', under_way='r')
+        self.assertRaises(db_exc.DBDuplicateEntry, _move, resource='r',
+                          under_way='r')
 
     def test_it_is_let_back_when_all_three_hold(self):
         ref = self._ref()
