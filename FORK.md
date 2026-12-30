@@ -1893,7 +1893,13 @@ Zun→Kata direct-volume 通道,见 DESIGN §8.2 P3)。
 - 需要迁移 `d2f6a9c4e8b1`。zun-compute 全部升级前,旧版的心跳不会结束 `DOWN`。
 - 只读:删除和调度的行为都没有变。
 
-### 2026-12-29 节点上的计量记录(推拉分离);胶囊列表的 all_projects 要过策略
+### 2026-12-30 列表只取几列(1.82 `fields`):给"列出全部来对账"的调用方
+
+`GET /v1/containers` 和 `GET /v1/capsules` 加 `fields=`(可选 uuid、name、host、status、task_state、project_id、user_id、created_at、updated_at;uuid 总在)。带了它,每条只返回这几项,数据库也只读这几列:一页一次查询,不建对象,不查胶囊里的容器,不查主机状态。翻页、排序、all_projects、按列过滤照旧;与 `labels`、`size` 一起用返回 400;1.82 以下的调用方行为不变。
+
+为什么:对账(Ceilometer 每小时一次)要列出全部容器和胶囊只为知道"还在不在"。完整列表每条都是整行加展开,胶囊每个还要再查两次它的容器。本机实测一页 1000 条(sqlite,只看相对量):胶囊完整 2002 次查询、4.9 MB、11.2 秒;带 fields 1 次查询、90 KB、0.016 秒。容器完整 2 次查询、1.9 MB、2.4 秒;带 fields 1 次、90 KB、0.024 秒。
+
+## 2026-12-29 节点上的计量记录(推拉分离);胶囊列表的 all_projects 要过策略
 
 - **为什么**:定时采样原来是 Ceilometer → Zun API → zun-compute,事件也由 zun-compute 发,所以 zun-compute 一停,那台节点的推和拉同时停。Nova 的做法是 nova-compute 把实例的归属和规格写进 hypervisor 的域定义,节点上的 ceilometer-compute 只读本机(`instance_discovery_method=libvirt_metadata`)。这里照做。
 - **做法**:`[metering] record_dir`(默认空=不写)。部署里设成主机 `/run` 下的目录(重启即清空:重启后文件是重启前的,对象可能已被搬走,要等核对后才可信)。设了以后 zun-compute 给本机每个容器和胶囊写一个 `<uuid>.json`,内容与 `GET /v1/hosts/{host}/stats` 的条目逐字段相同(同一个 `Manager._describe`),没有读数,另加 `schema`、`recorded_at`(内容上次变化的时间,没变不重写)。`_node.json` 记本机名、最近一次与数据库核对完成的时间和周期。目录 0755、文件 0644;写临时文件、fsync、再 rename。

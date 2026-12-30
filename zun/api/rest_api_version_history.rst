@@ -755,3 +755,15 @@ user documentation.
 
   ``GET /v1/services`` has ``fenced``, whether the node was forced down and is
   silent since, and ``fenced_at``, since when.
+
+1.82
+----
+
+  ``GET /v1/containers`` and ``GET /v1/capsules`` take ``fields``, a list
+  separated by commas of ``uuid``, ``name``, ``host``, ``status``,
+  ``task_state``, ``project_id``, ``user_id``, ``created_at`` and
+  ``updated_at``. Each entry of the answer then has those and ``uuid`` and
+  nothing else, and nothing else is read: one query for a page, and none for
+  the containers of a capsule. For a caller that lists everything to learn
+  what exists. Paging, order, ``all_projects`` and the filters that are
+  columns work as without it; ``labels`` and ``size`` are refused with it.

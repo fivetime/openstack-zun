@@ -249,6 +249,25 @@ class Connection(object):
                                          sort_key, sort_dir, query)
             return self._filter_by_labels(containers, labels)
 
+    def list_container_fields(self, context, container_type, fields,
+                              filters=None, limit=None, marker=None,
+                              sort_key=None, sort_dir=None):
+        """The named columns of matching containers, as dicts.
+
+        Those columns and no others are read, and nothing is loaded
+        beside the row: a listing of everything there is costs one query
+        a page however many there are.
+        """
+        columns = [getattr(models.Container, name) for name in fields]
+        with _session_for_read() as session:
+            query = session.query(*columns)
+            query = self._add_project_filters(context, query)
+            query = self._add_container_type_filter(container_type, query)
+            query = self._add_containers_filters(query, filters)
+            rows = _paginate_query(models.Container, limit, marker,
+                                   sort_key, sort_dir, query)
+            return [dict(zip(fields, row)) for row in rows]
+
     def _validate_unique_container_name(self, context, name):
         with _session_for_read() as session:
             if not CONF.compute.unique_container_name_scope:

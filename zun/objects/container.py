@@ -267,6 +267,19 @@ class ContainerBase(base.ZunPersistentObject, base.ZunObject):
             sort_key=sort_key, sort_dir=sort_dir, filters=filters)
         return cls._from_db_object_list(db_containers, cls, context)
 
+    @classmethod
+    def list_fields(cls, context, fields, limit=None, marker=None,
+                    sort_key=None, sort_dir=None, filters=None):
+        """The named columns of each, as dicts, and nothing else read.
+
+        For one who lists everything to learn what exists: no object is
+        made of a row, and nothing beside the row is looked up.
+        """
+        return dbapi.list_container_fields(
+            context, cls.container_type, fields, filters=filters,
+            limit=limit, marker=marker, sort_key=sort_key,
+            sort_dir=sort_dir)
+
     @base.remotable_classmethod
     def list_by_host(cls, context, host):
         """Return a list of Container objects by host.

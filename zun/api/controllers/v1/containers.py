@@ -460,6 +460,9 @@ class ContainersController(base.Controller):
         resource_url = kwargs.pop('resource_url', None)
         expand = kwargs.pop('expand', None)
         wants_size = _wants_size(kwargs)
+        fields = api_utils.listing_fields(kwargs)
+        if fields:
+            asked['fields'] = ','.join(fields)
 
         container_allowed_filters = ['name', 'image', 'project_id', 'user_id',
                                      'memory', 'host', 'task_state', 'status',
@@ -488,6 +491,20 @@ class ContainersController(base.Controller):
             msg = _("Unknown parameters: %s") % ", ".join(unknown_params)
             raise exception.InvalidValue(msg)
 
+        if fields:
+            if wants_size or 'labels' in filters:
+                # Both need more of each row than was asked for.
+                raise exception.InvalidValue(_(
+                    "fields cannot be asked for together with labels "
+                    "or size"))
+            listed = ContainerCollection()
+            listed.containers = api_utils.list_fields(
+                objects.Container, context, fields, limit, marker_obj,
+                sort_key, sort_dir, filters=filters)
+            listed.next = listed.get_next(limit, url=resource_url,
+                                          sort_key=sort_key,
+                                          sort_dir=sort_dir, **asked)
+            return listed
         containers = objects.Container.list(context,
                                             limit,
                                             marker_obj,

@@ -38,6 +38,19 @@ def _get_dbdriver_instance():
 
 
 @profiler.trace("db")
+def list_container_fields(context, container_type, fields, filters=None,
+                          limit=None, marker=None, sort_key=None,
+                          sort_dir=None):
+    """The named columns of matching containers, as a list of dicts.
+
+    Only those columns are read. Otherwise as list_containers.
+    """
+    return _get_dbdriver_instance().list_container_fields(
+        context, container_type, fields, filters, limit, marker, sort_key,
+        sort_dir)
+
+
+@profiler.trace("db")
 def list_containers(context, container_type, filters=None, limit=None,
                     marker=None, sort_key=None, sort_dir=None):
     """List matching containers.

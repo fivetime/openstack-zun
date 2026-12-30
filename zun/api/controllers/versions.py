@@ -199,6 +199,8 @@ REST_API_VERSION_HISTORY = """REST API Version History:
              reading it. An archive too large to be answered is a 413.
     * 1.81 - Add host_status to containers and capsules, and fenced and
              fenced_at to services.
+    * 1.82 - Add fields to the listings of containers and capsules: the
+             columns asked for, read alone.
 
     ⚠️ The fields this fork adds are served to every caller rather than
     gated on the requested version: a client asking for 1.40 still receives
@@ -211,7 +213,7 @@ REST_API_VERSION_HISTORY = """REST API Version History:
 """
 
 BASE_VER = '1.1'
-CURRENT_MAX_VER = '1.81'
+CURRENT_MAX_VER = '1.82'
 
 
 class Version(object):

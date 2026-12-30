@@ -229,6 +229,19 @@ class CapsuleController(base.Controller):
         if marker:
             marker_obj = objects.Capsule.get_by_uuid(context,
                                                      marker)
+        fields = api_utils.listing_fields(kwargs)
+        if fields:
+            # The rows alone: not a capsule's containers, a query each.
+            listed = CapsuleCollection()
+            listed.capsules = api_utils.list_fields(
+                objects.Capsule, context, fields, limit, marker_obj,
+                sort_key, sort_dir)
+            listed.next = listed.get_next(
+                limit, url=resource_url, sort_key=sort_key,
+                sort_dir=sort_dir, fields=','.join(fields),
+                **{key: kwargs[key] for key in ('all_projects',)
+                   if key in kwargs})
+            return listed
         capsules = objects.Capsule.list(context,
                                         limit,
                                         marker_obj,

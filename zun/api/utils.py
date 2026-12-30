@@ -122,6 +122,50 @@ def version_check(action, version):
                                               min_version=min_version)
 
 
+#: What a listing can be asked for alone: columns of the row itself.
+LISTABLE = ('uuid', 'name', 'host', 'status', 'task_state', 'project_id',
+            'user_id', 'created_at', 'updated_at')
+
+#: The version `fields` is known from.
+_FIELDS_SINCE = '1.82'
+
+
+def listing_fields(kwargs):
+    """The columns a listing is asked for alone, or None for all of it.
+
+    Taken out of `kwargs`. One who lists everything to learn what exists
+    wants a few things of each, and is not made to pay for the rest. The
+    uuid is always among them: the next page is asked for by it. A caller
+    of before 1.82 is answered as it was, by whatever the listing does
+    with a parameter it does not know.
+    """
+    if 'fields' not in kwargs or pecan.request.version < versions.Version(
+            '', '', '', _FIELDS_SINCE):
+        return None
+    asked = [name.strip() for name in str(kwargs.pop('fields')).split(',')]
+    unknown = sorted(set(asked) - set(LISTABLE))
+    if unknown:
+        raise exception.InvalidValue(_(
+            "fields can be any of %(known)s, not %(unknown)s") % {
+                'known': ', '.join(LISTABLE),
+                'unknown': ', '.join(repr(name) for name in unknown)})
+    return ['uuid'] + [name for name in dict.fromkeys(asked)
+                       if name != 'uuid']
+
+
+def list_fields(cls, context, fields, limit, marker, sort_key, sort_dir,
+                filters=None):
+    """A page of `cls` as dicts of `fields`, ready to be sent."""
+    rows = cls.list_fields(context, fields, limit=limit, marker=marker,
+                           sort_key=sort_key, sort_dir=sort_dir,
+                           filters=filters)
+    for row in rows:
+        for name in ('created_at', 'updated_at'):
+            if row.get(name) is not None:
+                row[name] = row[name].isoformat()
+    return rows
+
+
 def exec_reply(result):
     """Say in headers what an exec's output lost, for every version.
 
