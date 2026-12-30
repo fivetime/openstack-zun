@@ -38,6 +38,16 @@ def _get_dbdriver_instance():
 
 
 @profiler.trace("db")
+def hosts_of_containers(context, uuids):
+    """The host each of these is recorded on, by uuid, whatever its kind.
+
+    A uuid with no row is not in the answer; one recorded on no host is
+    there with None.
+    """
+    return _get_dbdriver_instance().hosts_of_containers(context, uuids)
+
+
+@profiler.trace("db")
 def list_container_fields(context, container_type, fields, filters=None,
                           limit=None, marker=None, sort_key=None,
                           sort_dir=None):

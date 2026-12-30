@@ -268,6 +268,25 @@ class Connection(object):
                                    sort_key, sort_dir, query)
             return [dict(zip(fields, row)) for row in rows]
 
+    def hosts_of_containers(self, context, uuids, chunk=500):
+        """{uuid: host} of the rows there are among these uuids.
+
+        Of every project and every kind -- a capsule, a container, a
+        member of a capsule -- because it is asked by a node about what
+        its runtime holds, and that is all of them. Only these rows are
+        read, however many others there are.
+        """
+        uuids = sorted(set(uuids))
+        found = {}
+        with _session_for_read() as session:
+            for start in range(0, len(uuids), chunk):
+                rows = session.query(
+                    models.Container.uuid, models.Container.host).filter(
+                        models.Container.uuid.in_(
+                            uuids[start:start + chunk]))
+                found.update({uuid: host for uuid, host in rows})
+        return found
+
     def _validate_unique_container_name(self, context, name):
         with _session_for_read() as session:
             if not CONF.compute.unique_container_name_scope:

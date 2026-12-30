@@ -182,6 +182,19 @@ Possible values:
              'host_shared_with_nova is set: nova\'s allocations sit on the '
              'same resource provider.'),
     cfg.StrOpt(
+        'identity_file',
+        default='$state_path/compute_id',
+        help='Where this machine keeps the uuid of its compute node record, '
+             'written the first time the service starts with such a record '
+             'and compared at every start after. When they differ -- the '
+             'host name changed, another machine took it, or the service '
+             'was pointed at the database of another cloud -- the service '
+             'does not start, because at start it removes from the runtime '
+             'what the records do not put on this host, and the wrong '
+             'records would have it remove everything. The file must '
+             'outlive the service and its container: put it on the host\'s '
+             'own disk. Empty to keep no file and compare nothing.'),
+    cfg.StrOpt(
         'reclaim_orphan_containers',
         default='all',
         choices=['off', 'docker_only', 'all'],
@@ -196,7 +209,12 @@ Possible values:
              'against the pods that own them, and a sandbox whose row is '
              'gone is invisible to it -- the two cannot race for the same '
              'sandbox, because one works on rows and the other on their '
-             'absence.'),
+             'absence. On both paths, what the records put on another host '
+             'or on none goes as what has no record does. The sweep also '
+             'runs once when the service starts, before it restores '
+             'anything and before it takes a request, and then without the '
+             'minimum age: nothing can be in the making on a host whose '
+             'service is not up.'),
     cfg.IntOpt(
         'reclaim_orphan_containers_interval',
         default=600,

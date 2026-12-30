@@ -444,6 +444,16 @@ class ContainerHostNotUp(ZunException):
     message = _("Container %(container)s host %(host)s is not up.")
 
 
+class HostIdentityMismatch(ZunException):
+    message = _("This machine is not the compute node the records know as "
+                "%(host)s: %(path)s says %(kept)s, the records say "
+                "%(recorded)s. The host name changed, another machine took "
+                "it, or this is another cloud's database. Nothing was "
+                "removed and the service does not start. If the records "
+                "are right and this machine is to start afresh under this "
+                "name, remove the file.")
+
+
 class ComputeNodeNotFound(HTTPNotFound):
     message = _("Compute node %(compute_node)s could not be found.")
 

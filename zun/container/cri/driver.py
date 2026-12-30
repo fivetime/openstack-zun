@@ -3569,14 +3569,20 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
         return exit_code == 0
 
     def reap_orphans(self, context, min_age, dry_run=False):
-        """Reap sandboxes we labelled whose owner row is gone.
+        """Reap sandboxes we labelled that the records do not put here.
 
         ⚠️ The real authority on this path is Kubernetes, and it is not
         reachable from here -- kubezun holds that answer and sweeps against
         it. What is reachable is the owner label this driver stamps on every
         sandbox it creates, plus the rows that made them. A sandbox carrying
-        our label whose row no longer exists is ours to remove; anything
-        without the label belongs to the kubelet and is never touched.
+        our label whose row no longer exists is ours to remove, and so is
+        one whose row names another host or none: its owner was started
+        again elsewhere while this host was away, and what is left here is
+        a copy nothing will ever ask after. Anything without the label
+        belongs to the kubelet and is never touched.
+
+        Only the rows of the sandboxes found here are read. If they cannot
+        be read this raises, and nothing is removed.
 
         Because the two sweeps can overlap, this one is off unless an
         operator turns it on ([compute] reclaim_orphan_containers = all).
@@ -3602,14 +3608,11 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
             obj.owner_uuid = owner
             sandboxes.append(obj)
 
-        known = set()
-        for row in objects.Capsule.list(context):
-            known.add(row.uuid)
-        for row in objects.Container.list(context):
-            known.add(row.uuid)
+        here = orphan.held_here(
+            context, [obj.owner_uuid for obj in sandboxes], CONF.host)
 
         def is_claimed(obj):
-            return obj.owner_uuid in known
+            return obj.owner_uuid in here
 
         def remove(obj):
             self.runtime_stub.RemovePodSandbox(

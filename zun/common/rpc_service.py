@@ -63,6 +63,12 @@ class Service(service.Service):
         profiler.setup(binary, CONF.host)
 
     def start(self):
+        admin = context.get_admin_context(all_projects=True)
+        for endpoint in self.endpoints:
+            # Before the first heartbeat: a machine the records are not
+            # about must not be seen to be up under their name.
+            if hasattr(endpoint, 'know_this_host'):
+                endpoint.know_this_host(admin)
         servicegroup.setup(CONF, self.binary, self.tg)
         for endpoint in self.endpoints:
             if hasattr(endpoint, 'init_containers'):

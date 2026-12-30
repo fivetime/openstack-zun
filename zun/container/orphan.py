@@ -33,6 +33,8 @@ what was removed.
 
 from oslo_log import log as logging
 
+from zun.db import api as dbapi
+
 LOG = logging.getLogger(__name__)
 
 
@@ -46,6 +48,26 @@ class RuntimeObject(object):
 
     def __repr__(self):
         return '<RuntimeObject %s age=%ss>' % (self.ident, self.age_seconds)
+
+
+def held_here(context, uuids, host):
+    """Which of these the records say this host holds.
+
+    The rest have no row, or a row that names another host or none: what
+    a host is left with when a container was removed while it was away,
+    or was started again elsewhere after the host was given up. Asked for
+    these uuids alone, so that a node pays for what it holds and not for
+    what the cloud does.
+
+    Raises when the records cannot be read. That is never an answer of
+    "nothing is held here".
+    """
+    uuids = set(uuids)
+    if not uuids:
+        return set()
+    hosts = dbapi.hosts_of_containers(context, uuids)
+    return set(uuid for uuid in uuids
+               if uuid in hosts and hosts[uuid] == host)
 
 
 def sweep(namespace, inventory, is_claimed, remove, min_age,
@@ -63,7 +85,9 @@ def sweep(namespace, inventory, is_claimed, remove, min_age,
     :param min_age: seconds an object must have existed before it may be
         called an orphan. Below it, a create in flight and a leak look
         exactly alike, and guessing wrong destroys a container somebody is
-        still waiting for.
+        still waiting for. 0 where no create can be in flight -- a service
+        starting, before it takes its first request -- and then an object
+        whose age cannot be told goes as well.
     :param dry_run: log what would go, remove nothing.
     :returns: (reaped, skipped_young, failed)
     """
@@ -81,7 +105,8 @@ def sweep(namespace, inventory, is_claimed, remove, min_age,
             failed += 1
             continue
 
-        if obj.age_seconds is None or obj.age_seconds < min_age:
+        if min_age and (obj.age_seconds is None or
+                        obj.age_seconds < min_age):
             LOG.debug('[%(ns)s] %(id)s is unclaimed but only %(age)ss old, '
                       'leaving it', {'ns': namespace, 'id': obj.label,
                                      'age': obj.age_seconds})

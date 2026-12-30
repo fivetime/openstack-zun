@@ -975,7 +975,64 @@ class DockerDriver(driver.BaseDriver, driver.ContainerDriver,
         The authority here is dockerd: an id it cannot inspect belongs to no
         container of ours. Only the moby namespace is looked at; k8s.io is
         the kubelet's and none of our business.
+
+        And then the other way about: what dockerd does know, under a name
+        this driver gave, that the records do not put on this host.
         """
+        disowned = self._reap_what_dockerd_disowns(
+            # dockerd answers before it has every container back after a
+            # restart of its own; that it does not know one yet is not to
+            # be believed of anything young, even with nothing in flight.
+            min_age or CONF.compute.reclaim_orphan_containers_min_age,
+            dry_run)
+        unrecorded = self._reap_what_no_record_puts_here(
+            context, min_age, dry_run)
+        return tuple(a + b for a, b in zip(disowned, unrecorded))
+
+    def _reap_what_no_record_puts_here(self, context, min_age, dry_run):
+        """Remove dockerd's containers of ours that are not this host's.
+
+        dockerd keeps a container until it is told to remove it, and with
+        a restart policy starts it again whenever dockerd itself starts.
+        One whose row went while this host was away -- removed by its
+        owner, or started again on another host -- is told nothing, and
+        stays: running, holding memory, unknown to the scheduler and to
+        the quota. Nothing else removes it; the other half of this sweep
+        looks only for what dockerd does not know.
+
+        Ours means named as this driver names them. Removed from dockerd
+        alone: the ports and the volumes are the row's, wherever it is
+        now, and are not touched from here.
+        """
+        with docker_utils.docker_client() as docker:
+            listed = docker.list_containers()
+        found = []
+        now = time.time()
+        for item in listed:
+            uuids = self._get_container_uuids([item])
+            if not uuids:
+                continue
+            created = item.get('Created')
+            obj = orphan.RuntimeObject(
+                item['Id'], now - created if created else None,
+                label=uuids[0])
+            obj.owner_uuid = uuids[0]
+            found.append(obj)
+
+        here = orphan.held_here(
+            context, [obj.owner_uuid for obj in found], CONF.host)
+
+        def is_claimed(obj):
+            return obj.owner_uuid in here
+
+        def remove(obj):
+            with docker_utils.docker_client() as docker:
+                docker.remove_container(obj.ident, force=True)
+
+        return orphan.sweep('docker', found, is_claimed, remove, min_age,
+                            dry_run=dry_run)
+
+    def _reap_what_dockerd_disowns(self, min_age, dry_run):
         objects_ = []
         try:
             out, _err = utils.execute(

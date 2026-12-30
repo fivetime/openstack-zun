@@ -41,6 +41,7 @@ from zun.common.utils import wrap_container_event
 from zun.common.utils import wrap_exception
 from zun.compute import compute_node_tracker
 from zun.compute import container_actions
+from zun.compute import identity
 from zun.compute import in_parts
 from zun.compute import node_files
 from zun.compute import notifications
@@ -188,6 +189,7 @@ class Manager(periodic_task.PeriodicTasks):
         self._collecting_lock = threading.Lock()
         self._long_answers = in_parts.Held()
         self._records = records.for_host(self.host)
+        self._identity_kept = False
         if self._records is not None:
             container_objects.watch('metering', self._keep_record)
 
@@ -330,8 +332,17 @@ class Manager(periodic_task.PeriodicTasks):
             context, capsule, reasons.for_tenant(error, reasons.NOT_CREATED),
             unset_host=True)
 
+    def know_this_host(self, context):
+        """Refuse to start on records that are about another machine."""
+        identity.check(context, self.host)
+
     def init_containers(self, context):
         try:
+            # First, and before the caller listens for requests: what is
+            # restored below is what the records put here, and what they
+            # do not put here must not be running beside it, nor be
+            # started by anything that follows.
+            self._reap_what_is_not_held_here(context, at_start=True)
             self._init_containers(context)
         finally:
             # After the records were reconciled with what is here, and
@@ -3031,6 +3042,13 @@ class Manager(periodic_task.PeriodicTasks):
     def inventory_host(self, context):
         rt = self._get_resource_tracker()
         rt.update_available_resources(context)
+        if not self._identity_kept:
+            # The very first start made the record just now.
+            try:
+                self._identity_kept = identity.remember(context, self.host)
+            except Exception as e:
+                LOG.warning('Could not keep which compute node this '
+                            'machine is: %s', e)
 
     def _get_cpuset_limits(self, compute_node, container):
         for numa_node in compute_node.numa_topology.nodes:
@@ -3427,6 +3445,16 @@ class Manager(periodic_task.PeriodicTasks):
         authority -- dockerd on one path, the owner label and its rows on the
         other -- because only that differs.
         """
+        self._reap_what_is_not_held_here(ctx)
+
+    def _reap_what_is_not_held_here(self, ctx, at_start=False):
+        """One round of the sweep; at start, with no minimum age.
+
+        Never raises. At start a round that failed leaves what it would
+        have removed, loudly, and the periodic rounds come back to it:
+        a host kept from starting by one sandbox that will not go would
+        leave everything else it holds unattended.
+        """
         mode = CONF.compute.reclaim_orphan_containers
         if mode == 'off':
             return
@@ -3435,17 +3463,24 @@ class Manager(periodic_task.PeriodicTasks):
         if self.capsule_driver is not self.driver:
             drivers.append(self.capsule_driver)
 
+        min_age = (0 if at_start
+                   else CONF.compute.reclaim_orphan_containers_min_age)
+        log = LOG.error if at_start else LOG.warning
         for drv in drivers:
             if mode == 'docker_only' and type(drv).__name__ != 'DockerDriver':
                 continue
             try:
-                drv.reap_orphans(
-                    ctx, CONF.compute.reclaim_orphan_containers_min_age,
+                _reaped, _young, failed = drv.reap_orphans(
+                    ctx, min_age,
                     dry_run=CONF.compute.reclaim_orphan_containers_dry_run)
+                if failed and at_start:
+                    log('%(n)s runtime object(s) on %(drv)s that are not '
+                        'this host\'s could not be removed at start; the '
+                        'periodic sweep will try again',
+                        {'n': failed, 'drv': type(drv).__name__})
             except Exception as e:
-                LOG.warning('Orphan container sweep failed on %(drv)s: '
-                            '%(err)s',
-                            {'drv': type(drv).__name__, 'err': e})
+                log('Orphan container sweep failed on %(drv)s: %(err)s',
+                    {'drv': type(drv).__name__, 'err': e})
 
     def _keep_record(self, what, obj):
         """Write down, for a collector on the node, what was just saved.
