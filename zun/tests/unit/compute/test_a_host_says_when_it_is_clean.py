@@ -83,6 +83,18 @@ class TestWhatTheRecordsKeep(db_base.DbTestCase):
         self.assertTrue(again.fenced)
         self.assertFalse(again.cleaned)
 
+    def test_taken_out_again_while_silent_the_wait_does_not_start_anew(self):
+        # Through the object, as the API does it: said every few seconds
+        # by one who watches, the time a move waits for would never pass.
+        self._ref().update(self.context, {'forced_down': True})
+        since = self._ref().fenced_at
+
+        with mock.patch.object(sqlalchemy_api, '_db_utcnow') as now:
+            self._ref().update(self.context, {'forced_down': True})
+
+        now.assert_not_called()
+        self.assertEqual(since, self._ref().fenced_at)
+
     def test_the_first_heartbeat_of_a_start_says_both_at_once(self):
         ref = self._ref()
         ref.update(self.context, {'forced_down': True})

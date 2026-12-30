@@ -1961,7 +1961,7 @@ dockerd 一启动就按重启策略把容器拉起来,早于 zun-compute 核对�
 实现:
 
 - 数据库迁移 `e3a7b5c9d1f2`:`zun_service.cleaned`(默认假),新表 `container_move`(搬迁记录;`under_way` 列唯一,保证同一对象同时只有一条未结束的搬迁)。**上线要先跑 db sync。**
-- `cleaned` 什么时候变:设 `forced_down` 为真时置假(已经为真时再设也一样,并重新记 `fenced_at`——以前重复设置根本不写库);zun-compute 每次启动的第一次心跳和"置假"在同一次更新里写;清理一轮**全部删净**后置真(启动那一轮和以后的周期轮都算)。有删不掉的、读不到数据库、只演练(`dry_run`)、关掉、或 `docker_only` 而本机还有别的驱动没看,都不置真。
+- `cleaned` 什么时候变:设 `forced_down` 为真时置假(已经为真时再设也一样)。`fenced_at` 只在为空时才记:仍是 `fenced` 时再设不重新计时,主机回来过(心跳清空了它)之后再设才重新记——以前对象层在值没变时根本不写库,这种"回来过又失联"的重设不会生效;zun-compute 每次启动的第一次心跳和"置假"在同一次更新里写;清理一轮**全部删净**后置真(启动那一轮和以后的周期轮都算)。有删不掉的、读不到数据库、只演练(`dry_run`)、关掉、或 `docker_only` 而本机还有别的驱动没看,都不置真。
 - 启动顺序改为:核对本机身份 → **同步写第一次心跳(写不成每 5 秒重试,期间什么都不启动)** → 启动清理 → 恢复/拉起容器 → 监听 RPC。以前第一次心跳是定时任务,和清理谁先谁后没有保证。
 - `PUT /v1/services/force_down`:`forced_down=false` 可带 `if_cleaned=true`,在同一个事务里核对三个条件,不满足返回 409、不清除。清除改由单独的策略 `zun-service:clear_forced_down`(默认管理员)把关,设置仍是 `zun-service:force_down`。
 - `GET /v1/services` 多 `cleaned`、`moves_to_clean` 两个字段(对所有版本都返回)。
