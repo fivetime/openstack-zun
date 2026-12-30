@@ -408,7 +408,7 @@ class NFS(VolumeDriver):
                 'an nfs volume names no export to mount'))
         if in_guest:
             self._refuse_unless_shares_own(context, opts.get('shareID'),
-                                           export)
+                                           export, volmap.project_id)
             return
 
         # ⚠️ Both checks refuse rather than warn, and both default to
@@ -456,8 +456,13 @@ class NFS(VolumeDriver):
                         'The NFS export could not be mounted'))
             self._apply_fs_group(opts, path)
 
-    def _refuse_unless_shares_own(self, context, share_id, export):
+    def _refuse_unless_shares_own(self, context, share_id, export,
+                                  project_id=None):
         """Refuse an export that is not one of a share the tenant has.
+
+        project_id: the project of the workload. It is not always the
+        request's: who moves a capsule off a host without power, or
+        rebuilds one, is an operator, and the share is still the tenant's.
 
         The VM mounts what it is told over a network the tenant has no say
         in. What that is comes from Manila, asked with the tenant's token,
@@ -483,7 +488,7 @@ class NFS(VolumeDriver):
         except exception.ZunException:
             LOG.exception('Could not read share %s', share_id)
             owner = None
-        if owner != context.project_id:
+        if owner is None or owner != (project_id or context.project_id):
             raise exception.VolumeNotPrepared(_(
                 'Share %s is not one of this project.') % share_id)
 

@@ -297,6 +297,7 @@ class _Base(base.TestCase):
                 read_only=False, sub_path=None, **options):
         contents = dict(options, export=export, shareID=share)
         volmap = mock.Mock(uuid=uuid, read_only=read_only,
+                           project_id=PROJECT,
                            volume_provider='nfs', sub_path=sub_path,
                            container_path='/data',
                            contents=json.dumps(contents))
