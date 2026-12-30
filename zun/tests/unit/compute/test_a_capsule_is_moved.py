@@ -607,3 +607,53 @@ class TestOneOnAHostThatIsOffIsDeleted(_Base):
 
         self.assertEqual(OFF, self._capsule().host)
         self.assertIsNone(dbapi.move_under_way(self.context, self.uuid))
+
+
+class TestAContainerOnAHostThatIsOffIsDeleted(_Base):
+    """A container of its own is deleted the same way."""
+
+    def setUp(self):
+        super().setUp()
+        patch = mock.patch.object(move_module.Mover, '_a_host_that_is_up',
+                                  return_value=OTHER)
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.one = uuidutils.generate_uuid()
+        utils.create_test_container(
+            context=self.context, uuid=self.one, name='one', host=OFF,
+            container_id='old-id', status=consts.RUNNING,
+            container_type=consts.TYPE_CONTAINER)
+
+    def _container(self):
+        return objects.Container.get_by_uuid(self.context, self.one)
+
+    def _volume_of_it(self):
+        volume = utils.create_test_volume(
+            context=self.context, uuid=uuidutils.generate_uuid(),
+            cinder_volume_id=uuidutils.generate_uuid(), host=OFF,
+            volume_provider='cinder', connection_info='{"data": {}}')
+        utils.create_test_volume_mapping(
+            context=self.context, uuid=uuidutils.generate_uuid(),
+            container_uuid=self.one, volume_id=volume['id'])
+
+    def test_its_volumes_are_let_go_and_a_host_that_is_up_deletes_it(self):
+        self._off()
+        self._volume_of_it()
+
+        self.assertTrue(self.mover.delete(self.context, self._container()))
+
+        container = self._container()
+        self.assertEqual(OTHER, container.host)
+        self.assertIsNone(container.container_id)
+        self.cinder.release_from_a_host_that_is_off.assert_called_once()
+        args = self.api.rpcapi.container_delete.call_args[0]
+        self.assertIsInstance(args[1], objects.Container)
+        # Forced: whatever state its record was left in.
+        self.assertIs(True, args[2])
+        self.assertEqual({self.one}, dbapi.taken_from(self.context, OFF))
+
+    def test_not_while_its_host_is_only_not_heard_from(self):
+        self.assertFalse(self.mover.delete(self.context, self._container()))
+
+        self.assertEqual(OFF, self._container().host)
+        self.assertEqual('old-id', self._container().container_id)

@@ -48,6 +48,7 @@ from zun.common import policy
 from zun.common import quota
 from zun.common import utils
 import zun.conf
+from zun.compute import move
 from zun.db import api as dbapi
 from zun.network import model as network_model
 from zun.network import neutron
@@ -1253,6 +1254,17 @@ class ContainersController(base.Controller):
             raise exception.InvalidValue(_('Valid force or stop values '
                                            'are: %s') % bools)
         compute_api = pecan.request.compute_api
+        if container.host and move.known_to_be_off(context, container.host):
+            # Nothing of it runs, and its host will not say so: it is not
+            # refused for the state its record was left in, which may be
+            # one it would never leave, and nothing is stopped first. A
+            # host that is up deletes what there is to delete.
+            if not move.Mover(compute_api).delete(context, container):
+                raise exception.Conflict(_(
+                    'The host of the container is not available, so it '
+                    'cannot be deleted now. Try again later.'))
+            pecan.response.status = 204
+            return
         stop_first = False
         if not force and not stop:
             utils.validate_container_state(container, 'delete')

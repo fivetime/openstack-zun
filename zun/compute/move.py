@@ -56,6 +56,12 @@ MOVE_IDLE = 60
 WAITING = ('claimed', 'releasing', 'scheduling')
 
 
+def known_to_be_off(context, host):
+    """Whether a host was forced down and silent since for long enough."""
+    silent = dbapi.host_silent_for(context, host)
+    return silent is not None and silent >= CONF.host_down_after
+
+
 class Mover(object):
 
     def __init__(self, compute_api):
@@ -176,22 +182,26 @@ class Mover(object):
         live = self._a_host_that_is_up(context, but=move['source_host'])
         if live is None:
             return False
+        kind = type(capsule)
         try:
-            self._release(context, uuid)
+            self._release(context, uuid, kind)
         except Exception as e:
-            LOG.exception('Capsule %s, on a host that is off, cannot be '
-                          'deleted yet: a volume was not let go', uuid)
+            LOG.exception('%s, on a host that is off, cannot be deleted '
+                          'yet: a volume was not let go', uuid)
             dbapi.update_move(context, move['uuid'], {'detail': _said(e)})
             return False
-        capsule = objects.Capsule.get_by_uuid(context, uuid)
-        capsule.host = live
-        capsule.task_state = consts.CONTAINER_DELETING
-        capsule.save(context)
-        LOG.info('Capsule %(uuid)s was on %(host)s, which is off: %(live)s '
-                 'deletes it (move %(move)s)',
+        taken = kind.get_by_uuid(context, uuid)
+        taken.host = live
+        taken.task_state = consts.CONTAINER_DELETING
+        taken.save(context)
+        LOG.info('%(uuid)s was on %(host)s, which is off: %(live)s deletes '
+                 'it (move %(move)s)',
                  {'uuid': uuid, 'host': move['source_host'], 'live': live,
                   'move': move['uuid']})
-        self.api.rpcapi.container_delete(context, capsule, False)
+        # Forced: it is deleted whatever state its record was left in,
+        # and nothing of it is there to be stopped first.
+        self.api.rpcapi.container_delete(
+            context, taken, not isinstance(taken, objects.Capsule))
         return True
 
     def delete_what_was_to_be(self, context):
@@ -389,17 +399,20 @@ class Mover(object):
                 delete_allocation_for_container(context, uuid)
 
     def _members(self, capsule):
+        if not isinstance(capsule, objects.Capsule):
+            # A container of its own holds its volumes itself.
+            return [capsule]
         return (list(capsule.init_containers or []) +
                 list(capsule.containers or []))
 
-    def _release(self, context, uuid):
+    def _release(self, context, uuid, kind=None):
         """Let go, in Cinder, of the volumes the old host had attached.
 
         Before another host attaches them, and not after: both attachments
         are made for the same container, and ending "its" attachment then
         would end the new one.
         """
-        capsule = objects.Capsule.get_by_uuid(context, uuid)
+        capsule = (kind or objects.Capsule).get_by_uuid(context, uuid)
         cinder = cinder_workflow.CinderWorkflow(context)
         attached = []
         for member in self._members(capsule):

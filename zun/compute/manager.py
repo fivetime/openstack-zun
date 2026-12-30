@@ -1776,6 +1776,12 @@ class Manager(periodic_task.PeriodicTasks):
             # of it, and refuses to end one.
             volmap.destroy()
             return
+        if volmap.host and volmap.host != self.host:
+            # Attached by another host, which is off, to what this host
+            # deletes for it. There is nothing of it here to take down,
+            # and what that host has of it goes when that host is back.
+            volmap.destroy()
+            return
         if objects.VolumeMapping.count(
                 context, volume_id=volmap.volume_id) == 1:
             context = context.elevated()

@@ -45,7 +45,8 @@ class TestMoves(api_base.FunctionalTest):
                                'move:get_all': '@',
                                'capsule:get': '@',
                                'capsule:get_all': '@',
-                               'capsule:delete': '@'})
+                               'capsule:delete': '@',
+                               'container:delete': '@'})
         for host in (OFF, 'node-2'):
             utils.create_test_zun_service(host=host, binary='zun-compute')
             utils.create_test_compute_node(
@@ -196,6 +197,39 @@ class TestMoves(api_base.FunctionalTest):
         self.assertEqual(409, response.status_int)
         self.assertEqual([], told)
         self.assertIn('Try again later', response.text)
+
+    def _a_container(self, status):
+        uuid = uuidutils.generate_uuid()
+        utils.create_test_container(
+            context=self.context, uuid=uuid, name='one-' + uuid[:6],
+            host=OFF, status=status, container_id='old-id',
+            container_type=consts.TYPE_CONTAINER)
+        return uuid
+
+    def test_a_container_on_a_host_known_to_be_off_is_deleted(self):
+        self._off()
+        # One that runs is not deleted without being stopped, and one being
+        # created not at all: on a host that is off neither will change.
+        for status in (consts.RUNNING, consts.CREATING):
+            uuid = self._a_container(status)
+            with mock.patch('zun.compute.rpcapi.API.container_delete') as \
+                    told, mock.patch('zun.compute.rpcapi.API.container_stop') \
+                    as stopped, mock.patch.object(
+                        move_module.Mover, '_a_host_that_is_up',
+                        return_value='node-2'):
+                response = self.delete('/v1/containers/%s' % uuid,
+                                       expect_errors=True)
+            self.assertEqual(204, response.status_int, status)
+            self.assertEqual('node-2', told.call_args[0][1].host)
+            stopped.assert_not_called()
+
+    def test_a_running_container_on_a_silent_host_is_refused_as_before(self):
+        uuid = self._a_container(consts.RUNNING)
+
+        response = self.delete('/v1/containers/%s' % uuid,
+                               expect_errors=True)
+
+        self.assertEqual(409, response.status_int)
 
     def test_given_up(self):
         self._off()

@@ -123,6 +123,23 @@ class TestAMovedCapsuleIsMadeHere(base.DbTestCase):
         self.assertIsNotNone(made_with)
         look.assert_called_once_with(made_with)
 
+    def test_what_another_host_attached_is_not_taken_down_here(self):
+        # Deleted here for a host that is off: a volume that host made on
+        # its own disk, or mounted itself, is not here to be removed.
+        volume = utils.create_test_volume(
+            context=self.context, uuid=uuidutils.generate_uuid(),
+            host='the-host-that-is-off', volume_provider='local')
+        utils.create_test_volume_mapping(
+            context=self.context, uuid=uuidutils.generate_uuid(),
+            container_uuid=self.member['uuid'], volume_id=volume['id'])
+        member = self._capsule().containers[0]
+
+        self.manager._detach_volume(self.context, member, self._mapping())
+
+        self.driver.detach_volume.assert_not_called()
+        self.assertEqual([], objects.VolumeMapping.list_by_container(
+            self.context, self.member['uuid']))
+
     def test_its_volumes_are_attached_and_then_it_is_made(self):
         self._volume()
         order = mock.Mock()
