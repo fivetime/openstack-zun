@@ -203,6 +203,9 @@ REST_API_VERSION_HISTORY = """REST API Version History:
              columns asked for, read alone.
     * 1.83 - Add host and labels to what the listing of capsules can be
              asked for, as the listing of containers already could.
+    * 1.84 - Add cleaned and moves_to_clean to services, if_cleaned to
+             force_down, and a policy of its own for taking forced_down
+             off.
 
     ⚠️ The fields this fork adds are served to every caller rather than
     gated on the requested version: a client asking for 1.40 still receives
@@ -215,7 +218,7 @@ REST_API_VERSION_HISTORY = """REST API Version History:
 """
 
 BASE_VER = '1.1'
-CURRENT_MAX_VER = '1.83'
+CURRENT_MAX_VER = '1.84'
 
 
 class Version(object):

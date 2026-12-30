@@ -62,6 +62,19 @@ rules = [
         ]
     ),
     policy.DocumentedRuleDefault(
+        name=ZUN_SERVICE % 'clear_forced_down',
+        check_str=base.RULE_ADMIN_API,
+        description='Let a service that was forced down back. Apart from '
+                    'force_down, which is then asked for setting it alone: '
+                    'who takes a host out need not be who lets it back.',
+        operations=[
+            {
+                'path': '/v1/services/force_down',
+                'method': 'PUT'
+            }
+        ]
+    ),
+    policy.DocumentedRuleDefault(
         name=ZUN_SERVICE % 'get_all',
         check_str=base.RULE_ADMIN_API,
         description='Show the status of a service.',

@@ -3524,6 +3524,15 @@ class Manager(periodic_task.PeriodicTasks):
         mode = CONF.compute.reclaim_orphan_containers
         if mode == 'off':
             return
+        try:
+            # Before the round, not after: one moved while it runs was not
+            # looked for by it.
+            moved = dbapi.moves_left_on(ctx, self.host)
+        except Exception as e:
+            LOG.warning('Could not read what was moved from this host: %s',
+                        e)
+            return
+        clean = not CONF.compute.reclaim_orphan_containers_dry_run
 
         drivers = [self.driver]
         if self.capsule_driver is not self.driver:
@@ -3534,6 +3543,8 @@ class Manager(periodic_task.PeriodicTasks):
         log = LOG.error if at_start else LOG.warning
         for drv in drivers:
             if mode == 'docker_only' and type(drv).__name__ != 'DockerDriver':
+                # Not looked at is not found clean.
+                clean = False
                 continue
             try:
                 _reaped, _young, failed = drv.reap_orphans(
@@ -3544,9 +3555,29 @@ class Manager(periodic_task.PeriodicTasks):
                         'this host\'s could not be removed at start; the '
                         'periodic sweep will try again',
                         {'n': failed, 'drv': type(drv).__name__})
+                if failed:
+                    clean = False
             except Exception as e:
+                clean = False
                 log('Orphan container sweep failed on %(drv)s: %(err)s',
                     {'drv': type(drv).__name__, 'err': e})
+        if clean:
+            self._say_clean(ctx, moved)
+
+    def _say_clean(self, ctx, moved):
+        """Tell who waits to let this host back that it holds only its own.
+
+        Said after every round that removed all it found, by every driver
+        here, for real. A round that left something, could not ask the
+        records, was a rehearsal or was switched off says nothing, and the
+        host stays as its start left it: not known to be clean.
+        """
+        try:
+            dbapi.moves_cleaned(ctx, moved)
+            dbapi.update_zun_service(self.host, 'zun-compute',
+                                     {'cleaned': True})
+        except Exception as e:
+            LOG.warning('Could not record that this host is clean: %s', e)
 
     def _keep_record(self, what, obj):
         """Write down, for a collector on the node, what was just saved.

@@ -23,7 +23,8 @@ class ZunService(base.ZunPersistentObject, base.ZunObject):
     # Version 1.1: Add update method
     # Version 1.2: Add availability_zone field
     # Version 1.3: Add fenced_at field
-    VERSION = '1.3'
+    # Version 1.4: Add cleaned field
+    VERSION = '1.4'
 
     fields = {
         'id': fields.IntegerField(),
@@ -37,6 +38,7 @@ class ZunService(base.ZunPersistentObject, base.ZunObject):
         # Written by the database with forced_down and with a heartbeat,
         # and never set from here.
         'fenced_at': fields.DateTimeField(nullable=True, tzinfo_aware=False),
+        'cleaned': fields.BooleanField(),
         'report_count': fields.IntegerField(),
         'availability_zone': fields.StringField(nullable=True),
     }
@@ -170,6 +172,17 @@ class ZunService(base.ZunPersistentObject, base.ZunObject):
         self.report_count += 1
         self.save()
 
+    def report_started(self):
+        """The first heartbeat of a start: up, and not known to be clean.
+
+        One update. Sent apart, one who waits to let the host back would
+        read the heartbeat of this start beside what the start before it
+        said of itself.
+        """
+        self.report_count += 1
+        self.cleaned = False
+        self.save()
+
     @base.remotable
     def update(self, context, kwargs):
         """Update the ZunService, then save it.
@@ -187,4 +200,11 @@ class ZunService(base.ZunPersistentObject, base.ZunObject):
             self.disabled_reason = kwargs['disabled_reason']
         if 'forced_down' in kwargs:
             self.forced_down = kwargs['forced_down']
-        self.save()
+        updates = self.obj_get_changes()
+        if 'forced_down' in kwargs:
+            # Said again is said: the database marks the moment anew.
+            updates['forced_down'] = kwargs['forced_down']
+        dbapi.update_zun_service(
+            self.host, self.binary, updates,
+            if_cleaned=bool(kwargs.get('if_cleaned')))
+        self.obj_reset_changes()

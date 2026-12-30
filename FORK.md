@@ -1949,3 +1949,21 @@ dockerd 一启动就按重启策略把容器拉起来,早于 zun-compute 核对�
 - 配套:kuryr-libnetwork `c7360d3`(fivetime/2026.2)——dockerd 启动时会对每个已死容器向 Kuryr 释放地址(实测),Kuryr 原来不看端口绑在哪台主机就解绑或删除;现在端口绑在别的主机时不动。
 - 测试床实测(node-06,模拟重启):搬走的容器在启动清理里被删、没有运行过,端口仍绑在新主机;always、unless-stopped 的由 Zun 拉起;无策略的保持 Stopped。没有真断电测试,未上 tk-001-002。
 - 测试:`zun/tests/unit/compute/test_started_again_after_the_host.py`。
+
+### 2026-12-30 主机什么时候可以放行(`cleaned`、`moves_to_clean`、`if_cleaned`,接口 1.84)
+
+被强制下线(`forced_down`)的主机重新上电后,放行方(openstack-interlock 的放行侧)要知道它可以重新接活了。三个条件,都不比较时间:
+
+- `fenced` 为假:又收到它的心跳了(1.81 已有)。
+- `cleaned` 为真:这次启动以来,它已经把记录不在本机的东西全部删掉。
+- `moves_to_clean` 为 0:从它搬走的容器和胶囊,在它上面都清干净了。
+
+实现:
+
+- 数据库迁移 `e3a7b5c9d1f2`:`zun_service.cleaned`(默认假),新表 `container_move`(搬迁记录;`under_way` 列唯一,保证同一对象同时只有一条未结束的搬迁)。**上线要先跑 db sync。**
+- `cleaned` 什么时候变:设 `forced_down` 为真时置假(已经为真时再设也一样,并重新记 `fenced_at`——以前重复设置根本不写库);zun-compute 每次启动的第一次心跳和"置假"在同一次更新里写;清理一轮**全部删净**后置真(启动那一轮和以后的周期轮都算)。有删不掉的、读不到数据库、只演练(`dry_run`)、关掉、或 `docker_only` 而本机还有别的驱动没看,都不置真。
+- 启动顺序改为:核对本机身份 → **同步写第一次心跳(写不成每 5 秒重试,期间什么都不启动)** → 启动清理 → 恢复/拉起容器 → 监听 RPC。以前第一次心跳是定时任务,和清理谁先谁后没有保证。
+- `PUT /v1/services/force_down`:`forced_down=false` 可带 `if_cleaned=true`,在同一个事务里核对三个条件,不满足返回 409、不清除。清除改由单独的策略 `zun-service:clear_forced_down`(默认管理员)把关,设置仍是 `zun-service:force_down`。
+- `GET /v1/services` 多 `cleaned`、`moves_to_clean` 两个字段(对所有版本都返回)。
+- 搬迁记录现在还没有人写(搬迁接口未做),所以 `moves_to_clean` 目前恒为 0;清理一轮开始前先读本机的未清记录,删净后才标记已清。
+- 测试:`zun/tests/unit/compute/test_a_host_says_when_it_is_clean.py`。

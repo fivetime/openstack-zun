@@ -44,7 +44,8 @@ query_param_force_down = {
         'binary': {
             'type': 'string', 'minLength': 1, 'maxLength': 255,
         },
-        'forced_down': parameter_types.boolean
+        'forced_down': parameter_types.boolean,
+        'if_cleaned': parameter_types.boolean
     },
     'additionalProperties': False
 }

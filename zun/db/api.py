@@ -333,15 +333,42 @@ def destroy_zun_service(host, binary):
 
 
 @profiler.trace("db")
-def update_zun_service(host, binary, values):
+def update_zun_service(host, binary, values, if_cleaned=False):
     """Update properties of a zun_service.
 
     :param host: The host on which the service resides.
     :param binary: The binary file name of the service.
     :param values: The attributes to be updated.
+    :param if_cleaned: Only if the host is not fenced, has said that it is
+                       clean, and no move from it is left to clean up;
+                       HostNotClean otherwise, and nothing is written.
     :returns: A zun service record.
     """
+    if if_cleaned:
+        return _get_dbdriver_instance().update_zun_service(
+            host, binary, values, if_cleaned=True)
     return _get_dbdriver_instance().update_zun_service(host, binary, values)
+
+
+@profiler.trace("db")
+def moves_left_on(context, host):
+    """The ids of the moves from the host that left something on it."""
+    return _get_dbdriver_instance().moves_left_on(context, host)
+
+
+@profiler.trace("db")
+def moves_cleaned(context, ids):
+    """Mark the moves as leaving nothing on the host they were from."""
+    return _get_dbdriver_instance().moves_cleaned(context, ids)
+
+
+@profiler.trace("db")
+def moves_to_clean(context, hosts):
+    """How many moves from each of the hosts have left something on it.
+
+    :returns: {host: count}, without the hosts that have none.
+    """
+    return _get_dbdriver_instance().moves_to_clean(context, hosts)
 
 
 @profiler.trace("db")

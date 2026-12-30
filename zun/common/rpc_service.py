@@ -69,7 +69,13 @@ class Service(service.Service):
             # about must not be seen to be up under their name.
             if hasattr(endpoint, 'know_this_host'):
                 endpoint.know_this_host(admin)
-        servicegroup.setup(CONF, self.binary, self.tg)
+        # For one that holds containers the first heartbeat is written
+        # here, and with it that the host is not known to be clean, before
+        # anything below removes or starts what it holds.
+        servicegroup.setup(
+            CONF, self.binary, self.tg,
+            say_started=any(hasattr(endpoint, 'init_containers')
+                            for endpoint in self.endpoints))
         for endpoint in self.endpoints:
             if hasattr(endpoint, 'init_containers'):
                 endpoint.init_containers(

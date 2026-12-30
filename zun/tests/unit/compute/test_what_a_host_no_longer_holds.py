@@ -313,8 +313,18 @@ class TestWhichMachineThisIs(base.TestCase):
 
 class TestTheOrderOfAStart(base.TestCase):
 
+    def setUp(self):
+        super().setUp()
+        # What was moved from the host is read before a round, and said
+        # after it: neither is what is looked at here.
+        for name in ('moves_left_on', 'moves_cleaned', 'update_zun_service'):
+            patcher = mock.patch.object(dbapi, name, return_value=[])
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
     def _manager(self):
         mgr = mock.Mock(spec=manager.Manager)
+        mgr.host = HERE
         mgr.driver = mock.Mock()
         mgr.driver.reap_orphans.return_value = (0, 0, 0)
         mgr.capsule_driver = mgr.driver

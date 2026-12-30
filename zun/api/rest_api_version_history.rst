@@ -777,3 +777,19 @@ user documentation.
   are matched after a page is read, so a page can hold fewer than ``limit``
   and still have a ``next``; they are refused together with ``fields``.
   Before this version both were taken and ignored.
+
+1.84
+----
+
+  ``GET /v1/services`` has ``cleaned``, whether the node since it last started
+  has removed everything the records do not put on it, and ``moves_to_clean``,
+  how many containers and capsules moved from it are still on it. With
+  ``fenced`` they say when a node that was forced down may be let back: not
+  fenced, cleaned, and nothing to clean.
+
+  ``PUT /v1/services/force_down`` with ``forced_down`` false takes
+  ``if_cleaned``: with it the flag is taken off only if those three hold, in
+  one step with the check, and the answer is 409 otherwise. Taking the flag
+  off is asked of the policy ``zun-service:clear_forced_down``, and setting it
+  of ``zun-service:force_down`` as before; setting it, also when it is set
+  already, makes the node not ``cleaned``.

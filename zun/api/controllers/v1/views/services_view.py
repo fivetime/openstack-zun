@@ -20,6 +20,8 @@ from zun.common import utils
 _basic_keys = (
     'availability_zone',
     'binary',
+    'cleaned',
+    'moves_to_clean',
     'created_at',
     'disabled',
     'disabled_reason',

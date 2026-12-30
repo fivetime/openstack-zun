@@ -12,6 +12,8 @@
 
 """Zun Service Layer"""
 
+import time
+
 from oslo_log import log
 from oslo_service import periodic_task
 
@@ -35,9 +37,31 @@ class ZunServicePeriodicTasks(periodic_task.PeriodicTasks):
         self.availability_zone = conf.default_availability_zone
         super(ZunServicePeriodicTasks, self).__init__(conf)
 
+    def say_started(self):
+        """The first heartbeat of this start, written before it returns.
+
+        Until it is, nothing this host holds may be started: the heartbeat
+        is what ends "forced down and silent", on which another host may
+        be making again what ran here. Tried again for as long as it takes.
+        """
+        while True:
+            try:
+                self._report(context.get_admin_context(), started=True)
+                return
+            except Exception:
+                LOG.exception('Could not write the first heartbeat of this '
+                              'start; nothing is started until it is')
+                time.sleep(self.FIRST_HEARTBEAT_RETRY)
+
+    #: Seconds between two tries at the first heartbeat.
+    FIRST_HEARTBEAT_RETRY = 5
+
     @periodic_task.periodic_task(run_immediately=True)
     @context.set_context
     def update_zun_service(self, ctx):
+        self._report(ctx)
+
+    def _report(self, ctx, started=False):
         LOG.debug('Update zun_service')
         if self.zun_service_ref is None:
             self.zun_service_ref = \
@@ -55,11 +79,16 @@ class ZunServicePeriodicTasks(periodic_task.PeriodicTasks):
             else:
                 self.zun_service_ref.availability_zone = \
                     self.availability_zone
-        self.zun_service_ref.report_state_up()
+        if started:
+            self.zun_service_ref.report_started()
+        else:
+            self.zun_service_ref.report_state_up()
 
 
-def setup(conf, binary, tg):
+def setup(conf, binary, tg, say_started=False):
     pt = ZunServicePeriodicTasks(conf, binary)
+    if say_started:
+        pt.say_started()
     tg.add_dynamic_timer(
         pt.run_periodic_tasks,
         periodic_interval_max=conf.periodic_interval_max,

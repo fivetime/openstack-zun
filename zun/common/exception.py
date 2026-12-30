@@ -390,6 +390,10 @@ class Conflict(ZunException):
     code = 409
 
 
+class HostNotClean(Conflict):
+    message = _("Host %(host)s is not let back: %(why)s.")
+
+
 class ConflictOptions(Conflict):
     message = _('Conflicting options.')
 

@@ -267,6 +267,7 @@ def get_test_zun_service(**kwargs):
         'last_seen_up': kwargs.get('last_seen_up'),
         'forced_down': kwargs.get('forced_down', False),
         'fenced_at': kwargs.get('fenced_at'),
+        'cleaned': kwargs.get('cleaned', False),
         'report_count': kwargs.get('report_count', 13),
         'created_at': kwargs.get('created_at'),
         'updated_at': kwargs.get('updated_at'),

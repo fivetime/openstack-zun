@@ -119,8 +119,50 @@ class ZunService(Base):
     #: clock of the database. Any heartbeat empties it, and then what
     #: forced_down says is no proof any more that the host is off.
     fenced_at = Column(DateTime, nullable=True)
+    #: Whether the host, since it last started, has found itself holding
+    #: nothing but what the records put on it. False from its first
+    #: heartbeat after a start until a sweep has removed everything else,
+    #: and false again whenever it is forced down.
+    cleaned = Column(Boolean, nullable=False, default=False,
+                     server_default=sql.false())
     report_count = Column(Integer, nullable=False, default=0)
     availability_zone = Column(String(255), nullable=True)
+
+
+class ContainerMove(Base):
+    """A container or capsule taken from a host that lost power to another.
+
+    Kept after the object itself is gone: what the host it left still
+    holds of it is removed by this record, when that host is back.
+    """
+
+    __tablename__ = 'container_move'
+    __table_args__ = (
+        schema.UniqueConstraint('uuid', name='uniq_container_move0uuid'),
+        schema.UniqueConstraint('under_way',
+                                name='uniq_container_move0under_way'),
+        Index('container_move_source_host_idx', 'source_host',
+              'source_cleaned'),
+        Index('container_move_resource_uuid_idx', 'resource_uuid'),
+        table_args()
+    )
+
+    id = Column(Integer, primary_key=True, nullable=False)
+    uuid = Column(String(36), nullable=False)
+    resource_uuid = Column(String(36), nullable=False)
+    resource_type = Column(String(16), nullable=False)
+    project_id = Column(String(255), nullable=True)
+    source_host = Column(String(255), nullable=False)
+    source_container_id = Column(String(255), nullable=True)
+    dest_host = Column(String(255), nullable=True)
+    status = Column(String(20), nullable=False)
+    reason = Column(String(64), nullable=True)
+    detail = Column(String(255), nullable=True)
+    finished_at = Column(DateTime, nullable=True)
+    source_cleaned = Column(Boolean, nullable=False, default=False,
+                            server_default=sql.false())
+    #: The object's uuid while the move is under way, empty once ended.
+    under_way = Column(String(36), nullable=True)
 
 
 class Container(Base):

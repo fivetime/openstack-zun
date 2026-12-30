@@ -20,8 +20,10 @@ from zun.api.controllers.v1.views import services_view as view
 from zun.api import servicegroup as svcgrp_api
 from zun.api import validation
 from zun.common import exception
+from zun.common.i18n import _
 from zun.common import policy
 import zun.conf
+from zun.db import api as dbapi
 from zun import objects
 
 
@@ -44,8 +46,20 @@ class ZunServiceCollection(collection.Collection):
                                           rpc_hsvcs, **kwargs):
         collection = ZunServiceCollection()
         collection.services = []
-        for p in rpc_hsvcs:
-            service = p.as_dict()
+        # Asked once for all of them, and of the nodes alone.
+        shown = [(p, p.as_dict()) for p in rpc_hsvcs]
+        left = dbapi.moves_to_clean(
+            pecan.request.context,
+            sorted({service['host'] for _p, service in shown
+                    if service.get('binary') == 'zun-compute'
+                    and service.get('host')}))
+        for p, service in shown:
+            # What one who lets a host back waits for: it is heard from
+            # (fenced false), says it holds nothing but its own (cleaned),
+            # and nothing moved from it is left on it (moves_to_clean 0).
+            service['moves_to_clean'] = (
+                left.get(service.get('host'), 0)
+                if service.get('binary') == 'zun-compute' else 0)
             alive = servicegroup_api.service_is_up(p)
             state = 'up' if alive else 'down'
             service['state'] = state
@@ -117,8 +131,22 @@ class ZunServiceController(base.Controller):
             bools = ', '.join(strutils.TRUE_STRINGS + strutils.FALSE_STRINGS)
             raise exception.InvalidValue(_('Valid forced_down values are: %s')
                                          % bools)
-        self._update(context, body['host'], body['binary'],
-                     {"forced_down": forced_down})
+        if forced_down:
+            if 'if_cleaned' in body:
+                raise exception.InvalidValue(_(
+                    'if_cleaned goes with forced_down false alone'))
+            policy.enforce(context, "zun-service:force_down",
+                           action="zun-service:force_down")
+            payload = {"forced_down": True}
+        else:
+            # Letting a host back is another's to do than taking it out:
+            # who proves it has no power is not who finds it clean.
+            policy.enforce(context, "zun-service:clear_forced_down",
+                           action="zun-service:clear_forced_down")
+            payload = {"forced_down": False,
+                       "if_cleaned": strutils.bool_from_string(
+                           body.get('if_cleaned', False))}
+        self._update(context, body['host'], body['binary'], payload)
         res = {
             'service': {
                 'host': body['host'],
@@ -193,7 +221,5 @@ class ZunServiceController(base.Controller):
     @validation.validate_query_param(pecan.request,
                                      schema.query_param_force_down)
     def force_down(self, **kwargs):
-        context = pecan.request.context
-        policy.enforce(context, "zun-service:force_down",
-                       action="zun-service:force_down")
-        return self._update_forced_down(context, kwargs)
+        # Which of the two policies is asked depends on which way it goes.
+        return self._update_forced_down(pecan.request.context, kwargs)

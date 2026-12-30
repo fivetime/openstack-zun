@@ -800,8 +800,41 @@ class Connection(object):
             if count != 1:
                 raise exception.ZunServiceNotFound(host=host, binary=binary)
 
+    @staticmethod
+    def _moves_to_clean(session, hosts):
+        """How many moves from each host have left something on it."""
+        if not hosts:
+            return {}
+        rows = session.query(
+            models.ContainerMove.source_host,
+            func.count(models.ContainerMove.id)).filter(
+                models.ContainerMove.source_host.in_(hosts),
+                models.ContainerMove.source_cleaned == sa.false()).group_by(
+                    models.ContainerMove.source_host).all()
+        return dict(rows)
+
+    def moves_to_clean(self, context, hosts):
+        with _session_for_read() as session:
+            return self._moves_to_clean(session, list(hosts))
+
+    def moves_left_on(self, context, host):
+        with _session_for_read() as session:
+            return [row.id for row in session.query(
+                models.ContainerMove.id).filter(
+                    models.ContainerMove.source_host == host,
+                    models.ContainerMove.source_cleaned == sa.false())]
+
     @oslo_db_api.retry_on_deadlock
-    def update_zun_service(self, host, binary, values):
+    def moves_cleaned(self, context, ids):
+        if not ids:
+            return
+        with _session_for_write() as session:
+            session.query(models.ContainerMove).filter(
+                models.ContainerMove.id.in_(list(ids))).update(
+                    {'source_cleaned': True}, synchronize_session=False)
+
+    @oslo_db_api.retry_on_deadlock
+    def update_zun_service(self, host, binary, values, if_cleaned=False):
         with _session_for_write() as session:
             query = session.query(models.ZunService)
             query = query.filter_by(host=host, binary=binary)
@@ -814,7 +847,24 @@ class Connection(object):
                 if values['report_count'] > ref.report_count:
                     ref.last_seen_up = timeutils.utcnow()
 
+            if if_cleaned:
+                # Asked to let the host back only if it is clean, and the
+                # asking and the letting are one: read apart, a host forced
+                # down again in between would be let back all the same.
+                left = self._moves_to_clean(session, [host]).get(host, 0)
+                if ref.fenced_at is not None or not ref.cleaned or left:
+                    raise exception.HostNotClean(
+                        host=host,
+                        why=('it is forced down and silent'
+                             if ref.fenced_at is not None else
+                             'it has not said that it is clean'
+                             if not ref.cleaned else
+                             '%d move(s) from it are not cleaned up' % left))
             ref.update(values)
+            if values.get('forced_down'):
+                # Whatever it said before it was forced down, and said
+                # again: it has been away since.
+                ref.cleaned = False
             # Here, under the row's lock: a heartbeat and a forced_down
             # come from two processes, and the last one counts.
             if 'report_count' in values or (
