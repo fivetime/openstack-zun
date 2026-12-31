@@ -22,6 +22,7 @@ records no longer put here.
 from unittest import mock
 
 from zun.common import consts
+from zun.common import exception
 from zun.compute import manager
 import zun.conf
 from zun.container.docker import driver as docker_driver
@@ -216,7 +217,7 @@ class TestOneThatDoesNotStartIsTriedAgain(base.TestCase):
         good, bad = self._one(uuid='good'), self._one(uuid='bad')
         calls = []
 
-        def start(context, container):
+        def start(context, container, **kw):
             calls.append(container.uuid)
             if container.uuid == 'bad' and calls.count('bad') == 1:
                 raise RuntimeError('not yet')
@@ -273,7 +274,7 @@ class TestOneThatDoesNotStartIsTriedAgain(base.TestCase):
         # A start that fails leaves the container in Error.
         container = self._one()
 
-        def start(context, c):
+        def start(context, c, **kw):
             if self.m._do_container_start.call_count == 1:
                 c.status = consts.ERROR
                 raise RuntimeError('not yet')
@@ -306,3 +307,70 @@ class TestOneThatDoesNotStartIsTriedAgain(base.TestCase):
         self.assertEqual(
             contexts,
             [c.args[0] for c in self.m._do_container_start.call_args_list])
+
+
+class TestATryThatIsTriedAgainIsNoError(base.TestCase):
+    """What is expected while a host comes back is not logged as an error.
+
+    Each try that failed left an ERROR beside the warning that says it
+    is tried again, and whoever counts errors was told of a failure three
+    times for a container that started by itself a minute later.
+    """
+
+    def setUp(self):
+        super(TestATryThatIsTriedAgainIsNoError, self).setUp()
+        with mock.patch.object(manager.Manager, '__init__',
+                               return_value=None):
+            self.m = manager.Manager()
+        self.m.host = 'node-1'
+        self.m.driver = mock.Mock()
+        self.m._attach_volumes_at_start = mock.Mock()
+        self.m._fail_container = mock.Mock()
+        self.m._update_task_state = mock.MagicMock()
+        patcher = mock.patch('zun.compute.notifications.lifecycle')
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        patcher = mock.patch.object(manager, 'LOG')
+        self.log = patcher.start()
+        self.addCleanup(patcher.stop)
+        for name in ('event_start', 'event_finish'):
+            patcher = mock.patch(
+                'zun.objects.ContainerActionEvent.%s' % name)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def _fails(self, error, **kw):
+        self.m.driver.start.side_effect = error
+        self.assertRaises(type(error), self.m._do_container_start,
+                          mock.Mock(), mock.Mock(uuid='u'), **kw)
+
+    def test_one_asked_for_is_an_error_as_before(self):
+        self._fails(exception.DockerError('binding_failed'))
+        self.log.error.assert_called_once()
+
+        self.log.reset_mock()
+        self._fails(RuntimeError('no'))
+        self.log.exception.assert_called_once()
+
+    def test_one_that_is_tried_again_is_not(self):
+        for error in (exception.DockerError('binding_failed'),
+                      RuntimeError('no')):
+            self._fails(error, to_be_tried_again=True)
+
+        self.log.error.assert_not_called()
+        self.log.exception.assert_not_called()
+        # It is written down as failed all the same: the next try reads it.
+        self.assertEqual(2, self.m._fail_container.call_count)
+
+    def test_the_tries_of_a_host_that_is_back_say_so(self):
+        self.m._caught_up = mock.Mock(return_value=True)
+        self.m._do_container_start = mock.Mock()
+        container = mock.Mock(uuid='u', host='node-1', task_state=None,
+                              status=consts.RUNNING, project_id='p')
+        with mock.patch('zun.objects.ContainerAction.action_start'), \
+                mock.patch('zun.objects.ContainerAction.action_finish'):
+            self.m._started_or_not_ours_to_start(mock.Mock(), container,
+                                                 False)
+
+        self.m._do_container_start.assert_called_once_with(
+            mock.ANY, container, to_be_tried_again=True)

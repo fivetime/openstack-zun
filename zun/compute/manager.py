@@ -941,7 +941,8 @@ class Manager(periodic_task.PeriodicTasks):
             try:
                 with utils.FinishAction(own, container_actions.START,
                                         container.uuid):
-                    self._do_container_start(own, container)
+                    self._do_container_start(own, container,
+                                             to_be_tried_again=True)
             except Exception as exc:
                 LOG.warning('Container %(uuid)s did not start and is tried '
                             'again: %(why)s',
@@ -2087,7 +2088,13 @@ class Manager(periodic_task.PeriodicTasks):
         volmap.destroy()
 
     @wrap_container_event(prefix='compute')
-    def _do_container_start(self, context, container):
+    def _do_container_start(self, context, container,
+                            to_be_tried_again=False):
+        """Start a container, and write it down as failed when it does not.
+
+        to_be_tried_again: by whoever calls, who says so itself. What is
+        expected while a host comes back is then no error of this node's.
+        """
         LOG.debug('Starting container: %s', container.uuid)
         with notifications.lifecycle(context, container, 'start',
                                      host=self.host), \
@@ -2114,14 +2121,16 @@ class Manager(periodic_task.PeriodicTasks):
                 return container
             except exception.DockerError as e:
                 with excutils.save_and_reraise_exception():
-                    LOG.error("Error occurred while calling Docker start "
-                              "API: %s", str(e))
+                    if not to_be_tried_again:
+                        LOG.error("Error occurred while calling Docker "
+                                  "start API: %s", str(e))
                     self._fail_container(
                         context, container,
                         reasons.for_tenant(e, reasons.NOT_STARTED))
             except Exception as e:
                 with excutils.save_and_reraise_exception():
-                    self._say_not_created("Unexpected exception: %s", e)
+                    if not to_be_tried_again:
+                        self._say_not_created("Unexpected exception: %s", e)
                     self._fail_container(
                         context, container,
                         reasons.for_tenant(e, reasons.NOT_STARTED))
