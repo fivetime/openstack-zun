@@ -33,8 +33,10 @@ containers is not a default for all of them.
 """
 
 import random
+import zlib
 
 import zun.conf
+from zun.scheduler.weights import anti_affinity
 from zun.scheduler.weights.anti_affinity import OwnerAntiAffinityWeigher
 from zun.scheduler.weights.spread import FreeMemoryWeigher
 
@@ -66,7 +68,40 @@ def order_hosts(context, hosts, container):
                 rank += weight
         scored.append((total, rank, host))
     scored.sort(key=lambda entry: -entry[0])
-    return [host for _total, _rank, host in _not_all_the_same_first(scored)]
+    owner = (getattr(container, 'labels', None) or {}).get(
+        anti_affinity.OWNER_LABEL)
+    if owner and isinstance(owner, str):
+        scored = _each_of_an_owner_its_own(
+            scored, owner, anti_affinity.ahead_of(context, container))
+    else:
+        scored = _not_all_the_same_first(scored)
+    return [host for _total, _rank, host in scored]
+
+
+def _each_of_an_owner_its_own(scored, owner, ahead):
+    """Give the capsules of one owner, weighed together, a host each.
+
+    The pods of a ReplicaSet are made in one moment. Not one of them is
+    on a host when the others are weighed, so the count by host says
+    nothing to any of them; given a host by chance, as a capsule of no
+    owner is, the two of a two-replica Deployment were on one machine
+    every other time (testbed, 2026-12-31).
+
+    So not by chance: among the hosts that carry the fewest of the owner,
+    in the one order all of them see, the capsule takes the host as many
+    places on as there are capsules of the owner ahead of it without a
+    host. Where the first of them begins is the owner's own, one of the
+    best few (host_subset_size) as chance would have had it, so that many
+    owners made together do not all begin on the best host.
+    """
+    if not scored:
+        return scored
+    level = sorted((entry for entry in scored if entry[1] == scored[0][1]),
+                   key=lambda entry: (-entry[0], str(entry[2].hostname)))
+    few = min(max(1, CONF.scheduler.host_subset_size), len(level))
+    begin = zlib.crc32(owner.encode('utf-8', 'replace')) % few
+    chosen = level[(begin + ahead) % len(level)]
+    return [chosen] + [entry for entry in scored if entry is not chosen]
 
 
 def _not_all_the_same_first(scored):

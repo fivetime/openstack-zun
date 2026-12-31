@@ -2118,3 +2118,11 @@ dockerd 一启动就按重启策略把容器拉起来,早于 zun-compute 核对�
 - 实现:`zun/servicegroup/zun_service_periodic.py` 在实例上覆盖 `update_zun_service` 的 spacing(装饰器的 spacing 在类定义时就定了,那时还没读配置),并让定时器最长睡眠不超过心跳间隔。心跳仍是独立的定时器、一行一条 UPDATE,不并入 manager 的周期任务(kubezun-dev 12-31 压测:manager 的周期任务忙时会晚 17–21 秒,心跳不会)。
 - 配套:`service_down_time` 是"判定方"读的(zun-api、调度、选主机、搬迁选目标都走 `zun/api/servicegroup.py`),每个服务要配成一样,取心跳的 3 倍。`host_down_after`(120,下限 70)没有动:它决定何时可以把容器在别处重建,是另一个决定。
 - 测试床:心跳 20、`service_down_time` 60。生产未改。
+
+## 同一工作负载同时创建的副本各落一台(调度,2026-12-31)
+
+- 现象(测试床,kubezun-dev 报):同一个 ReplicaSet 的两个 Pod 同时创建,两个胶囊落在同一台。原因:主机是先选后占,两个请求称重时对方都还没有主机,"按主机数同一 owner 的胶囊"两边都是 0,于是和无 owner 的容器一样在最好的几台里随机挑,两副本的 Deployment 有一半概率叠在一台。
+- 做法(`zun/scheduler/weights/__init__.py` `_each_of_an_owner_its_own`、`anti_affinity.py` `ahead_of`):带 `kubezun.kubezoo.io/owner-uid` 标签的胶囊不再随机。在"该 owner 胶囊最少"的那些主机里,按大家都看到的同一个顺序(权重降序、主机名),取第 `起点 + ahead` 台;`ahead` = 同 owner、比自己先建(记录 id 更小)、状态 Creating、还没有主机、建了不到 120 秒的胶囊数;起点 = owner 的 crc32 对 `host_subset_size` 取模(不同 owner 同时创建时不会都从最好的那台开始)。不加锁,不多一次查询(用的是原来就有的那次 `Capsule.list`)。
+- 没有 owner 标签的容器和胶囊:完全不变(`host_subset_size`、`shuffle_best_same_weighed_hosts` 照旧)。
+- 局限:两个请求看到的可用内存不同(中间有别的占用落地)时顺序可能不一致,仍可能落同一台;这只是软性分散,先选后占的循环没变。
+- 另:测试床以前没配 `host_subset_size`(默认 1),所以同时创建的无 owner 胶囊全落最好的一台;已和生产一样配成 2。
