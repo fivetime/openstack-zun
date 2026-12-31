@@ -21,7 +21,6 @@ asked, about its own privilege, and nothing says so.
 
 from unittest import mock
 
-from zun.common import exception
 from zun.container.cri import driver as cri_driver
 from zun.criapi import api_pb2
 from zun.tests import base
@@ -64,17 +63,21 @@ class ApplyUserTest(base.TestCase):
         self.assertEqual({}, _context(None))
         self.assertEqual({}, _context(''))
 
-    def test_a_named_group_is_refused_rather_than_dropped(self):
-        """There is no run_as_groupname to put it in.
+    def test_a_named_group_goes_with_the_name_for_the_image_to_resolve(self):
+        """There is no run_as_groupname, and the runtime needs none.
 
-        Dropping it would give the container a group it did not ask for,
-        and files nobody else in the intended group can read.
+        It hands the name it is given to the same lookup docker uses,
+        which takes `user:group` whole (containerd's GenerateUserString
+        and oci.WithUser). `--user nginx:nginx` was refused on a node of
+        this driver and ran on a docker node.
         """
-        error = self.assertRaises(exception.Invalid,
-                                  _context, 'nobody:nogroup')
+        self.assertEqual({'run_as_username': 'nobody:nogroup'},
+                         _context('nobody:nogroup'))
 
-        self.assertIn('by number', str(error))
-        self.assertIn('nobody:nogroup', str(error))
+    def test_a_uid_with_a_named_group_too(self):
+        # Not run_as_user: the group would have nowhere to go.
+        self.assertEqual({'run_as_username': '1000:staff'},
+                         _context('1000:staff'))
 
 
 class SecurityContextTest(base.TestCase):

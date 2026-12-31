@@ -474,27 +474,25 @@ def _apply_user(container, kwargs):
     the numeric field; anything else becomes the name, which only the
     image can resolve, and which is why it is carried rather than parsed.
 
-    ⚠️ The CRI has no run_as_groupname. A group named rather than
-    numbered cannot be asked for, and is refused rather than dropped: a
-    container that believes it joined a group and did not writes files
-    nobody else in that group can read, and nothing says so.
+    The CRI has no run_as_groupname, and needs none: the runtime hands
+    the name it is given, whole, to the lookup docker uses, which takes
+    `user:group` (containerd: GenerateUserString, oci.WithUser). So a
+    group that is named goes with the user in run_as_username, whether
+    the user is a name or a number. As with docker, one that names its
+    group gets that group and not the others the image lists it in.
     """
     if not container.user:
         return
     name, _sep, group = container.user.partition(':')
+    if group and not group.isdigit():
+        kwargs['run_as_username'] = container.user
+        return
     if name.isdigit():
         kwargs['run_as_user'] = api_pb2.Int64Value(value=int(name))
     else:
         kwargs['run_as_username'] = name
-    if not group:
-        return
-    if not group.isdigit():
-        raise exception.Invalid(_(
-            'A group has to be given by number here, not by name: the '
-            'runtime interface has no field for a group name, so "%(user)s" '
-            'could only be applied by dropping the group.')
-            % {'user': container.user})
-    kwargs['run_as_group'] = api_pb2.Int64Value(value=int(group))
+    if group:
+        kwargs['run_as_group'] = api_pb2.Int64Value(value=int(group))
 
 
 def _asked(container, field):

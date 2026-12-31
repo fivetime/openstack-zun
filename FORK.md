@@ -2150,4 +2150,5 @@ dockerd 一启动就按重启策略把容器拉起来,早于 zun-compute 核对�
 - 做法:普通容器的 create 遇到这两种报错时,在已建好的沙箱里造一个"占位"容器——不带用户、按镜像自己的用户,带注解 `zun.openstack.org/stands-in-without`——create 照常返回。占位容器永远不会被启动:start 看到这个注解就按原样重新建容器,运行时用它自己的话拒绝,start 失败,原因是"用户在镜像里找不到",占位容器留着,下一次 start 同样失败,容器可以查看和删除。
 - 其它创建失败不变;占位容器也建不出来时照旧撤销沙箱和端口。胶囊不变(胶囊没有"建好未启动"的状态)。
 - 日志:租户要的东西镜像里没有(用户、组、命令等 `will_not_mend()` 里的原因)导致的创建/启动失败,zun-compute 记 INFO、不带堆栈,不再是 ERROR;可能是节点问题的照旧带堆栈。
+- 组名(同日补,portainer-test 指出):原来 `user:组名`(如 `nginx:nginx`、镜像里 `USER app:app` 之外用户自己传的)在 CRI 节点创建阶段就被拒绝,理由是 CRI 没有 run_as_groupname 字段。其实不需要:containerd 把 run_as_username 原样交给和 docker 相同的解析(`GenerateUserString` → `oci.WithUser`),它认整串 `user:group`。现在组是名字时把整串放进 run_as_username(用户是数字也一样),组不存在同样是"创建成功、启动报错"。测试床 node-04 实测:`nobody:nobody`、`65534:nobody`、`nobody:65534` 都以 uid/gid 65534 运行;`0:nosuchgroup` 启动时报"组在镜像里找不到"。附加组(group_add)用名字仍被拒绝,未改。
 
