@@ -197,6 +197,15 @@ class TestOneThatDoesNotStartIsTriedAgain(base.TestCase):
         self.assertEqual(3, self.m._do_container_start.call_count)
         self.assertEqual(2, self.sleep.call_count)
 
+    def test_one_the_records_still_have_running(self):
+        # They do, until this service has written what it found: the
+        # host went down under it, and nothing was there to record that.
+        # Seen on a node: taken for one that runs, it was never started.
+        self.m._start_until_they_run(
+            self.context, [self._one(status=consts.RUNNING)])
+
+        self.m._do_container_start.assert_called_once()
+
     def test_one_that_starts_is_not_started_twice(self):
         self.m._start_until_they_run(self.context, [self._one()])
 
@@ -276,8 +285,11 @@ class TestOneThatDoesNotStartIsTriedAgain(base.TestCase):
 
     def test_each_try_is_an_action_of_its_own_in_the_owners_project(self):
         self.m._do_container_start.side_effect = [RuntimeError('no'), None]
+        stamp_1, stamp_2 = mock.sentinel.first, mock.sentinel.second
 
-        self.m._start_until_they_run(self.context, [self._one()])
+        with mock.patch('oslo_utils.timeutils.utcnow',
+                        side_effect=[stamp_1, stamp_2]):
+            self.m._start_until_they_run(self.context, [self._one()])
 
         self.assertEqual(2, self.action_start.call_count)
         contexts = [c.args[0] for c in self.action_start.call_args_list]
@@ -285,6 +297,9 @@ class TestOneThatDoesNotStartIsTriedAgain(base.TestCase):
         self.assertEqual(
             2, len(set(c.request_id for c in contexts)),
             'an action is found again by its request id')
+        # Seen on a node: three tries, all begun at the same second.
+        self.assertEqual(
+            [stamp_1, stamp_2], [c.timestamp for c in contexts])
         # And finished under the same one it was recorded with.
         self.assertEqual(
             contexts, [c.args[0] for c in self.action_finish.call_args_list])

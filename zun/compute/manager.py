@@ -857,7 +857,8 @@ class Manager(periodic_task.PeriodicTasks):
                     CONF.compute.start_containers_the_daemon_left_within)
         tries = 0
         while True:
-            containers = self._start_each_once(context, containers)
+            containers = self._start_each_once(context, containers,
+                                               again=tries > 0)
             if not containers:
                 return
             wait = self._STARTED_AGAIN_AFTER[
@@ -874,16 +875,16 @@ class Manager(periodic_task.PeriodicTasks):
                        'for': CONF.compute.
                        start_containers_the_daemon_left_within})
 
-    def _start_each_once(self, context, containers):
+    def _start_each_once(self, context, containers, again=False):
         """Try each, all at the same time. Those that are to be tried again."""
-        again = []
+        left = []
         done = threading.Semaphore(0)
 
         def one(container):
             try:
-                if not self._started_or_not_ours_to_start(context,
-                                                          container):
-                    again.append(container)
+                if not self._started_or_not_ours_to_start(
+                        context, container, again):
+                    left.append(container)
             except Exception:
                 # Not known what became of it: not tried again blindly.
                 LOG.exception('Could not start container %s again',
@@ -895,18 +896,29 @@ class Manager(periodic_task.PeriodicTasks):
             utils.spawn_n(one, container)
         for _container in containers:
             done.acquire()
-        return [container for container in containers if container in again]
+        return [container for container in containers if container in left]
 
-    def _started_or_not_ours_to_start(self, context, container):
-        """False for one that did not start and is still to be started."""
+    def _started_or_not_ours_to_start(self, context, container, again):
+        """False for one that did not start and is still to be started.
+
+        ⚠️ What the record says of it counts only on a further try. On
+        the first it still says Running, of a container the caller has
+        just seen stopped: the host went down under it and nothing was
+        there to write that. Taken at its word, none was ever started.
+        """
         @utils.synchronized(container.uuid)
         def start():
             if not self._caught_up(container):
                 return True
             if (container.host != self.host or container.task_state or
-                    container.status not in (consts.STOPPED, consts.ERROR)):
-                # Running by now, moved, or in its owner's hands. Error is
-                # how the try before this one left it.
+                    self._being_deleted(container)):
+                # Moved, or in its owner's hands.
+                return True
+            if again and container.status not in (consts.STOPPED,
+                                                  consts.ERROR):
+                # Error is how the try before this one left it, Stopped
+                # what the runtime was then found to say. Anything else
+                # somebody else has written since.
                 return True
             # A copy for each try: an action is found again by the request
             # it was recorded under, and belongs to the container's owner,
@@ -915,6 +927,8 @@ class Manager(periodic_task.PeriodicTasks):
             own = context.elevated()
             own.project_id = container.project_id
             own.request_id = 'req-' + uuidutils.generate_uuid()
+            # When this try began: an action's start is read from here.
+            own.timestamp = timeutils.utcnow()
             objects.ContainerAction.action_start(
                 own, container.uuid, container_actions.START,
                 want_result=False)
