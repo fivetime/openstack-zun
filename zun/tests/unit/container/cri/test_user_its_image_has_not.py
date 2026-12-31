@@ -175,6 +175,19 @@ class TestTheStart(base.TestCase):
         self.driver.runtime_stub.StartContainer.assert_not_called()
         # Left as it was, for the next start to fail the same way.
         self.assertEqual('stand-in', self.container.container_id)
+        # As docker has it of a container that could not be started: read
+        # as 0, a start that failed was a run that ended well.
+        self.assertEqual(128, self.container.exit_code)
+
+    def test_another_failure_of_the_making_says_nothing_of_how_it_ended(self):
+        self._status({cri_driver.STANDS_IN: 'user'})
+        self.container.exit_code = None
+        self.again.side_effect = _Runtime('no room on device')
+
+        self.assertRaises(grpc.RpcError, self.driver.start,
+                          self.context, self.container)
+
+        self.assertIsNone(self.container.exit_code)
 
     def test_one_made_as_asked_is_started_as_ever(self):
         self._status({})

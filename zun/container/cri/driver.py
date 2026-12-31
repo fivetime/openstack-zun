@@ -5301,8 +5301,17 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
             self._move_to_a_new_sandbox(context, container)
             # Said when what it wrote could not be taken along.
             rebuilt = container.status_reason == self.REBUILT_REASON
-        if (self._left_for_the_start(context, container) or
-                self._stands_in(container)):
+        if self._stands_in(container):
+            try:
+                self._create_again_with_volumes(context, container)
+            except Exception as e:
+                if _names_what_its_image_has_not(e):
+                    # What docker has of a container it could not start.
+                    # Left unset it reads as 0, and a start that failed
+                    # as a run that ended well.
+                    container.exit_code = self.COULD_NOT_START
+                raise
+        elif self._left_for_the_start(context, container):
             self._create_again_with_volumes(context, container)
         try:
             self.runtime_stub.StartContainer(
@@ -5412,6 +5421,9 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
             while len(self._groups_of_images) > 64:
                 self._groups_of_images.popitem(last=False)
         return imagegroups.gids(numbers, names)
+
+    #: docker's exit code of a container whose start it refused.
+    COULD_NOT_START = 128
 
     def _stands_in(self, container):
         """Whether what was made is a stand-in for what was asked for.

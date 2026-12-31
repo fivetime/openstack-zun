@@ -2157,4 +2157,5 @@ dockerd 一启动就按重启策略把容器拉起来,早于 zun-compute 核对�
   - 组不存在:抛 `unable to find group X`,走和用户不存在同一条路——创建成功(占位容器)、启动失败、原因"组在镜像里找不到"。
   - 测试床 node-04(CRI 驱动,kata-iso,erofs):`--group-add audio,video` 运行且 `id` 里有 audio;`--user nobody --group-add audio,1234` 得 `groups=18(audio),1234,65534(nobody)`;`nosuchgroup` 创建成功、启动报组找不到;数字照旧。期间 zun-compute 0 条 ERROR。
   - 代价:第一次遇到某个镜像要解压它的层直到找到 /etc/group(通常在最底层,所以大镜像要把上面的层都过一遍);只有用了组名的容器才付,之后走缓存。
+- 退出码(同日,两个测试会话都指出):用户/组不存在、启动被拒后,Docker 节点的记录是 exit_code 128(dockerd 给的),CRI 节点是空,网关显示成 0,只看退出码的脚本会当成成功。CRI 驱动现在在这种启动失败时把 exit_code 记成 128。测试床两种驱动实测都是 128,75 秒后(过了一轮周期核对)仍是 128。
 
