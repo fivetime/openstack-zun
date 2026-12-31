@@ -4576,8 +4576,7 @@ class Manager(periodic_task.PeriodicTasks):
             try:
                 driver.remove_local_image(img['id'])
             except Exception as exc:
-                LOG.warning('could not remove unused image %s: %s',
-                            img['id'][:19], exc)
+                self._say_not_removed(img['id'], img, exc)
                 continue
             left.discard(img['id'])
             LOG.info('removed unused image %s (%s), %d bytes: %s was %d%% '
@@ -4591,6 +4590,22 @@ class Manager(periodic_task.PeriodicTasks):
             LOG.warning('%s is %d%% full, and no unused image is left to '
                         'remove', path, disk[1])
         return left
+
+    @staticmethod
+    def _say_not_removed(image_id, img, exc):
+        """Why an unused image is still there, as loud as it deserves.
+
+        One that others were made from, by a commit or a build, is kept
+        by the runtime while they are there, used or not, and goes in a
+        later sweep after them. That is how images are, said every sweep,
+        and not what somebody watching warnings should be woken for.
+        """
+        if 'dependent child images' in str(exc):
+            LOG.debug('unused image %s is kept while images made from it '
+                      'are there', image_id[:19])
+            return
+        LOG.warning('could not remove unused image %s (%s): %s',
+                    image_id[:19], img.get('tags'), exc)
 
     @staticmethod
     def _reclaim_images_of(driver, counted):
@@ -4625,8 +4640,7 @@ class Manager(periodic_task.PeriodicTasks):
                 # Left for the next sweep rather than retried here: an
                 # image in use by something this node cannot see fails
                 # every time, and saying so once an hour is enough.
-                LOG.warning('could not remove unused image %s (%s): %s',
-                            image_id[:19], img.get('tags'), exc)
+                Manager._say_not_removed(image_id, img, exc)
                 continue
             counted.pop(image_id, None)
             LOG.info('reclaimed unused image %s (%s), %d bytes',

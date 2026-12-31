@@ -129,6 +129,38 @@ class ReclaimUnusedImagesTest(base.TestCase):
         self.assertEqual(['stubborn'], self._removed())
         self.assertIn('stubborn', self.manager._unused_images)
 
+    @staticmethod
+    def _not_removed(log):
+        return [c for c in log.warning.call_args_list
+                if c.args[0].startswith('could not remove unused image')]
+
+    def test_one_that_others_are_built_on_is_no_trouble(self):
+        # An image a commit or a build was made from is nobody's image
+        # by itself, and the runtime keeps it while what was made from
+        # it is there. That is said every sweep and is no fault of the
+        # node: it is not for the log an alert watches.
+        self.manager.driver.remove_local_image.side_effect = RuntimeError(
+            '409 Client Error: Conflict ("conflict: unable to delete '
+            'b116e1550744 (cannot be forced) - image has dependent child '
+            'images")')
+        with mock.patch.object(manager, 'LOG') as log:
+            self._sweep([image('base')], in_use=[])
+            self._sweep([image('base')], in_use=[])
+
+        self.assertEqual([], self._not_removed(log))
+        self.assertEqual(['base'], self._removed())
+        # Tried again when what was built on it has gone.
+        self.assertIn('base', self.manager._unused_images)
+
+    def test_any_other_failure_is_still_a_warning(self):
+        self.manager.driver.remove_local_image.side_effect = RuntimeError(
+            'device or resource busy')
+        with mock.patch.object(manager, 'LOG') as log:
+            self._sweep([image('stubborn')], in_use=[])
+            self._sweep([image('stubborn')], in_use=[])
+
+        self.assertEqual(1, len(self._not_removed(log)))
+
     def test_an_image_that_disappeared_is_forgotten(self):
         self._sweep([image('gone')], in_use=[])
         self._sweep([], in_use=[])
