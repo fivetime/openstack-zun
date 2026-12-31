@@ -800,6 +800,7 @@ class Manager(periodic_task.PeriodicTasks):
                               for container in local_containers}
         starts = (CONF.compute.start_containers_the_daemon_left and
                   getattr(self.driver, 'daemon_starts_containers', False))
+        left = []
         for container in containers:
             current_status = uuid_to_status_map[container.uuid]
             # As the records had it when the host went down: what follows
@@ -822,18 +823,115 @@ class Manager(periodic_task.PeriodicTasks):
                 # The daemon was told to start nothing (--restart=false),
                 # so that what is no longer this host's was removed, above,
                 # before anything ran. What is this host's is started now.
-                LOG.info('Starting container %s, as its restart policy '
-                         'has it after the host was down', container.uuid)
-                try:
-                    self.container_start(context, container)
-                except Exception:
-                    # One that does not start is its own trouble.
-                    LOG.exception('Could not start container %s again',
-                                  container.uuid)
+                left.append(container)
             elif CONF.compute.resume_container_state:
                 self.restore_running_container(context,
                                                container,
                                                current_status)
+        self._start_what_the_daemon_left(context, left)
+
+    #: Seconds before each further try at starting a container the daemon
+    #: left; the last is repeated.
+    _STARTED_AGAIN_AFTER = (5, 10, 20, 30)
+
+    def _start_what_the_daemon_left(self, context, containers):
+        if containers:
+            utils.spawn_n(self._start_until_they_run, context, containers)
+
+    def _start_until_they_run(self, context, containers):
+        """Start these, and again those that would not start.
+
+        ⚠️ A host that is back is not all back at once. This service has
+        been up a minute and a half before the host's network agent was:
+        the port of a container could then not be bound, its start
+        failed, and tried once it stayed stopped until somebody started
+        it by hand -- one whose owner had asked for `always`. What it
+        waits for is not asked: whatever a start needs, a start that
+        works says it is there.
+
+        For [compute]start_containers_the_daemon_left_within seconds
+        from now, after which what has not started is left as its last
+        try left it, and said so.
+        """
+        deadline = (time.monotonic() +
+                    CONF.compute.start_containers_the_daemon_left_within)
+        tries = 0
+        while True:
+            containers = self._start_each_once(context, containers)
+            if not containers:
+                return
+            wait = self._STARTED_AGAIN_AFTER[
+                min(tries, len(self._STARTED_AGAIN_AFTER) - 1)]
+            tries += 1
+            if time.monotonic() + wait > deadline:
+                break
+            time.sleep(wait)
+        for container in containers:
+            LOG.error('Container %(uuid)s has not started in the %(for)s '
+                      'seconds since this service did, after the host was '
+                      'down; it is left as it is',
+                      {'uuid': container.uuid,
+                       'for': CONF.compute.
+                       start_containers_the_daemon_left_within})
+
+    def _start_each_once(self, context, containers):
+        """Try each, all at the same time. Those that are to be tried again."""
+        again = []
+        done = threading.Semaphore(0)
+
+        def one(container):
+            try:
+                if not self._started_or_not_ours_to_start(context,
+                                                          container):
+                    again.append(container)
+            except Exception:
+                # Not known what became of it: not tried again blindly.
+                LOG.exception('Could not start container %s again',
+                              container.uuid)
+            finally:
+                done.release()
+
+        for container in containers:
+            utils.spawn_n(one, container)
+        for _container in containers:
+            done.acquire()
+        return [container for container in containers if container in again]
+
+    def _started_or_not_ours_to_start(self, context, container):
+        """False for one that did not start and is still to be started."""
+        @utils.synchronized(container.uuid)
+        def start():
+            if not self._caught_up(container):
+                return True
+            if (container.host != self.host or container.task_state or
+                    container.status not in (consts.STOPPED, consts.ERROR)):
+                # Running by now, moved, or in its owner's hands. Error is
+                # how the try before this one left it.
+                return True
+            # A copy for each try: an action is found again by the request
+            # it was recorded under, and belongs to the container's owner,
+            # who reads it. Without one the start had no action to finish,
+            # and that was what was logged instead of why it had failed.
+            own = context.elevated()
+            own.project_id = container.project_id
+            own.request_id = 'req-' + uuidutils.generate_uuid()
+            objects.ContainerAction.action_start(
+                own, container.uuid, container_actions.START,
+                want_result=False)
+            LOG.info('Starting container %s, as its restart policy has it '
+                     'after the host was down', container.uuid)
+            try:
+                with utils.FinishAction(own, container_actions.START,
+                                        container.uuid):
+                    self._do_container_start(own, container)
+            except Exception as exc:
+                LOG.warning('Container %(uuid)s did not start and is tried '
+                            'again: %(why)s',
+                            {'uuid': container.uuid, 'why': exc})
+                return False
+            return True
+
+        return start()
 
     @staticmethod
     def _daemon_would_have_started(container, recorded_status,

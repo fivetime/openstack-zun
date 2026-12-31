@@ -35,6 +35,17 @@ compute_opts = [
              'itself. A dockerd restarted alone, without live-restore, '
              'starts none either, and they stay stopped until this service '
              'is restarted.'),
+    cfg.IntOpt(
+        'start_containers_the_daemon_left_within',
+        default=900, min=0,
+        help='Seconds, from when this service starts, in which a container '
+             'that start_containers_the_daemon_left starts and that does '
+             'not start is tried again. A host that is back is not all '
+             'back at once: where this service is up before the network '
+             'agent of the host, a port cannot be bound yet and the first '
+             'try fails. Tried again after 5, 10, 20 and then every 30 '
+             'seconds. After that it is left as the last try left it, with '
+             'an error in the log of this service. 0 tries once.'),
     cfg.BoolOpt(
         'remount_container_volume',
         default=True,

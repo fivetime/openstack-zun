@@ -1944,6 +1944,7 @@ dockerd 一启动就按重启策略把容器拉起来,早于 zun-compute 核对�
 
 - dockerd 用 `--restart=false` 启动(29.8.2 仍接受,提示已弃用;实测带上后一个都不拉起)。它只关掉"dockerd 启动时自动拉起",运行中容器退出后的自动重启不受影响。
 - `[compute] start_containers_the_daemon_left = true`(默认 false):zun-compute 启动时,先做启动清理(删掉记录不在本机的),再把 dockerd 本来会拉起的拉起来——`always` 一律拉起;`unless-stopped`、`on-failure` 只在主机宕掉前记录为 Running 时拉起;没有策略的不拉起。只对 Docker 驱动生效(驱动属性 `daemon_starts_containers`)。
+- **没起来的会重试**(2026-12-31,tk-001-002 断电演练发现):主机开机时 zun-compute 比本机的网络代理早就绪约一分半,第一次启动因端口绑不上失败(`vif_type(binding_failed)`),只试一次,`always` 的容器就一直停着。现在没起来的按 5、10、20 秒、之后每 30 秒再试,直到启动或超过 `[compute] start_containers_the_daemon_left_within`(默认 900 秒,0 = 只试一次),超时在 zun-compute 日志里记 ERROR。不问在等什么,启动成功就是条件齐了。每轮各容器同时试;容器已删除、已搬走、已在运行或带任务状态时不再试。每次尝试记一条属于容器所有者的 `start` 操作记录(之前这条路径没有记录,失败时日志里是 `ContainerActionNotFound`,盖住了真正的原因)。
 - 两个要一起开:只开 dockerd 的参数,主机重启后容器没人拉起;只开 Zun 的开关没有坏处(容器已在运行就不动)。
 - 局限:只重启 dockerd、不重启 zun-compute,且没开 live-restore 时,容器会停着直到 zun-compute 重启。开了 live-restore 则容器不受 dockerd 重启影响。
 - 配套:kuryr-libnetwork `c7360d3`(fivetime/2026.2)——dockerd 启动时会对每个已死容器向 Kuryr 释放地址(实测),Kuryr 原来不看端口绑在哪台主机就解绑或删除;现在端口绑在别的主机时不动。

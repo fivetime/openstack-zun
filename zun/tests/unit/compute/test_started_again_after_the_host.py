@@ -90,6 +90,7 @@ class TestTheServiceStartsThem(base.TestCase):
         m._remount_volume = mock.Mock()
         m._init_container = mock.Mock(return_value=False)
         m.container_start = mock.Mock()
+        m._start_what_the_daemon_left = mock.Mock()
         return m
 
     def _start(self, m, container):
@@ -105,15 +106,18 @@ class TestTheServiceStartsThem(base.TestCase):
 
         self._start(m, container)
 
-        m.container_start.assert_called_once_with(
-            mock.sentinel.context, container)
+        m._start_what_the_daemon_left.assert_called_once_with(
+            mock.sentinel.context, [container])
+        # Not by the call an owner's start makes: that one tries once.
+        m.container_start.assert_not_called()
 
     def test_not_asked_to_it_leaves_them_to_the_daemon(self):
         m = self._manager(consts.STOPPED)
 
         self._start(m, _container('always', consts.RUNNING))
 
-        m.container_start.assert_not_called()
+        m._start_what_the_daemon_left.assert_called_once_with(
+            mock.sentinel.context, [])
 
     def test_an_operation_taken_up_again_decides_for_itself(self):
         CONF.set_override('start_containers_the_daemon_left', True,
@@ -123,7 +127,8 @@ class TestTheServiceStartsThem(base.TestCase):
 
         self._start(m, _container('always', consts.RUNNING))
 
-        m.container_start.assert_not_called()
+        m._start_what_the_daemon_left.assert_called_once_with(
+            mock.sentinel.context, [])
 
     def test_what_it_was_is_read_before_anything_changes_it(self):
         CONF.set_override('start_containers_the_daemon_left', True,
@@ -138,12 +143,151 @@ class TestTheServiceStartsThem(base.TestCase):
 
         self._start(m, container)
 
-        m.container_start.assert_called_once()
+        m._start_what_the_daemon_left.assert_called_once_with(
+            mock.sentinel.context, [container])
 
-    def test_one_that_does_not_start_does_not_stop_the_rest(self):
-        CONF.set_override('start_containers_the_daemon_left', True,
+
+class TestOneThatDoesNotStartIsTriedAgain(base.TestCase):
+    """A host that is back is not all back at once.
+
+    This service was up a minute and a half before the host's network
+    agent was: the port of the first container could not be bound, the
+    start failed, and nothing tried again. The container of a tenant who
+    had asked for `always` stayed stopped until somebody started it by
+    hand.
+    """
+
+    def setUp(self):
+        super(TestOneThatDoesNotStartIsTriedAgain, self).setUp()
+        with mock.patch.object(manager.Manager, '__init__',
+                               return_value=None):
+            self.m = manager.Manager()
+        self.m.host = 'node-1'
+        self.m._caught_up = mock.Mock(return_value=True)
+        self.m._do_container_start = mock.Mock()
+        self.context = mock.Mock()
+        self.context.elevated.side_effect = lambda: mock.Mock()
+        for name in ('action_start', 'action_finish'):
+            patcher = mock.patch(
+                'zun.objects.ContainerAction.%s' % name)
+            setattr(self, name, patcher.start())
+            self.addCleanup(patcher.stop)
+        patcher = mock.patch('zun.common.utils.spawn_n',
+                             side_effect=lambda f, *a, **k: f(*a, **k))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        patcher = mock.patch('time.sleep')
+        self.sleep = patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def _one(self, **kw):
+        fields = dict(uuid='u', host='node-1', status=consts.STOPPED,
+                      task_state=None, project_id='p')
+        fields.update(kw)
+        return mock.Mock(**fields)
+
+    def test_until_it_starts(self):
+        self.m._do_container_start.side_effect = [
+            RuntimeError('vif_type(binding_failed) is not supported'),
+            RuntimeError('vif_type(binding_failed) is not supported'),
+            None]
+
+        self.m._start_until_they_run(self.context, [self._one()])
+
+        self.assertEqual(3, self.m._do_container_start.call_count)
+        self.assertEqual(2, self.sleep.call_count)
+
+    def test_one_that_starts_is_not_started_twice(self):
+        self.m._start_until_they_run(self.context, [self._one()])
+
+        self.m._do_container_start.assert_called_once()
+        self.sleep.assert_not_called()
+
+    def test_only_those_that_did_not(self):
+        good, bad = self._one(uuid='good'), self._one(uuid='bad')
+        calls = []
+
+        def start(context, container):
+            calls.append(container.uuid)
+            if container.uuid == 'bad' and calls.count('bad') == 1:
+                raise RuntimeError('not yet')
+        self.m._do_container_start.side_effect = start
+
+        self.m._start_until_they_run(self.context, [good, bad])
+
+        self.assertEqual(['bad', 'bad', 'good'], sorted(calls))
+
+    def test_not_for_ever(self):
+        CONF.set_override('start_containers_the_daemon_left_within', 60,
                           group='compute')
-        m = self._manager(consts.STOPPED)
-        m.container_start.side_effect = RuntimeError('no')
+        self.m._do_container_start.side_effect = RuntimeError('never')
+        now = [1000.0]
+        self.sleep.side_effect = lambda seconds: now.__setitem__(
+            0, now[0] + seconds)
 
-        self._start(m, _container('always', consts.RUNNING))
+        with mock.patch('time.monotonic', side_effect=lambda: now[0]):
+            self.m._start_until_they_run(self.context, [self._one()])
+
+        self.assertLessEqual(now[0] - 1000.0, 60)
+        self.assertGreater(self.m._do_container_start.call_count, 2)
+
+    def test_not_one_that_went_away_meanwhile(self):
+        self.m._do_container_start.side_effect = RuntimeError('not yet')
+        self.m._caught_up.side_effect = [True, False]
+
+        self.m._start_until_they_run(self.context, [self._one()])
+
+        self.m._do_container_start.assert_called_once()
+
+    def test_not_one_its_owner_has_taken_in_hand(self):
+        for change in ({'status': consts.RUNNING},
+                       {'task_state': consts.CONTAINER_DELETING},
+                       {'status': consts.DELETING},
+                       {'host': 'node-2'}):
+            with self.subTest(change=change):
+                self.m._do_container_start.reset_mock()
+                self.m._do_container_start.side_effect = RuntimeError('no')
+                container = self._one()
+
+                def caught_up(c, change=change):
+                    if self.m._do_container_start.called:
+                        for name, value in change.items():
+                            setattr(c, name, value)
+                    return True
+                self.m._caught_up.side_effect = caught_up
+
+                self.m._start_until_they_run(self.context, [container])
+
+                self.m._do_container_start.assert_called_once()
+
+    def test_one_it_failed_itself_is_still_its_own(self):
+        # A start that fails leaves the container in Error.
+        container = self._one()
+
+        def start(context, c):
+            if self.m._do_container_start.call_count == 1:
+                c.status = consts.ERROR
+                raise RuntimeError('not yet')
+        self.m._do_container_start.side_effect = start
+
+        self.m._start_until_they_run(self.context, [container])
+
+        self.assertEqual(2, self.m._do_container_start.call_count)
+
+    def test_each_try_is_an_action_of_its_own_in_the_owners_project(self):
+        self.m._do_container_start.side_effect = [RuntimeError('no'), None]
+
+        self.m._start_until_they_run(self.context, [self._one()])
+
+        self.assertEqual(2, self.action_start.call_count)
+        contexts = [c.args[0] for c in self.action_start.call_args_list]
+        self.assertEqual(['p', 'p'], [c.project_id for c in contexts])
+        self.assertEqual(
+            2, len(set(c.request_id for c in contexts)),
+            'an action is found again by its request id')
+        # And finished under the same one it was recorded with.
+        self.assertEqual(
+            contexts, [c.args[0] for c in self.action_finish.call_args_list])
+        self.assertEqual(
+            contexts,
+            [c.args[0] for c in self.m._do_container_start.call_args_list])
