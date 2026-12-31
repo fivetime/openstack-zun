@@ -168,6 +168,10 @@ class CapsuleCollection(collection.Collection):
 
     fields = {
         'capsules',
+        # The seconds between two heartbeats of the hosts of the capsules
+        # here, the longest of them (1.90). Left out when it is not known
+        # of every one, and for who may not see host_status.
+        'host_heartbeat_interval',
         'next'
     }
 
@@ -181,7 +185,10 @@ class CapsuleCollection(collection.Collection):
                            expand=False, legacy_api_version=False, **kwargs):
         context = pecan.request.context
         collection = CapsuleCollection()
-        hosts = view.host_statuses(context, rpc_capsules)
+        hosts, heartbeat = view.hosts_and_their_heartbeat(
+            context, rpc_capsules)
+        if heartbeat:
+            collection.host_heartbeat_interval = heartbeat
         moves = view.move_statuses(context, rpc_capsules)
         collection.capsules = \
             [view.format_capsule(url, p, context,
@@ -657,7 +664,7 @@ class CapsuleController(base.Controller):
             if not trait:
                 raise exception.InvalidCapsuleTemplate(
                     "unsupported architecture %s" % arch)
-            extra_spec['trait:%s' % trait] = 'required' 
+            extra_spec['trait:%s' % trait] = 'required'
 
         new_capsule.image = CONF.sandbox_image
         new_capsule.image_driver = CONF.sandbox_image_driver

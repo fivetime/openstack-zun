@@ -53,14 +53,28 @@ HOST_NONE = ''
 
 def host_statuses(context, hosts):
     """What each of the hosts is said to be, asked for all at once."""
+    return hosts_and_their_heartbeat(context, hosts)[0]
+
+
+def hosts_and_their_heartbeat(context, hosts):
+    """host_statuses(), and the seconds between two heartbeats of them.
+
+    The longest among these hosts: who waits that long has waited for each
+    of them. None when one of them has not said, or has no service: a
+    number that leaves a host out could be too short for it, and too short
+    a wait takes a good host for a failed one. A silent host keeps the
+    number it last recorded.
+    """
     hosts = {host for host in hosts if host}
     if not hosts:
-        return {}
+        return {}, None
     group = ServiceGroup()
     now = None
     said = dict.fromkeys(hosts, HOST_NONE)
+    intervals = {}
     for service in objects.ZunService.list_by_hosts(
             context, 'zun-compute', sorted(hosts)):
+        intervals[service.host] = service.heartbeat_interval
         if service.fenced and now is None:
             # By the clock that wrote fenced_at, and not by this host's.
             now = dbapi.get_db_utcnow(context)
@@ -74,4 +88,6 @@ def host_statuses(context, hosts):
         else:
             status = HOST_UP
         said[service.host] = status
-    return said
+    if len(intervals) < len(hosts) or not all(intervals.values()):
+        return said, None
+    return said, max(intervals.values())

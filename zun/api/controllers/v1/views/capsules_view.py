@@ -66,6 +66,11 @@ def host_statuses(context, capsules):
         context, capsules, policies.CAPSULE % 'get:host_status')
 
 
+def hosts_and_their_heartbeat(context, capsules):
+    return containers_view.hosts_and_their_heartbeat(
+        context, capsules, policies.CAPSULE % 'get:host_status')
+
+
 #: The states a capsule is in while it is being moved, or after a move of
 #: it failed. Any other has no move worth asking the records about, which
 #: is nearly every capsule of nearly every listing.

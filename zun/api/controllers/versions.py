@@ -221,6 +221,9 @@ REST_API_VERSION_HISTORY = """REST API Version History:
     * 1.89 - Add terminationGracePeriodSeconds to a capsule's spec and
              grace_period to its delete: the seconds its containers are
              given to stop by themselves.
+    * 1.90 - Add host_heartbeat_interval to the listing of capsules: the
+             seconds between two heartbeats of the hosts of the capsules
+             listed, the longest of them.
 
     ⚠️ The fields this fork adds are served to every caller rather than
     gated on the requested version: a client asking for 1.40 still receives
@@ -233,7 +236,7 @@ REST_API_VERSION_HISTORY = """REST API Version History:
 """
 
 BASE_VER = '1.1'
-CURRENT_MAX_VER = '1.89'
+CURRENT_MAX_VER = '1.90'
 
 
 class Version(object):

@@ -274,6 +274,7 @@ def get_test_zun_service(**kwargs):
         'fenced_at': kwargs.get('fenced_at'),
         'cleaned': kwargs.get('cleaned', False),
         'report_count': kwargs.get('report_count', 13),
+        'heartbeat_interval': kwargs.get('heartbeat_interval'),
         'created_at': kwargs.get('created_at'),
         'updated_at': kwargs.get('updated_at'),
         'availability_zone': kwargs.get('availability_zone', 'fake-zone'),

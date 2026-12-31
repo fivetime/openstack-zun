@@ -95,9 +95,18 @@ def host_statuses(context, records,
 
     None for who may not: nothing is looked up then.
     """
+    return hosts_and_their_heartbeat(context, records, action)[0]
+
+
+def hosts_and_their_heartbeat(
+        context, records, action=policies.CONTAINER % 'get_one:host_status'):
+    """host_statuses(), and how often those hosts say they are up.
+
+    Both None for who may not see what a host is.
+    """
     if not context.can(action, fatal=False):
-        return None
-    return servicegroup.host_statuses(
+        return None, None
+    return servicegroup.hosts_and_their_heartbeat(
         context, [record.host for record in records])
 
 

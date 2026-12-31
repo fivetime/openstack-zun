@@ -84,6 +84,10 @@ class ZunServicePeriodicTasks(periodic_task.PeriodicTasks):
             else:
                 self.zun_service_ref.availability_zone = \
                     self.availability_zone
+        # What a reader of host_status waits by, so what this service does
+        # and not what the file of the one that answers says.
+        self.zun_service_ref.heartbeat_interval = int(
+            self.conf.service_heartbeat_interval)
         if started:
             self.zun_service_ref.report_started()
         else:

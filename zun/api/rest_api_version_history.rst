@@ -917,3 +917,23 @@ user documentation.
   ended, with its back-off, and its ``postStart`` is run again. A failure is
   counted as that of a ``preStop`` is: ``post_start_failures``,
   ``post_start_failed_at`` and ``post_start_failure``.
+
+1.90
+----
+
+  Add ``host_heartbeat_interval`` to the listing of capsules, beside
+  ``capsules``: the seconds between two heartbeats of the hosts the listed
+  capsules are on, the longest among them. One who reads ``host_status``
+  and waits before it takes a silent host for a failed one waits by this,
+  and not by a number of its own. Each ``zun-compute`` records the interval
+  it runs with (``service_heartbeat_interval``), so it is what the hosts
+  do and not what the file of the answering ``zun-api`` says; a host that
+  is silent keeps the number it last recorded.
+
+  The number speaks for the page it comes with. It is left out when one of
+  those hosts has not recorded one -- a ``zun-compute`` older than this --
+  or has no service, when no listed capsule is on a host, and for a caller
+  who may not see ``host_status``. Capsules that have no host yet do not
+  count. A listing asked for with ``fields`` does not carry it.
+
+  As with the other fields this fork adds, it is served to every version.

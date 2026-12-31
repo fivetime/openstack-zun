@@ -24,7 +24,8 @@ class ZunService(base.ZunPersistentObject, base.ZunObject):
     # Version 1.2: Add availability_zone field
     # Version 1.3: Add fenced_at field
     # Version 1.4: Add cleaned field
-    VERSION = '1.4'
+    # Version 1.5: Add heartbeat_interval field
+    VERSION = '1.5'
 
     fields = {
         'id': fields.IntegerField(),
@@ -40,6 +41,7 @@ class ZunService(base.ZunPersistentObject, base.ZunObject):
         'fenced_at': fields.DateTimeField(nullable=True, tzinfo_aware=False),
         'cleaned': fields.BooleanField(),
         'report_count': fields.IntegerField(),
+        'heartbeat_interval': fields.IntegerField(nullable=True),
         'availability_zone': fields.StringField(nullable=True),
     }
 

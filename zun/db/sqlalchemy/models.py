@@ -126,6 +126,9 @@ class ZunService(Base):
     cleaned = Column(Boolean, nullable=False, default=False,
                      server_default=sql.false())
     report_count = Column(Integer, nullable=False, default=0)
+    # The seconds between two heartbeats, as the service runs. Null for
+    # one that has not said.
+    heartbeat_interval = Column(Integer, nullable=True)
     availability_zone = Column(String(255), nullable=True)
 
 
