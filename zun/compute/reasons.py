@@ -32,6 +32,8 @@ NOT_REBUILT = _('The container could not be rebuilt')
 # is named and nothing of the platform: its owner reads this.
 NOT_MOVED = _('Its host failed and it could not be started on another')
 VOLUME_NOT_ATTACHED = _('A volume of the container could not be attached')
+VOLUME_NOT_GIVEN = _('A volume could not be given to the container as it '
+                     'started; it may work when tried again')
 NO_ROOM = _('The node chosen for this container did not have enough room')
 # ⚠️ kubezun reads these two: "failed to start sandbox" is worth trying again
 # and "no runtime for" is not (pkg/zun/status.go, SandboxFailed). They are the
@@ -92,6 +94,12 @@ _IMAGE_GONE = re.compile(r'no such image', re.I)
 # What the Kata agent of this fork says of a share it could not mount as the
 # VM started. Read before _SANDBOX, whose words it comes wrapped in.
 _EXPORT = re.compile(r'could not mount the NFS export')
+# The runtime's, of a block volume it could not plug into the VM of a
+# container that was being made: the volume was attached to the node, and
+# was slow or busy when the VM was to take it.
+_VOLUME_INTO_VM = re.compile(r'handle direct volume.{0,2000}?'
+                             r'(hotplug block device|failed to add device)',
+                             re.S)
 _SANDBOX = re.compile(r'failed to start sandbox'
                       r'|failed to setup network for sandbox')
 _PULL = re.compile(r'failed to pull|error on pulling image|pull access denied'
@@ -176,6 +184,8 @@ def for_tenant(error, fallback):
         return NO_RUNTIME
     if _EXPORT.search(text):
         return EXPORT_NOT_MOUNTED
+    if _VOLUME_INTO_VM.search(text):
+        return VOLUME_NOT_GIVEN
     if _SANDBOX.search(text):
         return SANDBOX_NOT_STARTED
     if _PULL.search(text):

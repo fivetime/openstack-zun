@@ -167,6 +167,30 @@ class WhatKubezunReadsTest(test_base.BaseTestCase):
             self._reason('No more IP addresses available on network '
                          '4939555d-c9af-480d-a4b7-4cbf0a06f54c.'))
 
+    def test_a_volume_that_did_not_get_into_the_container_as_it_started(
+            self):
+        """The runtime's own words, tk-001-002 2026-12-31: a slow volume.
+
+        Said so that its owner knows what failed and that another try may
+        do, and without the device, the path or the runtime's stack.
+        """
+        error = Exception(
+            'failed to create containerd task: failed to create shim task: '
+            'Others("failed to handle message create container\n\nCaused '
+            'by:\n    0: handler volumes\n    1: handle direct volume\n'
+            '    2: new sid \"0b34\" rawblock volume Mount { destination: '
+            '\"/data\", source: Some(\"/run/zun/block-volumes/d0aa.mounts'
+            '/55ca\") }\n    3: do handle device failed.\n    4: failed '
+            'to add device\n    5: hotplug block device\n    6: '
+            'blockdev-add backend Io(Os { code: 11, kind: WouldBlock, '
+            'message: \"Resource temporarily unavailable\" })')
+
+        reason = reasons.for_tenant(error, self.FALLBACK)
+
+        self.assertEqual(reasons.VOLUME_NOT_GIVEN, reason)
+        self.assertIn('again', reason)
+        self.assertNotIn(reason, reasons.will_not_mend())
+
     def test_failed_post_start_sentence(self):
         """kubezun reads it, and it has nothing of what the hook printed."""
         self.assertEqual(
