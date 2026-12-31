@@ -11,6 +11,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import time
+
+from oslo_log import log as logging
 from oslo_utils import timeutils
 
 import zun.conf
@@ -18,6 +21,43 @@ from zun.db import api as dbapi
 from zun import objects
 
 CONF = zun.conf.CONF
+LOG = logging.getLogger(__name__)
+
+
+#: Seconds between two readings of the database's clock.
+CLOCK_READ_EVERY = 60
+
+_clock = {'ahead': None, 'read_at': None}
+
+
+def forget_the_clock():
+    _clock.update(ahead=None, read_at=None)
+
+
+def _now_by_the_database():
+    """The time as the database has it, which wrote the heartbeats.
+
+    A heartbeat is stamped by the database. Compared with the clock of
+    the host that answers, the seconds the two clocks are apart count as
+    silence, or hide it. The database is asked how far ahead of this
+    host it is once in a while, not for every service judged; where it
+    does not answer, what it said last stands, and this host's clock
+    before it has said anything.
+    """
+    at = time.monotonic()
+    if _clock['read_at'] is None or \
+            at - _clock['read_at'] >= CLOCK_READ_EVERY:
+        try:
+            before = timeutils.utcnow()
+            there = dbapi.get_db_utcnow(None)
+            _clock['ahead'] = there - before
+        except Exception:
+            LOG.warning('The clock of the database could not be read; '
+                        'heartbeats are judged by what it said last',
+                        exc_info=True)
+        _clock['read_at'] = at
+    now = timeutils.utcnow()
+    return now + _clock['ahead'] if _clock['ahead'] is not None else now
 
 
 class ServiceGroup(object):
@@ -32,7 +72,7 @@ class ServiceGroup(object):
 
         last_heartbeat = (member.last_seen_up or
                           member.updated_at or member.created_at)
-        now = timeutils.utcnow()
+        now = _now_by_the_database()
         elapsed = timeutils.delta_seconds(last_heartbeat, now)
         is_up = abs(elapsed) <= self.service_down_time
         return is_up

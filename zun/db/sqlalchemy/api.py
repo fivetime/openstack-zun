@@ -1146,7 +1146,9 @@ class Connection(object):
 
             if 'report_count' in values:
                 if values['report_count'] > ref.report_count:
-                    ref.last_seen_up = timeutils.utcnow()
+                    # By the database's clock, which is the one it is
+                    # read by: not this host's, and not the reader's.
+                    ref.last_seen_up = _db_utcnow()
 
             if if_cleaned:
                 # Asked to let the host back only if it is clean, and the
