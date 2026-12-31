@@ -3020,7 +3020,10 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
     def _populate_container_state(self, container, response):
         state = response.state
         if state == api_pb2.ContainerState.CONTAINER_CREATED:
-            container.status = consts.CREATED
+            if container.status != consts.RESTARTING:
+                # Else its next run, made and not yet started: a look in
+                # that instant said Created of a container that had run.
+                container.status = consts.CREATED
         elif state == api_pb2.ContainerState.CONTAINER_RUNNING:
             # ⚠️ The CRI has no paused state to report, so a frozen container
             # arrives here as running -- which is how a container that has
@@ -3051,6 +3054,8 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
         elif state == api_pb2.ContainerState.CONTAINER_EXITED:
             container.status = consts.STOPPED
             self._record_exit(container)
+            if self._between_two_runs(container):
+                container.status = consts.RESTARTING
         elif state == api_pb2.ContainerState.CONTAINER_UNKNOWN:
             LOG.debug('State is unknown, status: %s', state)
             container.status = consts.UNKNOWN
@@ -3886,7 +3891,7 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
                                 {'id': container.container_id, 'err': e})
                     continue
 
-                if (container.status == consts.STOPPED
+                if (container.status in (consts.STOPPED, consts.RESTARTING)
                         and (container.status_detail or '').startswith('exit:')
                         and self._restart_on_exit(context, capsule,
                                                   container)):
@@ -4157,7 +4162,8 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
         restarting = self.RESTARTING_POLICIES
         wanted = [c for c in containers
                   if c.task_state is None and c.container_id
-                  and c.status in (consts.RUNNING, consts.STOPPED)
+                  and c.status in (consts.RUNNING, consts.STOPPED,
+                                   consts.RESTARTING)
                   and (c.auto_remove
                        or (c.restart_policy or {}).get('Name') in restarting)]
         if not wanted:
@@ -4185,7 +4191,8 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
                 if (fresh.task_state is not None
                         or fresh.container_id != container.container_id
                         or fresh.status not in (consts.RUNNING,
-                                                consts.STOPPED)):
+                                                consts.STOPPED,
+                                                consts.RESTARTING)):
                     # Started again, or being deleted by its owner.
                     continue
                 try:
@@ -4597,6 +4604,25 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
             return False
         limit = int(policy.get('MaximumRetryCount') or 0)
         return not (limit and _restart_count(container) >= limit)
+
+    def _between_two_runs(self, container):
+        """Whether a container that exited is waiting for its next run.
+
+        Docker calls that restarting, and its driver records it. The
+        runtime here says exited either way, and so did this driver: an
+        owner who looked in the wait before the next run read a
+        container that had ended for good.
+
+        Of a container of its own only. A capsule's member is reported
+        in kubernetes' terms, which have no such state.
+        """
+        if getattr(container, 'container_type', None) != consts.TYPE_CONTAINER:
+            return False
+        if not (container.status_detail or '').startswith('exit:'):
+            # Stopped by its owner, or an exit that could not be read:
+            # _start_again_soon leaves both down.
+            return False
+        return self.brings_back(container)
 
     RETRIES_SPENT_REASON = _(
         'This container exited with a non-zero code %(code)s and its '

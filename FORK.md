@@ -2165,3 +2165,18 @@ dockerd 一启动就按重启策略把容器拉起来,早于 zun-compute 核对�
 - 做法:`driver.start` 成功后把两处计数清零(`_count_restarts_again`);启动失败不动。策略重启和探针重启不走 `start`,照旧累加。胶囊不走这条路径。
 - 测试床 node-04(CRI 驱动)逐秒观察:`on-failure:2` 的容器重启两次后停下(计数 2);手动 start 后计数回到 0,又重启两次(1、2)后停下。
 
+
+## CRI 驱动:等待策略重启的容器显示 Restarting(2026-12-31)
+
+起因:openstack-test 和 portainer-test 在 zun-worker4 上都看到,两次自动重启之间容器显示 Stopped(docker 客户端里是 exited),有一瞬间还显示 Created;Docker 节点显示 Restarting。只看状态的用户或脚本会以为容器已经结束、不会再起。
+
+原因:CRI 运行时只会说"已退出",驱动照写 Stopped;Docker 驱动的 Restarting 是 dockerd 自己报的。
+
+做法(只改 `zun/container/cri/driver.py`):
+- 运行时报已退出时,如果它是普通容器、记录上有退出码、且重启策略还会把它拉起来(`brings_back`),状态写 Restarting,否则仍写 Stopped。
+- 所以这些情况仍是 Stopped:没有重启策略;主人自己停的;`on-failure` 正常退出(0)或重试次数用完;退出码读不到。
+- 新的一次运行已创建但还没启动的那一瞬间,保持 Restarting,不显示 Created。
+- 胶囊的成员容器不变(按 Kubernetes 的说法报,没有这个状态)。
+- 接口规则沿用 Docker 驱动已有的:Restarting 的容器可以 stop,不带 force 的删除返回 409,start 返回 409。
+
+测试:`zun/tests/unit/container/cri/test_between_two_runs.py`(10 项)。测试床(node-04 临时切 CRI 驱动):`on-failure:2` 依次显示 Running→Restarting→Running→Restarting→Running→Stopped;`always` 在等待时显示 Restarting,此时 stop 返回 202 并保持 Stopped,再 start 后计数回到 0。
