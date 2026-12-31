@@ -1393,6 +1393,10 @@ class Manager(periodic_task.PeriodicTasks):
                               exception.CapsuleCreateAbandoned)):
             # The second: deleted while it was being made, by the tenant.
             LOG.info(message, str(error))
+        elif reasons.for_tenant(error, None) in reasons.will_not_mend():
+            # What was asked for and cannot be had -- a user or a command
+            # the image has not -- on this node or any other.
+            LOG.info(message, str(error))
         else:
             LOG.exception(message, str(error))
 

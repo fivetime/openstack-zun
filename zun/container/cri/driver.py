@@ -443,6 +443,28 @@ def _security_context(container):
     return driver.security_context_of(container)
 
 
+#: On a container made without the user it was asked to run as, because
+#: its image has no such user: it stands in for the one asked for until
+#: the start, which makes that one and is refused.
+STANDS_IN = 'zun.openstack.org/stands-in-without'
+
+_NOT_IN_ITS_IMAGE = (reasons.USER_NOT_FOUND, reasons.GROUP_NOT_FOUND)
+
+
+def _names_what_its_image_has_not(error):
+    """Whether the runtime refused a user or a group the image has not."""
+    return reasons.for_tenant(error, None) in _NOT_IN_ITS_IMAGE
+
+
+def _without_its_user(config):
+    """Make of this config that of a stand-in: as its image says to run."""
+    context = config.linux.security_context
+    for field in ('run_as_user', 'run_as_username', 'run_as_group'):
+        context.ClearField(field)
+    del context.supplemental_groups[:]
+    config.annotations[STANDS_IN] = 'user'
+
+
 def _apply_user(container, kwargs):
     """Translate the container's `user` onto the CRI's three fields.
 
@@ -1754,7 +1776,7 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
 
     def _create_container(self, context, capsule, container,
                           requested_volumes, start=True, attempt=None,
-                          instead_of=None):
+                          instead_of=None, without_user=False):
         """Create one container inside a sandbox, and start it by default.
 
         A capsule's containers are started as they are made -- a capsule has
@@ -1765,6 +1787,9 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
 
         instead_of: the container of the runtime this one replaces, whose
         image and disk size it has.
+
+        without_user: make a stand-in that runs as its image says, for one
+        whose user the image has not (see create()).
         """
         disk_size = None
         # A container of its own keeps no record: its healthcheck is what its
@@ -1793,6 +1818,8 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
                                                       attempt=attempt,
                                                       image=image,
                                                       disk_size=disk_size)
+        if without_user:
+            _without_its_user(container_config)
         response = self.runtime_stub.CreateContainer(
             api_pb2.CreateContainerRequest(
                 pod_sandbox_id=capsule.container_id,
@@ -5147,8 +5174,30 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
             # container id it gets back. Both are needed for a moment and
             # only one field holds them, which is why the sandbox is
             # labelled.
-            self._create_container(context, container, container,
-                                   requested_volumes, start=False)
+            try:
+                self._create_container(context, container, container,
+                                       requested_volumes, start=False)
+            except grpc.RpcError as e:
+                if not _names_what_its_image_has_not(e):
+                    raise
+                # docker finds this out when the container starts: its
+                # create answers 201, the start fails, and the container
+                # is there to be looked at and removed. The runtime here
+                # looks the user up as the container is made, so the
+                # create failed and left nothing, and one client saw
+                # either by the node it was given. A stand-in is made
+                # that runs as the image says and is never started: the
+                # start makes the one that was asked for, and fails as
+                # docker's does.
+                LOG.info('Container %(uuid)s asks for a user or group its '
+                         'image has not (%(why)s); it is created all the '
+                         'same and refused when it is started',
+                         {'uuid': container.uuid, 'why': e.details()})
+                container.container_id = (self._sandbox_of(container) or
+                                          container.container_id)
+                self._create_container(context, container, container,
+                                       requested_volumes, start=False,
+                                       without_user=True)
         except Exception:
             # ⚠️ As for a capsule: the manager unsets the host and the API
             # then drops the row without telling this node, so the sandbox
@@ -5245,7 +5294,8 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
             self._move_to_a_new_sandbox(context, container)
             # Said when what it wrote could not be taken along.
             rebuilt = container.status_reason == self.REBUILT_REASON
-        if self._left_for_the_start(context, container):
+        if (self._left_for_the_start(context, container) or
+                self._stands_in(container)):
             self._create_again_with_volumes(context, container)
         try:
             self.runtime_stub.StartContainer(
@@ -5322,6 +5372,22 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
         """
         sandbox = self._sandbox_of(container)
         return sandbox is not None and not self._sandbox_alive(sandbox)
+
+    def _stands_in(self, container):
+        """Whether what was made is a stand-in for what was asked for.
+
+        One made without the user it is to run as (see create()). Making
+        the one asked for is refused by the runtime, in its own words,
+        and the stand-in is left for the next start to be refused too.
+        """
+        try:
+            status = self.runtime_stub.ContainerStatus(
+                api_pb2.ContainerStatusRequest(
+                    container_id=container.container_id)).status
+        except grpc.RpcError:
+            return False
+        return (status.state == api_pb2.ContainerState.CONTAINER_CREATED
+                and STANDS_IN in status.annotations)
 
     def _left_for_the_start(self, context, container):
         """Whether a volume attached since the create is not in what was made.

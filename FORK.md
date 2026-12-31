@@ -2144,3 +2144,10 @@ dockerd 一启动就按重启策略把容器拉起来,早于 zun-compute 核对�
 - 新旧混跑:旧版 zun-compute 仍用自己的时钟写,效果和原来相同,不会更差。
 - 没有改:`updated_at`/`created_at`(从没发过心跳的记录退回用它们)仍是写入方的时钟。
 
+## CRI 驱动:镜像里没有指定的用户时,创建成功、启动时报错(2026-12-31)
+
+- 起因(portainer-test,tk-001-002):`User=nosuchuser` 的容器落在 Docker 节点是 create 201、start 500、容器留着;落在 CRI 节点(zun-worker4)是 create 直接 500、容器不留。同一个客户端按落到哪台看到两种结果。原因是 docker 在启动时才查用户,containerd 在建容器时就查(`no users found` / `no groups found`)。
+- 做法:普通容器的 create 遇到这两种报错时,在已建好的沙箱里造一个"占位"容器——不带用户、按镜像自己的用户,带注解 `zun.openstack.org/stands-in-without`——create 照常返回。占位容器永远不会被启动:start 看到这个注解就按原样重新建容器,运行时用它自己的话拒绝,start 失败,原因是"用户在镜像里找不到",占位容器留着,下一次 start 同样失败,容器可以查看和删除。
+- 其它创建失败不变;占位容器也建不出来时照旧撤销沙箱和端口。胶囊不变(胶囊没有"建好未启动"的状态)。
+- 日志:租户要的东西镜像里没有(用户、组、命令等 `will_not_mend()` 里的原因)导致的创建/启动失败,zun-compute 记 INFO、不带堆栈,不再是 ERROR;可能是节点问题的照旧带堆栈。
+
