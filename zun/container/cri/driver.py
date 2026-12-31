@@ -19,6 +19,7 @@ import math
 import os
 import threading
 import time
+import types
 
 import grpc
 from grpc import _channel as grpc_channel
@@ -974,6 +975,8 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
     # Capsules with a delete on its way; see abandon_create(). Empty and
     # immutable until __init__ gives this instance its own.
     _abandoned = frozenset()
+    # The time each delete on its way asked for; see hurry_stop(). As above.
+    _asked = types.MappingProxyType({})
 
     def __init__(self):
         super(CriDriver, self).__init__()
@@ -981,6 +984,7 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
         # {capsule uuid: its stop under way}, for one asked again to stop
         # with less time.
         self._stopping = {}
+        self._asked = {}
         # Filled on first use by _runtime_snapshotters().
         self._snapshotters = None
         # Filled on first use by _can_limit_host_io()/_io_device().
@@ -1117,6 +1121,8 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
                 # Whatever it says, an earlier name included: a sandbox that
                 # failed is no container's.
                 capsule.failed_container = reasons.failed_container_of(e)
+                if isinstance(e, exception.CapsuleCreateAbandoned):
+                    self._stop_what_runs_of_abandoned(context, capsule)
                 self._undo_create(context, capsule)
 
         capsule.failed_container = None
@@ -1138,6 +1144,27 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
 
     def forget_abandoned(self, capsule_uuid):
         self._abandoned.discard(capsule_uuid)
+        if capsule_uuid in self._asked:
+            del self._asked[capsule_uuid]
+
+    def _stop_what_runs_of_abandoned(self, context, capsule):
+        """Give what runs in a create that was given up its time to stop.
+
+        The delete that gave it up said how long (hurry_stop), and the
+        create unmakes what it made before that delete has its turn: left
+        to that, an init container in the middle of a migration is killed
+        with the sandbox, where a kubelet stops every container that runs.
+        Never raises; with no time asked, as it always was.
+        """
+        grace = self._asked.get(capsule.uuid)
+        if grace is None:
+            return
+        try:
+            self._stop_within(capsule, grace, context)
+        except Exception as e:
+            LOG.warning('What ran in capsule %(uuid)s, whose create was '
+                        'given up, was not asked to stop: %(err)s',
+                        {'uuid': capsule.uuid, 'err': e})
 
     def _release_cgroup_of_no_sandbox(self, capsule):
         # Best effort: neither the error that failed the create nor the
@@ -1847,6 +1874,17 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
                       {'id': member.container_id, 'err': e})
         if _is_sidecar(member) or self._capsule_restarts(capsule):
             return
+        # It ran, and how it ended is its own: without this it reads as a
+        # container that was never started.
+        try:
+            self._record_start(member)
+            member.status_detail = None
+            self._record_exit(member)
+            member.status = consts.STOPPED
+            member.save(context)
+        except Exception as e:
+            LOG.debug('Could not write down how %(uuid)s ended: %(err)s',
+                      {'uuid': member.uuid, 'err': e})
         record = (member.healthcheck or {}).get('k8s_lifecycle') or {}
         raise exception.PostStartHookFailed(
             name=_name_given(member),
@@ -7190,8 +7228,12 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
                         target=self._run_pre_stop, args=(stop, member),
                         daemon=True)
                     ahead[member.uuid].start()
+            # An init container that still runs, in a capsule deleted
+            # while it is made, is one of those stopped first.
             self._stop_at_once(stop, [
-                m for m in (capsule.containers or []) if _runs(m)])
+                m for m in (list(capsule.init_containers or []) +
+                            list(capsule.containers or []))
+                if _runs(m) and m not in sidecars])
             for member in sidecars[::-1]:
                 if member.uuid in ahead:
                     ahead[member.uuid].join(
@@ -7350,6 +7392,11 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
         called from the RPC handler, as abandon_create is, since the
         second delete queues behind the first for the capsule's lock.
         """
+        asked = self._asked.get(capsule_uuid)
+        # Kept for a create this delete gives up: see
+        # _stop_what_runs_of_abandoned.
+        self._asked[capsule_uuid] = grace if asked is None else min(asked,
+                                                                    grace)
         stop = self._stopping.get(capsule_uuid)
         if stop is None:
             return

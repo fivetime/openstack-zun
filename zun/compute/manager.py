@@ -2175,14 +2175,17 @@ class Manager(periodic_task.PeriodicTasks):
 
         # Before the spawn: a full pool would hold the delete back too, and
         # a create waiting on an init container is what fills it.
+        if grace is not None:
+            # One that is being stopped already, by a delete this one
+            # queues behind, is told now of the time this one gives it;
+            # and before a create is given up, which unmakes what it made
+            # in that time.
+            self.capsule_driver.hurry_stop(container.uuid, grace)
         if capsule:
             self.capsule_driver.abandon_create(container.uuid)
         if grace is None:
             utils.spawn_n(do_container_delete)
             return
-        # One that is being stopped already, by a delete this one queues
-        # behind, is told now of the time this one gives it.
-        self.capsule_driver.hurry_stop(container.uuid, grace)
         # ⚠️ Not in the pool: the wait is as long as a tenant chose, and a
         # few capsules told to take an hour would hold every other
         # operation of the node for it. On a thread of its own, as a

@@ -2109,3 +2109,5 @@ dockerd 一启动就按重启策略把容器拉起来,早于 zun-compute 核对�
 - 失败:先跑该容器的 preStop,再停容器(时间=胶囊宽限期,没有则 10 秒),记数 `post_start_failures` / `post_start_failed_at` / `post_start_failure`(同 preStop,只增不减、不含输出)。之后:
   - 胶囊 `restartPolicy: Never` 且不是 sidecar:抛 `PostStartHookFailed`,胶囊 Error,`failed_container`=该容器的名字,`status_reason` 固定句式 **`PostStart hook of container <name> failed: <why>`**(`<name>` 是模板里的名字,`<why>` 是 exited / timeout / could-not-run)。⚠ kubezun 按这句话读,改之前先告诉 kubezun-dev。
   - 其它策略、以及任何 sidecar:不抛错,后面的容器照常创建;被停掉的容器由原有的"容器退出后按退避重启"接手,重启时再跑 postStart。⚠ OnFailure 下如果容器收到 TERM 后以 0 退出,就不会再重启(和 kubelet 一致)。
+
+- 补充(同日):①带宽限期删除一个**还在创建中**的胶囊时,正在运行的普通 init 容器也先收到 TERM、得到宽限期(以前创建被删除打断后直接拆沙箱,init 容器被直接杀掉)。做法:删除先把时间告诉驱动(`hurry_stop` 记在 `_asked` 里),再打断创建;创建在 `_undo_create` 之前调 `_stop_what_runs_of_abandoned`。重建(rebuild)被打断的路径没有改。②`restartPolicy: Never` 的胶囊因 postStart 失败时,先把该容器的启动时间、结束时间和退出码写到成员记录上再报错。

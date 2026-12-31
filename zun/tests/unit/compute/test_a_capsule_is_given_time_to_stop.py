@@ -124,6 +124,20 @@ class TestACapsuleIsGivenTimeToStop(base.TestCase):
 
         self.assertEqual([('hurry', self.capsule.uuid, 5), 'spawn'], order)
 
+    def test_the_time_is_told_before_a_create_is_given_up(self):
+        """Given up first, the create would unmake it with no time."""
+        self.capsule.grace_period = 300
+        order = []
+        self.manager.capsule_driver.hurry_stop.side_effect = (
+            lambda uuid, grace: order.append('time'))
+        self.manager.capsule_driver.abandon_create.side_effect = (
+            lambda uuid: order.append('given up'))
+
+        with mock.patch.object(manager.utils, 'spawn_worker'):
+            self.manager.container_delete(self.context, self.capsule)
+
+        self.assertEqual(['time', 'given up'], order)
+
     def test_the_driver_is_given_the_time(self):
         self.capsule.grace_period = 45
         with mock.patch.object(self.manager, '_update_task_state'), \

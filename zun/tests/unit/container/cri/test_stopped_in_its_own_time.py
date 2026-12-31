@@ -161,6 +161,76 @@ class TestStoppedInItsOwnTime(base.TestCase):
         self.assertEqual({}, self.driver._stopping)
 
 
+class TestOneStillBeingMadeIsStoppedInItsTimeToo(base.TestCase):
+    """A delete gives up the create, which then unmakes what it made.
+
+    An init container may be running in it, a migration as likely as not.
+    A kubelet stops every container of a pod that runs, that one too.
+    """
+
+    def setUp(self):
+        super(TestOneStillBeingMadeIsStoppedInItsTimeToo, self).setUp()
+        self.driver = cri_driver.CriDriver.__new__(cri_driver.CriDriver)
+        self.driver.runtime_stub = mock.Mock()
+        self.driver._stopping = {}
+        self.driver._asked = {}
+        self.driver._abandoned = set()
+        self.context = mock.Mock()
+        self.migrate = _member('migrate')
+        self.web = _member('web')
+        self.web.status = consts.CREATING
+        self.web.container_id = None
+        self.capsule = mock.Mock(
+            uuid='c-1', container_id='sb-1', addresses=None,
+            containers=[self.web], init_containers=[self.migrate])
+        self.calls = []
+        self.driver.runtime_stub.StopContainer.side_effect = (
+            lambda request: self.calls.append((request.container_id,
+                                               request.timeout)))
+        patcher = mock.patch.object(cri_driver.time, 'monotonic',
+                                    lambda: 1000.0)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_an_init_container_that_runs_is_asked_to_stop(self):
+        self.driver._stop_within(self.capsule, 20)
+
+        self.assertEqual([('id-migrate', 20)], self.calls)
+
+    def test_one_that_has_ended_is_not(self):
+        self.migrate.status = consts.STOPPED
+
+        self.driver._stop_within(self.capsule, 20)
+
+        self.assertEqual([], self.calls)
+
+    def test_the_create_given_up_stops_what_runs_in_the_time_asked(self):
+        self.driver.hurry_stop('c-1', 20)
+
+        self.driver._stop_what_runs_of_abandoned(self.context, self.capsule)
+
+        self.assertEqual([('id-migrate', 20)], self.calls)
+
+    def test_given_up_with_no_time_asked_it_stops_nothing_first(self):
+        self.driver._stop_what_runs_of_abandoned(self.context, self.capsule)
+
+        self.assertEqual([], self.calls)
+
+    def test_the_time_asked_is_forgotten_with_the_delete(self):
+        self.driver.hurry_stop('c-1', 20)
+        self.driver.forget_abandoned('c-1')
+
+        self.assertEqual({}, self.driver._asked)
+
+    def test_asked_twice_the_shorter_time_holds(self):
+        self.driver.hurry_stop('c-1', 5)
+        self.driver.hurry_stop('c-1', 20)
+
+        self.driver._stop_what_runs_of_abandoned(self.context, self.capsule)
+
+        self.assertEqual([('id-migrate', 5)], self.calls)
+
+
 class TestAskedAgainWithLessTimeItIsStoppedSooner(base.TestCase):
     """kubectl delete --grace-period=N on a pod that is already going."""
 
@@ -168,6 +238,7 @@ class TestAskedAgainWithLessTimeItIsStoppedSooner(base.TestCase):
         super(TestAskedAgainWithLessTimeItIsStoppedSooner, self).setUp()
         self.driver = cri_driver.CriDriver.__new__(cri_driver.CriDriver)
         self.driver.runtime_stub = mock.Mock()
+        self.driver._asked = {}
         self.driver._stopping = {}
         self.web = _member('web')
         self.capsule = mock.Mock(uuid='c-1', container_id='sb-1',

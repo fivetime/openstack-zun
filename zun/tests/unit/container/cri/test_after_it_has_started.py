@@ -93,6 +93,23 @@ class TestAfterItHasStarted(base.TestCase):
         self.assertEqual('exited', record['post_start_failure'])
         self.assertNotIn('secret', str(record))
 
+    def test_how_the_container_ended_is_put_on_record_first(self):
+        """It ran: who reads the capsule is to see that, and its exit."""
+        self.result = (1, b'', b'')
+        member = _member({'postStart': HOOK})
+        with mock.patch.object(cri_driver.CriDriver, '_record_start') as (
+                start), mock.patch.object(cri_driver.CriDriver,
+                                          '_record_exit') as ended:
+            self.assertRaises(
+                exception.PostStartHookFailed,
+                self.driver._after_it_started, self.context, self.capsule,
+                member)
+
+        start.assert_called_once_with(member)
+        ended.assert_called_once_with(member)
+        self.assertEqual(consts.STOPPED, member.status)
+        member.save.assert_called_once_with(self.context)
+
     def test_its_pre_stop_is_run_before_it_is_stopped(self):
         self.result = (1, b'', b'')
         member = _member({'postStart': HOOK,
