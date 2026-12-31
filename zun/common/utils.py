@@ -137,8 +137,22 @@ VALID_CAPSULE_RESTART_POLICY = {
 }
 
 
+#: What a container between two runs of its restart policy is not
+#: asked like a stopped one. Removing it takes a stop, as docker has it
+#: ("stop the container before removing or force remove"); a start is
+#: answered where it is asked, the next run being on its way.
+NOT_AS_STOPPED = ('delete', 'start')
+
+
 def validate_container_state(container, action):
-    if container.status not in VALID_STATES[action]:
+    status = container.status
+    if status == consts.RESTARTING and action not in NOT_AS_STOPPED:
+        # It has exited, and is asked what a stopped one is: when the
+        # CRI driver began to say Restarting where it had said Stopped,
+        # `docker rm -f` of a container that kept failing was refused.
+        status = consts.STOPPED if consts.STOPPED in VALID_STATES[
+            action] else status
+    if status not in VALID_STATES[action]:
         raise exception.InvalidStateException(
             id=container.uuid,
             action=action,

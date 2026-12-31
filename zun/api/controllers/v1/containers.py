@@ -1375,6 +1375,11 @@ class ContainersController(base.Controller):
         """
         container = api_utils.get_resource('Container', container_ident)
         check_policy_on_container(container.as_dict(), "container:start")
+        if container.status == consts.RESTARTING:
+            # Its restart policy is starting it: docker answers that it
+            # is started already, and does nothing.
+            pecan.response.status = 202
+            return
         utils.validate_container_state(container, 'start')
         LOG.debug('Calling compute.container_start with %s',
                   container.uuid)
