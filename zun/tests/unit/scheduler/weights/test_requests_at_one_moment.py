@@ -204,6 +204,38 @@ class TestReplicasMadeAtOneMoment(base.TestCase):
 
         self.assertEqual(first, self._first(alone))
 
+    def test_with_one_placed_and_one_waiting_the_third_is_not_with_it(self):
+        """Four replicas, three on one host and one on the other (testbed).
+
+        The one that waits will take the host that carries none; the
+        third is to count it there, not to take that host as well.
+        """
+        self.hosts = [_host('a'), _host('b')]
+        self.hosts = [_host('a'), _host('b'), _host('c')]
+        self._capsule(5, host='a')
+        waiting, third = self._capsule(6), self._capsule(7)
+
+        for _ in range(20):
+            taken = self._first(waiting)
+            self.assertIn(taken, ('b', 'c'))
+            self.assertEqual({'a', 'b', 'c'},
+                             {'a', taken, self._first(third)})
+
+    def test_four_end_two_and_two_whoever_has_its_host_by_then(self):
+        import itertools
+        self.hosts = [_host('a'), _host('b')]
+        for placed_by_then in itertools.product((True, False), repeat=3):
+            self.rows = []
+            made = [self._capsule(id) for id in (5, 6, 7, 8)]
+            chosen = []
+            for index, capsule in enumerate(made):
+                # Each is weighed with those before it placed or not yet.
+                for earlier, has in zip(made[:index], placed_by_then):
+                    earlier.host = chosen[made.index(earlier)] if has else None
+                chosen.append(self._first(capsule))
+            self.assertEqual(['a', 'a', 'b', 'b'], sorted(chosen),
+                             placed_by_then)
+
     def test_owners_made_together_do_not_all_begin_on_one_host(self):
         """What choosing among the best few is for, kept."""
         firsts = set()

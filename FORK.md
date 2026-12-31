@@ -2123,6 +2123,7 @@ dockerd 一启动就按重启策略把容器拉起来,早于 zun-compute 核对�
 
 - 现象(测试床,kubezun-dev 报):同一个 ReplicaSet 的两个 Pod 同时创建,两个胶囊落在同一台。原因:主机是先选后占,两个请求称重时对方都还没有主机,"按主机数同一 owner 的胶囊"两边都是 0,于是和无 owner 的容器一样在最好的几台里随机挑,两副本的 Deployment 有一半概率叠在一台。
 - 做法(`zun/scheduler/weights/__init__.py` `_each_of_an_owner_its_own`、`anti_affinity.py` `ahead_of`):带 `kubezun.kubezoo.io/owner-uid` 标签的胶囊不再随机。在"该 owner 胶囊最少"的那些主机里,按大家都看到的同一个顺序(权重降序、主机名),取第 `起点 + ahead` 台;`ahead` = 同 owner、比自己先建(记录 id 更小)、状态 Creating、还没有主机、建了不到 120 秒的胶囊数;起点 = owner 的 crc32 对 `host_subset_size` 取模(不同 owner 同时创建时不会都从最好的那台开始)。不加锁,不多一次查询(用的是原来就有的那次 `Capsule.list`)。
+- 同日补充(kubezun-dev 四副本实测 3+1):只数已有主机的会出错——第一个已落 A、第二个还在等、第三个看到"B 最少"就去了 B,而第二个也正要去 B。现在先把排在前面、还没主机的在心里逐个放到当时最少的主机上,再给自己取最少的那台。
 - 没有 owner 标签的容器和胶囊:完全不变(`host_subset_size`、`shuffle_best_same_weighed_hosts` 照旧)。
 - 局限:两个请求看到的可用内存不同(中间有别的占用落地)时顺序可能不一致,仍可能落同一台;这只是软性分散,先选后占的循环没变。
 - 另:测试床以前没配 `host_subset_size`(默认 1),所以同时创建的无 owner 胶囊全落最好的一台;已和生产一样配成 2。

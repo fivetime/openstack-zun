@@ -87,20 +87,35 @@ def _each_of_an_owner_its_own(scored, owner, ahead):
     owner is, the two of a two-replica Deployment were on one machine
     every other time (testbed, 2026-12-31).
 
-    So not by chance: among the hosts that carry the fewest of the owner,
-    in the one order all of them see, the capsule takes the host as many
-    places on as there are capsules of the owner ahead of it without a
-    host. Where the first of them begins is the owner's own, one of the
-    best few (host_subset_size) as chance would have had it, so that many
-    owners made together do not all begin on the best host.
+    So not by chance. The hosts are put in the one order all of them see
+    -- by what only breaks ties, then by name -- and those of the owner
+    that were made before this one and have no host yet are placed first,
+    in thought: each on the host that then carries the fewest of the
+    owner, the earlier in that order where several do. This one takes the
+    host that carries the fewest after that. Counting only those that
+    have a host, the third of four took the empty host that the second,
+    still waiting, was about to take (testbed: three and one).
+
+    Where the order begins is the owner's own, one of the best few
+    (host_subset_size) as chance would have had it, so that many owners
+    made together do not all begin on the best host.
     """
     if not scored:
         return scored
-    level = sorted((entry for entry in scored if entry[1] == scored[0][1]),
-                   key=lambda entry: (-entry[0], str(entry[2].hostname)))
-    few = min(max(1, CONF.scheduler.host_subset_size), len(level))
-    begin = zlib.crc32(owner.encode('utf-8', 'replace')) % few
-    chosen = level[(begin + ahead) % len(level)]
+    order = sorted(scored, key=lambda entry: (-(entry[0] - entry[1]),
+                                              str(entry[2].hostname)))
+    begin = zlib.crc32(owner.encode('utf-8', 'replace')) % min(
+        max(1, CONF.scheduler.host_subset_size), len(order))
+    order = order[begin:] + order[:begin]
+    # What ranks is the count of the owner there, negated.
+    carries = [-entry[1] for entry in order]
+
+    def fewest():
+        return min(range(len(order)), key=lambda i: (carries[i], i))
+
+    for _ in range(ahead):
+        carries[fewest()] += 1
+    chosen = order[fewest()]
     return [chosen] + [entry for entry in scored if entry is not chosen]
 
 
