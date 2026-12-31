@@ -5335,7 +5335,27 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
             # The one _restart_exited just set has to survive, though: it
             # describes the container that is running now.
             container.status_reason = None
+        self._count_restarts_again(container)
         return container
+
+    @staticmethod
+    def _count_restarts_again(container):
+        """A start of the owner's: restarts are counted from here.
+
+        As docker's RestartCount goes back to 0 at one. The count is of
+        the times the container came back by itself -- its restart
+        policy, a probe -- and what an on-failure policy's limit is held
+        against, so a container started by hand had no tries left.
+        """
+        if _restart_count(container):
+            healthcheck = dict(container.healthcheck or {})
+            state = dict(healthcheck.get('k8s_probe_state') or {})
+            state['restarts'] = 0
+            state.pop('last_restart_probe', None)
+            healthcheck['k8s_probe_state'] = state
+            container.healthcheck = healthcheck
+        if getattr(container, 'restart_count', None):
+            container.restart_count = 0
 
     #: The sandbox of a stopped container is a machine that goes on
     #: running with the container's volumes plugged in, so it is put away

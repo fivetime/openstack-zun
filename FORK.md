@@ -2159,3 +2159,9 @@ dockerd 一启动就按重启策略把容器拉起来,早于 zun-compute 核对�
   - 代价:第一次遇到某个镜像要解压它的层直到找到 /etc/group(通常在最底层,所以大镜像要把上面的层都过一遍);只有用了组名的容器才付,之后走缓存。
 - 退出码(同日,两个测试会话都指出):用户/组不存在、启动被拒后,Docker 节点的记录是 exit_code 128(dockerd 给的),CRI 节点是空,网关显示成 0,只看退出码的脚本会当成成功。CRI 驱动现在在这种启动失败时把 exit_code 记成 128。测试床两种驱动实测都是 128,75 秒后(过了一轮周期核对)仍是 128。
 
+## CRI 驱动:主人启动容器时重启计数清零(2026-12-31)
+
+- 起因(portainer-test,zun-worker4,可稳定复现):手动 stop 再 start 后 RestartCount 仍是旧值。docker 在主人启动容器时把 RestartCount 清零;CRI 驱动的计数(`k8s_probe_state.restarts` 和记录上的 `restart_count`)一直累加。后果不只是显示:on-failure 的重试上限是拿这个计数比的,用完上限的容器手动再启动后一次重试机会都没有。
+- 做法:`driver.start` 成功后把两处计数清零(`_count_restarts_again`);启动失败不动。策略重启和探针重启不走 `start`,照旧累加。胶囊不走这条路径。
+- 测试床 node-04(CRI 驱动)逐秒观察:`on-failure:2` 的容器重启两次后停下(计数 2);手动 start 后计数回到 0,又重启两次(1、2)后停下。
+

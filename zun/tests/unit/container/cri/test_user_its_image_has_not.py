@@ -264,3 +264,52 @@ class TestWhatTheNodeLogs(base.TestCase):
             self.assertEqual((0, 1), (stack.call_count, info.call_count))
             utils.say_what_a_task_raised(broke, _Runtime('no room'))
             self.assertEqual((1, 1), (stack.call_count, info.call_count))
+
+
+class TestAStartOfTheOwners(base.TestCase):
+    """docker counts restarts since the owner last started the container.
+
+    Its RestartCount goes back to 0 at a start of the owner's. Here it
+    stayed: a container stopped and started by hand still read as one
+    that had come back by itself, and one allowed three tries after a
+    failure had none left for its next run (portainer-test, zun-worker4).
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.driver = cri_driver.CriDriver.__new__(cri_driver.CriDriver)
+        self.driver.runtime_stub = mock.Mock()
+        for name in ('_sandbox_is_behind', '_sandbox_was_put_away',
+                     '_left_for_the_start', '_stands_in'):
+            p = mock.patch.object(self.driver, name, return_value=False)
+            p.start()
+            self.addCleanup(p.stop)
+        self.container = mock.Mock(
+            uuid='c-uuid', container_id='c', status_reason=None,
+            restart_count=3,
+            healthcheck={'test': ['CMD', 'true'], 'k8s_probe_state': {
+                'restarts': 3, 'last_restart_probe': 'x', 'kept': 1}})
+
+    def test_starts_the_count_again(self):
+        self.driver.start(self.context, self.container)
+
+        self.assertEqual(0, self.container.restart_count)
+        self.assertEqual({'test': ['CMD', 'true'],
+                          'k8s_probe_state': {'restarts': 0, 'kept': 1}},
+                         self.container.healthcheck)
+
+    def test_one_never_restarted_is_left_as_it_is(self):
+        self.container.restart_count = 0
+        self.container.healthcheck = None
+
+        self.driver.start(self.context, self.container)
+
+        self.assertIsNone(self.container.healthcheck)
+
+    def test_a_start_that_fails_keeps_the_count(self):
+        self.driver.runtime_stub.StartContainer.side_effect = _Runtime('x')
+
+        self.assertRaises(grpc.RpcError, self.driver.start,
+                          self.context, self.container)
+
+        self.assertEqual(3, self.container.restart_count)
