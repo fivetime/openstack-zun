@@ -5362,6 +5362,10 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
             # describes the container that is running now.
             container.status_reason = None
         self._count_restarts_again(container)
+        # And the wait before its next restart (_start_again_soon), as
+        # docker's: the owner who mended what it failed on does not wait
+        # out the minute its failures had built up.
+        self.__dict__.get('_restart_waits', {}).pop(container.uuid, None)
         self._begins_a_run(container)
         return container
 

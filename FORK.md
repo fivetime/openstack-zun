@@ -2192,3 +2192,5 @@ dockerd 一启动就按重启策略把容器拉起来,早于 zun-compute 核对�
 测试:`test_user_its_image_has_not.py` 的 `TestAStartOfTheOwners` 新增 3 项,`test_killed_by_its_owner.py` 6 项。测试床(node-04 临时切 CRI 驱动):`sleep 1; exit 3`+always,restart 或 stop 后 start 之后不查询 8 秒,修前停在 Stopped/'stopped',修后继续自动重启;`sleep 600`+always 被 kill -9 或 TERM 后 1 秒内 Stopped、退出码 137、35 秒内不再启动,之后 start 正常;HUP(被忽略)后仍 Running。
 
 补充(同日,`kill` 赶上这次运行自己结束):信号发出时进程刚好自己退出,containerd 的 task 服务报"没有这个进程",`kill` 抛异常,没打"主人停的"标记,重启策略照常把容器拉起,网关等不到停下(portainer-test 在 rev 242 上 10 次里 1–2 次;zun-compute 日志有 `_InactiveRpcError` 堆栈)。dockerd 是先标记"手工停止"再发信号,所以那次退出同样是最后一次。做法:结束进程的信号发不出去、而容器已是 EXITED 时,同样记为主人停的(退出码是它自己的那个);容器还在运行而信号发不出去仍然报错;HUP 这类信号发不出去仍然报错。`test_killed_by_its_owner.py` 新增 3 项。
+
+补充(同日,手动 start/restart 后重启等待间隔从头算):普通容器的重启等待(`_start_again_soon`,每次翻倍、最长 60 秒)记在 zun-compute 进程内存的 `_restart_waits` 里,主人 start 时没有清,修好依赖后手动重启的容器再失败一次要等一分钟(portainer-test:Docker 节点手动操作后间隔不变长)。做法:`driver.start` 成功后去掉这个容器的等待记录;策略自己的重启不经过 `start`,不受影响。⚠ 第一版改的是 `k8s_restart` 记录(那是胶囊成员用的),测试床实测无效后撤掉。测试床(node-04 临时切 CRI,`date +%s; exit 1`+always):修前初次间隔 1,4,6,8,12,20,36 秒,reboot 后下一次等 64 秒、stop+start 后 61 秒;修后 reboot 后 1,4,6,8,10,18,stop+start 后 2,4,6,6,10,18。

@@ -290,6 +290,20 @@ class TestAStartOfTheOwners(base.TestCase):
             healthcheck={'test': ['CMD', 'true'], 'k8s_probe_state': {
                 'restarts': 3, 'last_restart_probe': 'x', 'kept': 1}})
 
+    def test_the_wait_before_a_restart_starts_over_too(self):
+        # docker's back-off starts again at a start by hand. Here it was
+        # kept: an owner who mended what the container was failing on and
+        # started it waited a minute for its next try (portainer-test).
+        self.driver._restart_waits = {
+            'c-uuid': {'instance': 'c', 'delay': 32, 'due': 0,
+                       'restarted': 0},
+            'another': {'instance': 'd', 'delay': 8, 'due': 0,
+                        'restarted': 0}}
+
+        self.driver.start(self.context, self.container)
+
+        self.assertEqual(['another'], list(self.driver._restart_waits))
+
     def test_starts_the_count_again(self):
         self.driver.start(self.context, self.container)
 
