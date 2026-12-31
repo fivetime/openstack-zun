@@ -869,3 +869,21 @@ user documentation.
   failed and says nothing of those after it. While an init container or a
   sidecar is being tried again the capsule is still ``Creating``, and names
   it. ``status_reason`` is as before.
+
+1.89
+----
+
+  Add ``terminationGracePeriodSeconds`` to a capsule's ``spec``: the seconds
+  its containers are given to stop by themselves when the capsule is
+  deleted. Each is asked to stop, with the signal its image names, and
+  killed when the time is up; the main containers at once, each with the
+  whole of the time, then the sidecars with what is left, the last started
+  first, and none with less than 2 seconds. A capsule that asks for none is
+  stopped as it always was, with no time at all. The node allows no more
+  than its ``capsule_grace_period_max``.
+
+  Add ``grace_period`` to the delete of a capsule, in seconds, which takes
+  the place of what the template asked for. ``0`` asks the containers to
+  stop and gives them 2 seconds; only a forced delete kills at once. A
+  capsule that is already being stopped and is deleted again with a shorter
+  time is stopped by that; a longer one changes nothing.

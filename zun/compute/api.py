@@ -182,9 +182,10 @@ class API(object):
                                                           extra_spec)
         return dests[0]
 
-    def container_delete(self, context, container, *args):
+    def container_delete(self, context, container, *args, **kwargs):
         self._record_action_start(context, container, container_actions.DELETE)
-        return self.rpcapi.container_delete(context, container, *args)
+        return self.rpcapi.container_delete(context, container, *args,
+                                            **kwargs)
 
     def container_show(self, context, container):
         return self.rpcapi.container_show(context, container)

@@ -65,8 +65,9 @@ class RestartForProbeTest(base.TestCase):
 
     def test_restarts_a_running_container(self):
         self.assertTrue(self._probe_restart())
+        # In the ten seconds it always had: nothing here names another.
         self.restart.assert_called_once_with(
-            self.context, self.capsule, self.container)
+            self.context, self.capsule, self.container, grace=10)
 
     def _runtime_says_started(self, when):
         self.driver.runtime_stub = mock.Mock()

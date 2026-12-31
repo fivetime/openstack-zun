@@ -15,6 +15,7 @@ import contextlib
 import datetime
 import functools
 import io
+import math
 import os
 import threading
 import time
@@ -907,6 +908,11 @@ def _memory_limit(container):
     return int(limit * 1024 * 1024) if limit > 0 else None
 
 
+def _runs(member):
+    """Whether there is a container of this member to ask to stop."""
+    return bool(member.container_id) and member.status == consts.RUNNING
+
+
 def _name_given(member):
     """What a capsule's template called a member, or what Zun did.
 
@@ -958,6 +964,9 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
     def __init__(self):
         super(CriDriver, self).__init__()
         self._abandoned = set()
+        # {capsule uuid: its stop under way}, for one asked again to stop
+        # with less time.
+        self._stopping = {}
         # Filled on first use by _runtime_snapshotters().
         self._snapshotters = None
         # Filled on first use by _can_limit_host_io()/_io_device().
@@ -4805,7 +4814,29 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
                 % capsule.uuid)
         return requested_networks
 
-    def _stop_for_probe(self, context, container, kind, restarts):
+    #: What a container stopped for its probe was always given.
+    TIME_TO_STOP_FOR_PROBE = 10
+
+    def _time_to_stop_for_probe(self, capsule, container, kind):
+        """The seconds a container whose probe failed is given to stop.
+
+        What the probe itself names, or else its capsule; neither, what it
+        always was. As a delete: LEAST_TIME_TO_STOP at the least, and no
+        more than this node allows.
+        """
+        probes = (container.healthcheck or {}).get('k8s_probes') or {}
+        probe = probes.get('%sProbe' % kind) or {}
+        grace = probe.get('terminationGracePeriodSeconds')
+        if grace is None:
+            grace = getattr(capsule, 'grace_period', None)
+        if not isinstance(grace, int):
+            # None, or a record that holds something else than a number.
+            return self.TIME_TO_STOP_FOR_PROBE
+        return max(self.LEAST_TIME_TO_STOP,
+                   min(grace, CONF.compute.capsule_grace_period_max))
+
+    def _stop_for_probe(self, context, container, kind, restarts,
+                        grace=TIME_TO_STOP_FOR_PROBE):
         """Stop a container whose probe failed, and leave it down.
 
         For the time of its back-off, after which it is restarted as one
@@ -4814,7 +4845,7 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
         try:
             self.runtime_stub.StopContainer(
                 api_pb2.StopContainerRequest(
-                    container_id=container.container_id, timeout=10))
+                    container_id=container.container_id, timeout=grace))
         except grpc.RpcError as e:
             LOG.warning("Could not stop container %(id)s, whose probe "
                         "failed: %(err)s",
@@ -4875,14 +4906,16 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
             before = (record.get('last_termination') or {}).get('finished_at')
             now = time.time()
             restarts = (container.restart_policy or {}).get('Name') != 'no'
+            grace = self._time_to_stop_for_probe(capsule, container, kind)
             if not restarts or (before and
                                 _in_back_off(record, before, now)):
                 return self._stop_for_probe(context, container, kind,
-                                            restarts)
+                                            restarts, grace=grace)
             if before:
                 _next_back_off(record, before, now)
                 _set_restart_record(container, record)
-            if not self._restart_container(context, capsule, container):
+            if not self._restart_container(context, capsule, container,
+                                           grace=grace):
                 return False
             # ⚠️ The sync reads it only after it saw an exit, and it sees none
             # here. initialDelaySeconds is counted from it: left as it was,
@@ -4891,7 +4924,8 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
             self._record_start(container)
             return True
 
-    def _restart_container(self, context, capsule, container):
+    def _restart_container(self, context, capsule, container,
+                           grace=TIME_TO_STOP_FOR_PROBE):
         """Replace a container in place, keeping its sandbox.
 
         A CRI container runs once: after it stops, the runtime refuses to start
@@ -4927,7 +4961,7 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
             try:
                 self.runtime_stub.StopContainer(
                     api_pb2.StopContainerRequest(
-                        container_id=old_id, timeout=10))
+                        container_id=old_id, timeout=grace))
             except grpc.RpcError as e:
                 # Already gone or already stopped, which is where a failing
                 # liveness probe usually finds it.
@@ -6962,7 +6996,13 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
             'tx_errors': iface.tx_errors.value,
         }
 
-    def delete_capsule(self, context, capsule, force):
+    def delete_capsule(self, context, capsule, force, grace=None):
+        """Remove a capsule, with all it holds.
+
+        grace: the seconds its containers are given to stop by themselves.
+        None is as it always was: a sandbox is stopped with no time for
+        what runs in it, and only one with sidecars is stopped in order.
+        """
         pod_id = capsule.container_id
         if self.is_released(capsule):
             # release_finished took the sandbox and the ports already.
@@ -6970,7 +7010,10 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
         try:
             if pod_id:
                 if not force:
-                    self._stop_in_pod_order(capsule)
+                    if grace is None:
+                        self._stop_in_pod_order(capsule)
+                    else:
+                        self._stop_within(capsule, grace)
                 self._delete_sandbox(context, capsule, pod_id)
                 self._delete_neutron_ports(context, capsule)
             else:
@@ -7032,6 +7075,105 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
                 # Removal is the goal, and the sandbox's stop follows anyway.
                 LOG.debug("Container %(id)s did not stop in order: %(err)s",
                           {'id': member.container_id, 'err': e})
+
+    #: What a container is left to stop in at the least, as by kubelet.
+    LEAST_TIME_TO_STOP = 2
+
+    def _stop_within(self, capsule, grace):
+        """Ask the containers of a capsule to stop, and wait that long.
+
+        ⚠️ The sandbox's own stop gives what runs in it no time at all:
+        the runtime kills each container at once, a database as a power
+        cut would. So each is stopped by itself first.
+
+        The main containers at once, each with the whole of the time, and
+        not one after the other with what the one before left; then the
+        sidecars, the last started first, with what is left of it. A
+        sidecar outlives what it serves. None is left less than
+        LEAST_TIME_TO_STOP, the time being up or not.
+
+        Nothing that fails here keeps the capsule: its removal is the
+        goal, and the sandbox's stop follows.
+        """
+        stop = {'deadline': time.monotonic() + grace,
+                'hurried': threading.Event(), 'going': set()}
+        self._stopping[capsule.uuid] = stop
+        try:
+            sidecars = _sidecars_of(capsule)
+            self._stop_at_once(stop, [
+                m for m in (capsule.containers or []) if _runs(m)])
+            for member in sidecars[::-1]:
+                if _runs(member):
+                    self._stop_at_once(stop, [member])
+        except Exception as e:
+            LOG.warning('The containers of capsule %(uuid)s were not all '
+                        'asked to stop before its sandbox was: %(err)s',
+                        {'uuid': capsule.uuid, 'err': e})
+        finally:
+            self._stopping.pop(capsule.uuid, None)
+
+    def _time_left(self, stop):
+        left = int(math.ceil(stop['deadline'] - time.monotonic()))
+        return max(left, self.LEAST_TIME_TO_STOP)
+
+    def _stop_at_once(self, stop, members):
+        """Stop these together, and again with less time when hurried."""
+        if not members:
+            return
+        # Worked out once, for all of them: each has the same.
+        timeout = self._time_left(stop)
+        done = threading.Event()
+        going = stop['going']
+        going.update(m.container_id for m in members)
+
+        def one(member):
+            try:
+                self._ask_to_stop(member.container_id, timeout)
+            finally:
+                going.discard(member.container_id)
+                if not going.intersection(
+                        m.container_id for m in members):
+                    done.set()
+
+        for member in members:
+            thread = threading.Thread(target=one, args=(member,),
+                                      daemon=True)
+            thread.start()
+        while not done.is_set():
+            if stop['hurried'].wait(0.2):
+                stop['hurried'].clear()
+                sooner = self._time_left(stop)
+                for container_id in list(going):
+                    # Beside the stop that is waiting: the runtime kills
+                    # at the earlier of the two, and both end with it.
+                    threading.Thread(
+                        target=self._ask_to_stop,
+                        args=(container_id, sooner), daemon=True).start()
+
+    def _ask_to_stop(self, container_id, timeout):
+        try:
+            self.runtime_stub.StopContainer(api_pb2.StopContainerRequest(
+                container_id=container_id, timeout=timeout))
+        except Exception as e:
+            # Gone already, as often as not.
+            LOG.debug("Container %(id)s did not stop in its time: %(err)s",
+                      {'id': container_id, 'err': e})
+
+    def hurry_stop(self, capsule_uuid, grace):
+        """Give a capsule that is being stopped less time than it has.
+
+        Its delete was asked again, with a shorter time. Never more: what
+        was promised to whoever asked first is kept. Held in memory and
+        called from the RPC handler, as abandon_create is, since the
+        second delete queues behind the first for the capsule's lock.
+        """
+        stop = self._stopping.get(capsule_uuid)
+        if stop is None:
+            return
+        deadline = time.monotonic() + grace
+        if deadline < stop['deadline']:
+            stop['deadline'] = deadline
+            stop['hurried'].set()
 
     def _delete_sandbox(self, context, owner, pod_id):
         """Stop and remove a sandbox, whether it held one container or many.

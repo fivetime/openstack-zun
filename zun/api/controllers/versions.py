@@ -218,6 +218,9 @@ REST_API_VERSION_HISTORY = """REST API Version History:
     * 1.88 - Add failed_container to a capsule: the container it failed
              on, by the name the template gave it; null when the failure
              was not one container's.
+    * 1.89 - Add terminationGracePeriodSeconds to a capsule's spec and
+             grace_period to its delete: the seconds its containers are
+             given to stop by themselves.
 
     ⚠️ The fields this fork adds are served to every caller rather than
     gated on the requested version: a client asking for 1.40 still receives
@@ -230,7 +233,7 @@ REST_API_VERSION_HISTORY = """REST API Version History:
 """
 
 BASE_VER = '1.1'
-CURRENT_MAX_VER = '1.88'
+CURRENT_MAX_VER = '1.89'
 
 
 class Version(object):

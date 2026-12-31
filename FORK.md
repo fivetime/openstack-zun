@@ -2073,3 +2073,21 @@ dockerd 一启动就按重启策略把容器拉起来,早于 zun-compute 核对�
 - 和其它新增字段一样,不按请求的接口版本隐藏。
 - 数据库迁移 `d5e9a3c7b1f2`(`container` 加两列)。**上线要先跑 db sync。**
 - 文件:`zun/compute/reasons.py`、`zun/container/cri/driver.py`(`_failing_names`、`_name_given`、`create_capsule`、`_run_init_members`、`_wait_to_retry`、`_rebuild_under_lock`、`_rebuild_capsule`)、`zun/compute/manager.py`(`_do_capsule_move`)、`zun/api/controllers/v1/capsules.py`。
+
+## 胶囊停止时给容器宽限期(接口 1.89,2026-12-31)
+
+- **起因**(kubezun-dev 在测试床实测):删除胶囊时直接 `StopPodSandbox`,containerd 对沙箱里的容器用的超时是 0,等于直接 SIGKILL——Pod 写了 `terminationGracePeriodSeconds: 20`、容器捕获 TERM 会打印,删除时日志里什么都没有。数据库这类程序每次删除都相当于断电。
+- **接口**:
+  - 胶囊模板 `spec.terminationGracePeriodSeconds`(整数 ≥0,可空),存在 `container.grace_period`。
+  - `DELETE /v1/capsules/{id}?grace_period=N`(整数 ≥0),盖过模板的值。`0` = 发 TERM、给 2 秒;立即杀只留给 `force`。
+  - 已经在停的胶囊再收到更短的值会提前结束;更长的值不起作用。
+  - **模板没写、删除也没带 = 和以前完全一样**(立即停;有 sidecar 的仍按原来写死的 10 秒顺序停)。行为变化由调用方选择:别的调用方的胶囊里常见 `sh -c sleep` 这类不处理 TERM 的主进程,默认改成等待会让它们每次删除都等满。kubezun 自己在模板里填 K8s 的默认 30 秒。
+  - 新的输入(模板字段、删除参数)在 1.89 之前会被拒绝(400)。
+- **做法**(`zun/container/cri/driver.py` `_stop_within`):先对每个在运行的成员各自 `StopContainer(timeout=剩余时间)`,全部结束后再停沙箱。主容器同时停、每个都拿到完整的宽限期(不是一个接一个累加);然后 sidecar 按启动的逆序停,用剩下的时间;任何一个都至少留 2 秒(和 kubelet 一样)。这里出任何错都不挡删除,沙箱的停止照常进行。
+  - "再发更短的值":`hurry_stop` 在 RPC 入口直接置位(和 `abandon_create` 同一个办法,因为第二个删除排在第一个的锁后面),对还没停完的容器并行再发一次更短超时的 `StopContainer`,运行时按两者中较早的那个杀。
+  - 探针失败停容器:用探针自己的 `terminationGracePeriodSeconds`,没有就用胶囊的,都没有还是原来的 10 秒。
+- **线程**:带宽限期的删除不进操作线程池(`spawn_worker`,和跑 init 容器的创建一样在自己的线程里),否则几个宽限期一小时的胶囊就能把一台节点的其它操作全堵住。线程数不超过本机胶囊数。
+- **上限**:`[compute] capsule_grace_period_max`(默认 3600 秒),超过按上限算。等待期间胶囊照常占着地址和节点配额。
+- **不等宽限期的路径**:`force` 删除、主机断电后的搬迁和回来后的清理、孤儿清理、创建失败的回收、已结束胶囊的释放。
+- **没做的**:主容器都结束后停 sidecar(`_stop_sidecars`)、创建期间 sidecar 重试的丢弃(`_discard_for_retry`)仍是写死的 10 秒;胶囊的"停止"操作不在这次范围内;preStop/postStart 钩子是接下来两步。
+- 数据库迁移 `e7f1b5d9c3a4`(`container` 加一列)。**上线要先跑 db sync。** RPC:`container_delete` 多一个可选参数 `grace_period`,只在有值时才发,所以先升 API、后升 compute 的那段时间里,不带宽限期的删除不受影响;带了的会被旧 compute 拒绝。

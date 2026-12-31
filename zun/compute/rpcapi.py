@@ -102,9 +102,13 @@ class API(rpc_service.API):
                    pci_requests=pci_requests)
 
     @check_container_host
-    def container_delete(self, context, container, force=False):
+    def container_delete(self, context, container, force=False,
+                         grace_period=None):
+        # Sent only when there is one: a host that does not take it yet
+        # is told what it always was.
+        timed = {} if grace_period is None else {'grace_period': grace_period}
         return self._cast(container.host, 'container_delete',
-                          container=container, force=force)
+                          container=container, force=force, **timed)
 
     @check_container_host
     def container_show(self, context, container):

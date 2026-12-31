@@ -2136,8 +2136,11 @@ class Manager(periodic_task.PeriodicTasks):
                         reasons.for_tenant(e, reasons.NOT_STARTED))
 
     @translate_exception
-    def container_delete(self, context, container, force=False):
+    def container_delete(self, context, container, force=False,
+                         grace_period=None):
         capsule = isinstance(container, objects.Capsule)
+        grace = (self._time_to_stop_in(container, force, grace_period)
+                 if capsule else None)
 
         @utils.synchronized(container.uuid)
         def do_container_delete():
@@ -2157,7 +2160,8 @@ class Manager(periodic_task.PeriodicTasks):
             held = notifications.held(self._fresh_record(container) or
                                       container)
             last, children = self._do_container_delete(
-                context, container, force)
+                context, container, force,
+                **({} if grace is None else {'grace': grace}))
             # Sent from here rather than inside, because the delete runs in
             # a spawned thread and its caller has already returned: without
             # an end from the thread that did the work, a consumer never
@@ -2173,9 +2177,35 @@ class Manager(periodic_task.PeriodicTasks):
         # a create waiting on an init container is what fills it.
         if capsule:
             self.capsule_driver.abandon_create(container.uuid)
-        utils.spawn_n(do_container_delete)
+        if grace is None:
+            utils.spawn_n(do_container_delete)
+            return
+        # One that is being stopped already, by a delete this one queues
+        # behind, is told now of the time this one gives it.
+        self.capsule_driver.hurry_stop(container.uuid, grace)
+        # ⚠️ Not in the pool: the wait is as long as a tenant chose, and a
+        # few capsules told to take an hour would hold every other
+        # operation of the node for it. On a thread of its own, as a
+        # capsule running its init containers is; there are no more of
+        # them than the node holds capsules.
+        utils.spawn_worker(do_container_delete)
 
-    def _do_container_delete(self, context, container, force):
+    @staticmethod
+    def _time_to_stop_in(capsule, force, asked):
+        """The seconds a capsule's containers get to stop, or None.
+
+        What its delete says, before what its template asked for, and no
+        more than this node allows. None is as it always was, no time at
+        all: for one that asked for none, and for a forced delete.
+        """
+        if force:
+            return None
+        grace = capsule.grace_period if asked is None else asked
+        if grace is None:
+            return None
+        return min(grace, CONF.compute.capsule_grace_period_max)
+
+    def _do_container_delete(self, context, container, force, grace=None):
         LOG.debug('Deleting container: %s', container.uuid)
         # Sent before the work rather than after: once the row is gone
         # there is nothing left to describe, and a bill needs to know when
@@ -2192,8 +2222,9 @@ class Manager(periodic_task.PeriodicTasks):
             reraise = not force
             try:
                 if isinstance(container, objects.Capsule):
-                    self.capsule_driver.delete_capsule(context, container,
-                                                       force)
+                    self.capsule_driver.delete_capsule(
+                        context, container, force,
+                        **({} if grace is None else {'grace': grace}))
                 elif isinstance(container, objects.Container):
                     self.driver.delete(context, container, force)
             except exception.DockerError as e:

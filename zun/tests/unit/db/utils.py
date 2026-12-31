@@ -56,6 +56,7 @@ def get_test_container(**kwargs):
         'client_token': kwargs.get('client_token'),
         'given_name': kwargs.get('given_name'),
         'failed_container': kwargs.get('failed_container'),
+        'grace_period': kwargs.get('grace_period'),
         'address_placeholders': kwargs.get('address_placeholders'),
         'addresses': kwargs.get('addresses', {
             kwargs.get('network', 'private'): [

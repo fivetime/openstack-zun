@@ -563,6 +563,8 @@ class CapsuleController(base.Controller):
         marks = spec_content.get('address_placeholders') or None
         if 'address_placeholders' in spec_content:
             api_utils.version_check('address_placeholders', '1.87')
+        if 'terminationGracePeriodSeconds' in spec_content:
+            api_utils.version_check('terminationGracePeriodSeconds', '1.89')
         new_capsule = objects.Capsule(context, **capsule_dict)
         new_capsule.project_id = context.project_id
         new_capsule.user_id = context.user_id
@@ -620,6 +622,10 @@ class CapsuleController(base.Controller):
         new_capsule.extra_hosts = extra_hosts
         new_capsule.dns_options = dns_options
         new_capsule.address_placeholders = marks
+        # None is not no time: one that asked for none is stopped as a
+        # capsule always was.
+        new_capsule.grace_period = spec_content.get(
+            'terminationGracePeriodSeconds')
 
         if metadata_info:
             new_capsule.name = metadata_info.get('name', None)
@@ -1158,12 +1164,19 @@ class CapsuleController(base.Controller):
             context.all_projects = True
         capsule = api_utils.get_resource('Capsule', capsule_ident)
         check_policy_on_capsule(capsule.as_dict(), "capsule:delete")
+        # Only when the delete says one: a host that does not know of it
+        # yet is then told nothing it would refuse.
+        timed = {}
+        if kwargs.get('grace_period') is not None:
+            api_utils.version_check('grace_period', '1.89')
+            timed['grace_period'] = self._seconds_to_stop_in(
+                kwargs['grace_period'])
         compute_api = pecan.request.compute_api
         capsule.task_state = consts.CONTAINER_DELETING
         capsule.save(context)
         if capsule.host:
             try:
-                compute_api.container_delete(context, capsule)
+                compute_api.container_delete(context, capsule, **timed)
             except exception.ContainerHostNotUp as e:
                 # A host known to be off will not do it, and need not: a
                 # host that is up deletes what there is to delete.
@@ -1185,6 +1198,18 @@ class CapsuleController(base.Controller):
             container_controller.drop_unplaced(
                 context, *(merged_containers + [capsule]))
         pecan.response.status = 204
+
+    @staticmethod
+    def _seconds_to_stop_in(given):
+        """The grace_period of a delete: whole seconds, none or more."""
+        try:
+            seconds = int(str(given), 10)
+        except ValueError:
+            seconds = -1
+        if seconds < 0:
+            raise exception.InvalidValue(_(
+                'grace_period is a number of whole seconds, 0 or more'))
+        return seconds
 
     def _generate_name_for_capsule_container(self, new_capsule, taken):
         """Generate a random name like capsule-web-zeta-22.

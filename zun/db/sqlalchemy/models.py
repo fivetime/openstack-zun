@@ -187,6 +187,8 @@ class Container(Base):
     client_token = Column(String(255))
     # What a capsule's template called this member; Zun names it itself.
     given_name = Column(String(255))
+    # The seconds a capsule's containers are given to stop by themselves.
+    grace_period = Column(Integer)
     # The member a capsule failed on, by the name its template gave.
     failed_container = Column(String(255))
     # A capsule's marks for its own addresses: {mark: podIP or podIPs}.

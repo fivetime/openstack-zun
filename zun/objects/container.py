@@ -116,6 +116,9 @@ class ContainerBase(base.ZunPersistentObject, base.ZunObject):
         # Container.
         'given_name': fields.StringField(nullable=True),
         'failed_container': fields.StringField(nullable=True),
+        # The seconds a capsule's containers are given to stop by
+        # themselves (API 1.89). Same version: see Container.
+        'grace_period': fields.IntegerField(nullable=True),
         # A capsule's marks for its own addresses (API 1.87), filled as
         # its members are made. Same version: see Container.
         'address_placeholders': fields.DictOfStringsField(nullable=True),

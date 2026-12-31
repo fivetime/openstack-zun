@@ -1049,6 +1049,8 @@ capsule_spec = {
         "initContainers": capsule_init_containers_list,
         "volumes": capsule_volumes_list,
         "restartPolicy": capsule_restart_policy,
+        "terminationGracePeriodSeconds": {'type': ['integer', 'null'],
+                                          'minimum': 0},
         "hostAliases": capsule_host_aliases,
         "dnsConfig": capsule_dns_config,
     },

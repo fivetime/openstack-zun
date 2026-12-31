@@ -338,10 +338,10 @@ class TestObject(test_base.TestCase, _TestObject):
 # For more information on object version testing, read
 # https://docs.openstack.org/zun/latest/
 object_data = {
-    'Capsule': '1.10-d996f0fb40784fef8cd9095f248d4e13',
-    'CapsuleContainer': '1.10-0a0b151a1358ab09153d9d6d61ff5b2f',
-    'CapsuleInitContainer': '1.10-0a0b151a1358ab09153d9d6d61ff5b2f',
-    'Container': '1.52-eefbecc9d0e840cb03ffb8e7156c4ecf',
+    'Capsule': '1.10-a8816ce2089e8b7d169c4c54f3634a78',
+    'CapsuleContainer': '1.10-3e3521eb418de289a6f013eead4a17a6',
+    'CapsuleInitContainer': '1.10-3e3521eb418de289a6f013eead4a17a6',
+    'Container': '1.52-b38b2bced4e299df223c567a99d5a835',
     'Cpuset': '1.0-06c4e6335683c18b87e2e54080f8c341',
     'Volume': '1.0-034768f2f5c5e89acb5ee45c6d3f3403',
     'VolumeMapping': '1.9-cc4c1e7698e28e73ec507677f13d1be3',

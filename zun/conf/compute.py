@@ -36,6 +36,16 @@ compute_opts = [
              'starts none either, and they stay stopped until this service '
              'is restarted.'),
     cfg.IntOpt(
+        'capsule_grace_period_max',
+        default=3600, min=0,
+        help='The most seconds the containers of a capsule are given to '
+             'stop by themselves. A capsule says how long it needs '
+             '(terminationGracePeriodSeconds), or its delete does '
+             '(grace_period); more than this is taken for this. While it '
+             'waits a capsule holds all it held while it ran, its address '
+             'and its claim on the node included, and one thread of this '
+             'service outside the pool its other operations share.'),
+    cfg.IntOpt(
         'start_containers_the_daemon_left_within',
         default=900, min=0,
         help='Seconds, from when this service starts, in which a container '
