@@ -167,6 +167,14 @@ class WhatKubezunReadsTest(test_base.BaseTestCase):
             self._reason('No more IP addresses available on network '
                          '4939555d-c9af-480d-a4b7-4cbf0a06f54c.'))
 
+    def test_failed_post_start_sentence(self):
+        """kubezun reads it, and it has nothing of what the hook printed."""
+        self.assertEqual(
+            'PostStart hook of container web failed: exited',
+            reasons.for_tenant(
+                exception.PostStartHookFailed(name='web', why='exited'),
+                self.FALLBACK))
+
     def test_failed_init_container_sentence(self):
         self.assertEqual(
             'Init container a failed with exit:3',

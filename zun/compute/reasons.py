@@ -83,6 +83,7 @@ NO_ADDRESS_LEFT = _('The network has no IP address left')
 # not: it is what this code raises for its operators, with paths in it.
 _WRITTEN_FOR_THE_TENANT = (exception.VolumeNotPrepared,
                            exception.InitContainerFailed,
+                           exception.PostStartHookFailed,
                            exception.CapsuleCreateAbandoned,
                            exception.ImagePullRefused)
 
