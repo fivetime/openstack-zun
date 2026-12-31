@@ -51,6 +51,7 @@ from oslo_utils import uuidutils
 
 from zun.common import exception
 from zun.common.i18n import _
+from zun.container.cri import imagegroups
 from zun.criapi import ctrd_content_pb2
 from zun.criapi import ctrd_diff_pb2
 from zun.criapi import ctrd_images_pb2
@@ -441,6 +442,27 @@ class Committer(object):
                 % {'image': image_name, 'type': target.media_type})
         return (target.media_type, json.loads(self.read_blob(target.digest)),
                 target.digest)
+
+    def group_file(self, image_name):
+        """/etc/group of an image, read out of its layers; '' for none.
+
+        LayersNotHere when the node has not all of them: which one holds
+        the file is known only once those above it were read.
+        """
+        _type, manifest, digest = self.base_manifest(image_name)
+        layers = manifest.get('layers') or []
+        if not all(self._has(layer['digest']) for layer in layers):
+            raise LayersNotHere(digest)
+
+        def pieces(layer):
+            for response in self.driver.content_stub.Read(
+                    ctrd_content_pb2.ReadContentRequest(
+                        digest=layer['digest']), metadata=self.ns):
+                yield response.data
+
+        return imagegroups.of_layers(
+            (pieces(layer), layer.get('mediaType') or '')
+            for layer in reversed(layers))
 
     def _has(self, digest):
         try:

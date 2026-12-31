@@ -133,12 +133,13 @@ class TestRefused(base.TestCase):
         cri_driver._refuse_what_cri_cannot_carry(
             _container(extra_hosts=['db:10.0.0.5']))
 
-    def test_a_named_group_is_refused_rather_than_dropped(self):
-        error = self.assertRaises(
-            exception.Invalid, cri_driver._refuse_what_cri_cannot_carry,
+    def test_a_named_group_is_for_the_image_to_number(self):
+        # test_groups_by_name: it is looked up as the container is made.
+        cri_driver._refuse_what_cri_cannot_carry(
             _container(group_add=['audio']))
-
-        self.assertIn('audio', str(error))
+        sc = cri_driver._linux_security_context(
+            _container(group_add=['audio', '7']))
+        self.assertEqual([7], list(sc.supplemental_groups))
 
     def test_init_false_and_what_it_can_carry_pass(self):
         cri_driver._refuse_what_cri_cannot_carry(_container(

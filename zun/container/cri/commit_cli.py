@@ -34,6 +34,7 @@ from google.protobuf import any_pb2
 import grpc
 
 from zun.container.cri import commit as cri_commit
+from zun.container.cri import imagegroups
 from zun.criapi import ctrd_content_pb2_grpc
 from zun.criapi import ctrd_diff_pb2_grpc
 from zun.criapi import ctrd_images_pb2_grpc
@@ -151,7 +152,19 @@ def do_push(request):
         name=request['name'])), _registry(request))
 
 
-_ACTIONS = {'commit': do_commit, 'fetch': do_fetch, 'push': do_push}
+def do_groups(request):
+    """{name: number} of every group an image's /etc/group names."""
+    try:
+        text = _committer(request).group_file(request['image'])
+    except cri_commit.LayersNotHere as exc:
+        return {'missing': exc.manifest}
+    except imagegroups.CannotBeRead as exc:
+        return {'unreadable': exc.why}
+    return {'groups': imagegroups.parse(text)}
+
+
+_ACTIONS = {'commit': do_commit, 'fetch': do_fetch, 'push': do_push,
+            'groups': do_groups}
 
 
 def main():

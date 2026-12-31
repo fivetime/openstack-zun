@@ -2150,5 +2150,11 @@ dockerd 一启动就按重启策略把容器拉起来,早于 zun-compute 核对�
 - 做法:普通容器的 create 遇到这两种报错时,在已建好的沙箱里造一个"占位"容器——不带用户、按镜像自己的用户,带注解 `zun.openstack.org/stands-in-without`——create 照常返回。占位容器永远不会被启动:start 看到这个注解就按原样重新建容器,运行时用它自己的话拒绝,start 失败,原因是"用户在镜像里找不到",占位容器留着,下一次 start 同样失败,容器可以查看和删除。
 - 其它创建失败不变;占位容器也建不出来时照旧撤销沙箱和端口。胶囊不变(胶囊没有"建好未启动"的状态)。
 - 日志:租户要的东西镜像里没有(用户、组、命令等 `will_not_mend()` 里的原因)导致的创建/启动失败,zun-compute 记 INFO、不带堆栈,不再是 ERROR;可能是节点问题的照旧带堆栈。
-- 组名(同日补,portainer-test 指出):原来 `user:组名`(如 `nginx:nginx`、镜像里 `USER app:app` 之外用户自己传的)在 CRI 节点创建阶段就被拒绝,理由是 CRI 没有 run_as_groupname 字段。其实不需要:containerd 把 run_as_username 原样交给和 docker 相同的解析(`GenerateUserString` → `oci.WithUser`),它认整串 `user:group`。现在组是名字时把整串放进 run_as_username(用户是数字也一样),组不存在同样是"创建成功、启动报错"。测试床 node-04 实测:`nobody:nobody`、`65534:nobody`、`nobody:65534` 都以 uid/gid 65534 运行;`0:nosuchgroup` 启动时报"组在镜像里找不到"。附加组(group_add)用名字仍被拒绝,未改。
+- 组名(同日补,portainer-test 指出):原来 `user:组名`(如 `nginx:nginx`、镜像里 `USER app:app` 之外用户自己传的)在 CRI 节点创建阶段就被拒绝,理由是 CRI 没有 run_as_groupname 字段。其实不需要:containerd 把 run_as_username 原样交给和 docker 相同的解析(`GenerateUserString` → `oci.WithUser`),它认整串 `user:group`。现在组是名字时把整串放进 run_as_username(用户是数字也一样),组不存在同样是"创建成功、启动报错"。测试床 node-04 实测:`nobody:nobody`、`65534:nobody`、`nobody:65534` 都以 uid/gid 65534 运行;`0:nosuchgroup` 启动时报"组在镜像里找不到"。附加组(group_add)用名字见下一条。
+- `--group-add 组名`(同日,用户批准改成和 Docker 一致):CRI 的 supplemental_groups 只收数字,docker 是启动时在镜像的 /etc/group 里查组名。现在建容器前由 Zun 查:从 containerd 内容库里按层(从最上层往下)读镜像层的 tar 流,找到 `etc/group` 就停,解析出 {组名: 数字},把数字加进 supplemental_groups(`zun/container/cri/imagegroups.py`)。
+  - 为什么读层的归档而不读解开后的目录:生产和测试床的 Kata 运行时用 erofs 快照器,镜像层在节点上是 erofs 文件不是目录(第一版读 overlay 目录,在测试床上直接报"无法读取");而且读解开后的路径等于 root 在节点上打开租户能构造的路径。归档只当数据读:不挂载、不跟随链接。`etc` 或 `etc/group` 是链接/非普通文件/超过 1 MiB 时拒绝,提示改用数字。认 whiteout(`.wh.etc`、`etc/.wh.group`、opaque)。
+  - 读内容库是流式 gRPC,在 eventlet 下会卡死,所以放在已有的 commit 帮手进程里(`commit_cli` 新动作 `groups`);节点缺层时(别的镜像已解过同一层就不会拉)沿用 commit 的 `_fetch_layers` 先取回。结果按镜像 id 缓存 64 个。
+  - 组不存在:抛 `unable to find group X`,走和用户不存在同一条路——创建成功(占位容器)、启动失败、原因"组在镜像里找不到"。
+  - 测试床 node-04(CRI 驱动,kata-iso,erofs):`--group-add audio,video` 运行且 `id` 里有 audio;`--user nobody --group-add audio,1234` 得 `groups=18(audio),1234,65534(nobody)`;`nosuchgroup` 创建成功、启动报组找不到;数字照旧。期间 zun-compute 0 条 ERROR。
+  - 代价:第一次遇到某个镜像要解压它的层直到找到 /etc/group(通常在最底层,所以大镜像要把上面的层都过一遍);只有用了组名的容器才付,之后走缓存。
 

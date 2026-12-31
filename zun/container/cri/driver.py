@@ -62,6 +62,7 @@ from zun.container.cri import hostio
 from zun.container.cri import hostsfile
 from zun.container.cri import logfiles
 from zun.container.cri import placeholders
+from zun.container.cri import imagegroups
 from zun.container.cri import nri
 from zun.container.cri import resources as cri_resources
 from zun.criapi import api_pb2
@@ -554,7 +555,6 @@ def _refuse_what_cri_cannot_carry(container):
             '%(options)s into the container in its place.')
             % {'fields': ', '.join(field for field, _o in missing),
                'options': ', '.join(option for _f, option in missing)})
-    _supplemental_groups(container)
     unset = _unset_variables(container)
     if unset:
         raise exception.Invalid(_(
@@ -590,20 +590,22 @@ def _unset_variables(container):
 def _supplemental_groups(container):
     """`group_add` as the numbers the runtime interface takes.
 
-    ⚠️ A group given by name is refused, for the reason a named group in
-    `user` is (_apply_user): there is no field for a name, and a container
-    that believes it joined a group and did not writes files nobody else
-    in that group can read.
+    Those given by number. One given by name has no field there; it is
+    looked up in the image as the container is made (_named_groups,
+    _gids_in_image), as docker looks it up.
     """
-    groups = []
-    for group in _asked(container, 'group_add') or []:
-        if not str(group).isdigit():
-            raise exception.Invalid(_(
-                'A supplementary group has to be given by number here, not '
-                'by name ("%s"): the runtime interface has no field for a '
-                'group name.') % group)
-        groups.append(int(group))
-    return groups
+    return [int(group) for group in _asked(container, 'group_add') or []
+            if str(group).isdigit()]
+
+
+def _named_groups(container):
+    """`group_add` given by name: what the image has to say the number of."""
+    try:
+        asked = _asked(container, 'group_add') or []
+    except exception.ObjectActionError:
+        # A record this field was never read into asks for none.
+        return []
+    return [str(group) for group in asked if not str(group).isdigit()]
 
 
 def _linux_security_context(container):
@@ -1816,8 +1818,13 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
                                                       attempt=attempt,
                                                       image=image,
                                                       disk_size=disk_size)
+        named = _named_groups(container)
         if without_user:
             _without_its_user(container_config)
+        elif named:
+            groups = container_config.linux.security_context.supplemental_groups
+            more = self._gids_in_image(container, image, named)
+            groups.extend(sorted(set(more) - set(groups)))
         response = self.runtime_stub.CreateContainer(
             api_pb2.CreateContainerRequest(
                 pod_sandbox_id=capsule.container_id,
@@ -5175,7 +5182,7 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
             try:
                 self._create_container(context, container, container,
                                        requested_volumes, start=False)
-            except grpc.RpcError as e:
+            except (grpc.RpcError, imagegroups.NotInTheImage) as e:
                 if not _names_what_its_image_has_not(e):
                     raise
                 # docker finds this out when the container starts: its
@@ -5190,7 +5197,9 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
                 LOG.info('Container %(uuid)s asks for a user or group its '
                          'image has not (%(why)s); it is created all the '
                          'same and refused when it is started',
-                         {'uuid': container.uuid, 'why': e.details()})
+                         {'uuid': container.uuid,
+                          'why': e.details() if isinstance(e, grpc.RpcError)
+                          else e})
                 container.container_id = (self._sandbox_of(container) or
                                           container.container_id)
                 self._create_container(context, container, container,
@@ -5370,6 +5379,39 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
         """
         sandbox = self._sandbox_of(container)
         return sandbox is not None and not self._sandbox_alive(sandbox)
+
+    #: {image: {group: number}}, of the images lately asked about. An
+    #: image is its content, so what was read of one stays true.
+    _groups_of_images = collections.OrderedDict()
+
+    def _gids_in_image(self, container, image, names):
+        """The numbers an image gives the groups a container named.
+
+        `--group-add audio`. The runtime interface takes numbers alone,
+        and docker reads the number off the image's /etc/group; here it
+        is read out of the image's layers (imagegroups), in the helper
+        process that reads the content store.
+        """
+        image = self.local_image_id(image) or image
+        numbers = self._groups_of_images.get(image)
+        if numbers is None:
+            request = {'action': 'groups', 'image': image}
+            answer = self._run_commit_cli(dict(request))
+            if answer.get('missing'):
+                # A layer another image had unpacked already was never
+                # fetched: see LayersNotHere.
+                self._fetch_layers(container, image, answer['missing'])
+                answer = self._run_commit_cli(dict(request))
+                if answer.get('missing'):
+                    raise imagegroups.CannotBeRead(
+                        'its layers are not kept on this host')
+            if 'unreadable' in answer:
+                raise imagegroups.CannotBeRead(answer['unreadable'])
+            numbers = answer['groups']
+            self._groups_of_images[image] = numbers
+            while len(self._groups_of_images) > 64:
+                self._groups_of_images.popitem(last=False)
+        return imagegroups.gids(numbers, names)
 
     def _stands_in(self, container):
         """Whether what was made is a stand-in for what was asked for.
