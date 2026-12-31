@@ -546,6 +546,11 @@ class CapsuleController(base.Controller):
                 raise exception.Invalid(
                     _("Only an init container with restartPolicy Always can "
                       "have probes"))
+            if (container_spec.get('restartPolicy') != 'Always' and
+                    container_spec.get('lifecycle')):
+                raise exception.Invalid(
+                    _("Only an init container with restartPolicy Always can "
+                      "have lifecycle hooks"))
 
         # Create the capsule Object
         hostname = spec_content.get('hostname')
@@ -768,6 +773,15 @@ class CapsuleController(base.Controller):
             if probes:
                 healthcheck = container_dict.get('healthcheck') or {}
                 healthcheck['k8s_probes'] = probes
+                container_dict['healthcheck'] = healthcheck
+
+            # Its hooks ride there too, as given.
+            if 'lifecycle' in container_dict:
+                api_utils.version_check('lifecycle', '1.89')
+            hooks = container_dict.pop('lifecycle', None)
+            if hooks:
+                healthcheck = container_dict.get('healthcheck') or {}
+                healthcheck['k8s_hooks'] = hooks
                 container_dict['healthcheck'] = healthcheck
 
             # The security context rides the same column, for the same reason,

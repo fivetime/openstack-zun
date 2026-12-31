@@ -29,7 +29,8 @@ from zun.tests import base
 def _member(name, sidecar=False):
     member = mock.Mock(
         uuid='m-' + name, container_id='id-' + name, status=consts.RUNNING,
-        restart_policy={'Name': 'always'} if sidecar else {})
+        restart_policy={'Name': 'always'} if sidecar else {},
+        healthcheck={})
     member.name = name
     return member
 

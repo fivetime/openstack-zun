@@ -887,3 +887,21 @@ user documentation.
   stop and gives them 2 seconds; only a forced delete kills at once. A
   capsule that is already being stopped and is deleted again with a shorter
   time is stopped by that; a longer one changes nothing.
+
+  Add ``lifecycle`` to a container of a capsule, and to an init container
+  with ``restartPolicy: Always``, with ``preStop``: what is done before the
+  container is stopped, either ``exec`` with a ``command`` run in the
+  container or ``sleep`` with ``seconds``. It is done when the capsule is
+  deleted and when the container is stopped for a probe that failed, before
+  the container is asked to stop, and its time is part of what the container
+  is given; it is not done for a container that ended by itself, nor with no
+  time at all. One that fails keeps nothing back. A sidecar's begins with
+  those of the main containers. An ``httpGet`` is not taken: nothing outside
+  a capsule reaches it. A failure is counted in the container's
+  ``healthcheck.k8s_lifecycle``: ``pre_stop_failures``, which only grows,
+  ``pre_stop_failed_at`` and ``pre_stop_failure``, one of ``exited``,
+  ``timeout`` and ``could-not-run``. What a hook printed is not kept.
+
+  A capsule shows ``grace_period``: the seconds it will be given, which is
+  what its template asked for or, where that is more,
+  ``capsule_grace_period_max``; null for one that asked for none.

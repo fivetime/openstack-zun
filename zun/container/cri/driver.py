@@ -786,6 +786,14 @@ def _probe_history(state):
 #: miss a failure that the next attempt cleared.
 PULL_FAILURE_KEYS = ('pull_failed_total', 'pull_failed_at', 'pull_error')
 
+#: The hooks of a container, and what its record is called by. Their
+#: failures outlive a run as well: the count only grows, and whoever tells
+#: one failure from the next does so by the count and the time together.
+HOOK_RECORDS = {'preStop': 'pre_stop', 'postStart': 'post_start'}
+HOOK_FAILURE_KEYS = tuple(
+    name + suffix for name in HOOK_RECORDS.values()
+    for suffix in ('_failures', '_failed_at', '_failure'))
+
 
 def _note_lifecycle(member, restart=False, **facts):
     """Put facts about a capsule member's current run on its record.
@@ -796,7 +804,8 @@ def _note_lifecycle(member, restart=False, **facts):
     healthcheck = dict(member.healthcheck or {})
     record = dict(healthcheck.get('k8s_lifecycle') or {})
     if restart:
-        record = {k: v for k, v in record.items() if k in PULL_FAILURE_KEYS}
+        record = {k: v for k, v in record.items()
+                  if k in PULL_FAILURE_KEYS + HOOK_FAILURE_KEYS}
     record.update(facts)
     healthcheck['k8s_lifecycle'] = record
     member.healthcheck = healthcheck
@@ -911,6 +920,11 @@ def _memory_limit(container):
 def _runs(member):
     """Whether there is a container of this member to ask to stop."""
     return bool(member.container_id) and member.status == consts.RUNNING
+
+
+def _hook_of(member, which):
+    """The preStop or postStart a capsule's template gave a member."""
+    return ((member.healthcheck or {}).get('k8s_hooks') or {}).get(which)
 
 
 def _name_given(member):
@@ -2360,7 +2374,10 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
         if not CONF.probe_helper_path:
             return None
         probes = (container.healthcheck or {}).get('k8s_probes') or {}
-        if not probes:
+        # A hook as well: its caller rewrites an httpGet into the helper as
+        # it does a probe's.
+        hooks = (container.healthcheck or {}).get('k8s_hooks') or {}
+        if not probes and not hooks:
             return None
         try:
             # Empty is missing too: the chart's hostPath is created empty on
@@ -4842,6 +4859,7 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
         For the time of its back-off, after which it is restarted as one
         that exited is; or for good, under a policy of never restarting.
         """
+        grace = self._before_it_is_stopped(context, container, grace)
         try:
             self.runtime_stub.StopContainer(
                 api_pb2.StopContainerRequest(
@@ -4915,7 +4933,7 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
                 _next_back_off(record, before, now)
                 _set_restart_record(container, record)
             if not self._restart_container(context, capsule, container,
-                                           grace=grace):
+                                           grace=grace, pre_stop=True):
                 return False
             # ⚠️ The sync reads it only after it saw an exit, and it sees none
             # here. initialDelaySeconds is counted from it: left as it was,
@@ -4925,7 +4943,7 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
             return True
 
     def _restart_container(self, context, capsule, container,
-                           grace=TIME_TO_STOP_FOR_PROBE):
+                           grace=TIME_TO_STOP_FOR_PROBE, pre_stop=False):
         """Replace a container in place, keeping its sandbox.
 
         A CRI container runs once: after it stops, the runtime refuses to start
@@ -4957,6 +4975,10 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
         healthcheck['k8s_probe_state'] = state
         container.healthcheck = healthcheck
 
+        if pre_stop:
+            # Of one that still runs and is stopped for its probe; one that
+            # ended by itself has nothing left to do before it is stopped.
+            grace = self._before_it_is_stopped(context, container, grace)
         try:
             try:
                 self.runtime_stub.StopContainer(
@@ -7013,7 +7035,7 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
                     if grace is None:
                         self._stop_in_pod_order(capsule)
                     else:
-                        self._stop_within(capsule, grace)
+                        self._stop_within(capsule, grace, context)
                 self._delete_sandbox(context, capsule, pod_id)
                 self._delete_neutron_ports(context, capsule)
             else:
@@ -7079,7 +7101,7 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
     #: What a container is left to stop in at the least, as by kubelet.
     LEAST_TIME_TO_STOP = 2
 
-    def _stop_within(self, capsule, grace):
+    def _stop_within(self, capsule, grace, context=None):
         """Ask the containers of a capsule to stop, and wait that long.
 
         ⚠️ The sandbox's own stop gives what runs in it no time at all:
@@ -7092,19 +7114,34 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
         sidecar outlives what it serves. None is left less than
         LEAST_TIME_TO_STOP, the time being up or not.
 
+        What a container asked to be done before it is stopped (preStop)
+        is done first, in its time. A sidecar's begins with the others',
+        as kubelet's does, and only its stop waits for its turn. With no
+        time at all none is run.
+
         Nothing that fails here keeps the capsule: its removal is the
         goal, and the sandbox's stop follows.
         """
         stop = {'deadline': time.monotonic() + grace,
-                'hurried': threading.Event(), 'going': set()}
+                'hurried': threading.Event(), 'going': set(),
+                'hooks': grace > 0, 'context': context}
         self._stopping[capsule.uuid] = stop
         try:
-            sidecars = _sidecars_of(capsule)
+            sidecars = [m for m in _sidecars_of(capsule) if _runs(m)]
+            ahead = {}
+            for member in sidecars:
+                if stop['hooks'] and _hook_of(member, 'preStop'):
+                    ahead[member.uuid] = threading.Thread(
+                        target=self._run_pre_stop, args=(stop, member),
+                        daemon=True)
+                    ahead[member.uuid].start()
             self._stop_at_once(stop, [
                 m for m in (capsule.containers or []) if _runs(m)])
             for member in sidecars[::-1]:
-                if _runs(member):
-                    self._stop_at_once(stop, [member])
+                if member.uuid in ahead:
+                    ahead[member.uuid].join(
+                        max(0, stop['deadline'] - time.monotonic()))
+                self._stop_at_once(stop, [member], hooks=False)
         except Exception as e:
             LOG.warning('The containers of capsule %(uuid)s were not all '
                         'asked to stop before its sandbox was: %(err)s',
@@ -7116,7 +7153,12 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
         left = int(math.ceil(stop['deadline'] - time.monotonic()))
         return max(left, self.LEAST_TIME_TO_STOP)
 
-    def _stop_at_once(self, stop, members):
+    def _run_pre_stop(self, stop, member):
+        self._run_hook(stop['context'], member, 'preStop',
+                       stop['deadline'] - time.monotonic(),
+                       until=lambda: stop['deadline'])
+
+    def _stop_at_once(self, stop, members, hooks=True):
         """Stop these together, and again with less time when hurried."""
         if not members:
             return
@@ -7128,7 +7170,12 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
 
         def one(member):
             try:
-                self._ask_to_stop(member.container_id, timeout)
+                mine = timeout
+                if (hooks and stop['hooks'] and
+                        _hook_of(member, 'preStop')):
+                    self._run_pre_stop(stop, member)
+                    mine = self._time_left(stop)
+                self._ask_to_stop(member.container_id, mine)
             finally:
                 going.discard(member.container_id)
                 if not going.intersection(
@@ -7144,11 +7191,92 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
                 stop['hurried'].clear()
                 sooner = self._time_left(stop)
                 for container_id in list(going):
-                    # Beside the stop that is waiting: the runtime kills
-                    # at the earlier of the two, and both end with it.
+                    # Beside the stop that is waiting, or the hook that is
+                    # running: the runtime kills at the earlier of the two,
+                    # and all end with it.
                     threading.Thread(
                         target=self._ask_to_stop,
                         args=(container_id, sooner), daemon=True).start()
+
+    def _run_hook(self, context, member, which, seconds, until=None):
+        """Do what a container asked to be done; True when it was.
+
+        A command in the container, or a wait. Never raises and never
+        takes longer than it is given: a hook that fails keeps nothing
+        back, and is counted on the member's record with the time and, in
+        one word, why. ⚠️ Not with what it printed: a hook's output is the
+        tenant's own, a password as likely as not, and kubelet keeps it
+        out of its events for that.
+        """
+        hook = _hook_of(member, which) or {}
+        why = None
+        try:
+            if 'sleep' in hook:
+                self._wait_out(
+                    min((hook['sleep'] or {}).get('seconds') or 0, seconds),
+                    until)
+            else:
+                command = (hook.get('exec') or {}).get('command')
+                if not command:
+                    why = 'could-not-run'
+                else:
+                    code, _out, _err = self._exec_in_container(
+                        member.container_id, list(command),
+                        max(1, int(math.ceil(seconds))))
+                    if code != 0:
+                        why = 'exited'
+        except exception.Invalid:
+            why = 'timeout'
+        except Exception as e:
+            timed_out = (isinstance(e, grpc.RpcError) and
+                         callable(getattr(e, 'code', None)) and
+                         e.code() == grpc.StatusCode.DEADLINE_EXCEEDED)
+            why = 'timeout' if timed_out else 'could-not-run'
+            LOG.debug('The %(which)s of container %(id)s: %(err)s',
+                      {'which': which, 'id': member.container_id, 'err': e})
+        if why is None:
+            return True
+        LOG.info('The %(which)s of container %(uuid)s failed: %(why)s',
+                 {'which': which, 'uuid': member.uuid, 'why': why})
+        try:
+            name = HOOK_RECORDS[which]
+            record = (member.healthcheck or {}).get('k8s_lifecycle') or {}
+            _note_lifecycle(member, **{
+                name + '_failures': int(
+                    record.get(name + '_failures') or 0) + 1,
+                name + '_failed_at': time.time(),
+                name + '_failure': why})
+            self._save_lifecycle(context, member)
+        except Exception as e:
+            LOG.debug('Could not write down the failed %(which)s of '
+                      '%(uuid)s: %(err)s',
+                      {'which': which, 'uuid': member.uuid, 'err': e})
+        return False
+
+    @staticmethod
+    def _wait_out(seconds, until=None):
+        """Wait, in short steps, and no longer than until() allows."""
+        end = time.monotonic() + seconds
+        while True:
+            left = min(end, until()) if until else end
+            left -= time.monotonic()
+            if left <= 0:
+                return
+            time.sleep(min(left, 0.2))
+
+    def _before_it_is_stopped(self, context, member, grace):
+        """Run the preStop of one container; the seconds it has left.
+
+        For a container stopped by itself, for a probe that failed: its
+        hook's time is taken from what it is given, of which at least
+        LEAST_TIME_TO_STOP is left.
+        """
+        if not _hook_of(member, 'preStop'):
+            return grace
+        started = time.monotonic()
+        self._run_hook(context, member, 'preStop', grace)
+        left = int(math.ceil(grace - (time.monotonic() - started)))
+        return max(left, self.LEAST_TIME_TO_STOP)
 
     def _ask_to_stop(self, container_id, timeout):
         try:

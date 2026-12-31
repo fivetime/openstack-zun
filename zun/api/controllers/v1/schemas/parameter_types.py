@@ -839,6 +839,44 @@ container_registry = {
     'pattern': '^[a-zA-Z0-9][a-zA-Z0-9_.-]+$'
 }
 
+# What a container asks to be done around its life, as a pod writes it:
+# one handler, a command in the container or a wait. An httpGet is not
+# taken: nothing outside a capsule reaches it, and whoever makes capsules
+# of pods rewrites one into a command, as it does a probe's.
+capsule_lifecycle_handler = {
+    'type': 'object',
+    'properties': {
+        'exec': {
+            'type': 'object',
+            'properties': {
+                'command': {'type': 'array', 'minItems': 1,
+                            'items': {'type': 'string'}},
+            },
+            'required': ['command'],
+            'additionalProperties': False,
+        },
+        'sleep': {
+            'type': 'object',
+            'properties': {
+                'seconds': {'type': 'integer', 'minimum': 0},
+            },
+            'required': ['seconds'],
+            'additionalProperties': False,
+        },
+    },
+    'additionalProperties': False,
+    'minProperties': 1,
+    'maxProperties': 1,
+}
+
+capsule_lifecycle = {
+    'type': ['object', 'null'],
+    'properties': {
+        'preStop': capsule_lifecycle_handler,
+    },
+    'additionalProperties': False,
+}
+
 capsule_containers_list = {
     'type': ['array'],
     'items': {
@@ -859,6 +897,7 @@ capsule_containers_list = {
             'livenessProbe': capsule_probe,
             'readinessProbe': capsule_probe,
             'startupProbe': capsule_probe,
+            'lifecycle': capsule_lifecycle,
             'securityContext': capsule_security_context,
             'registry': container_registry,
         },

@@ -2091,3 +2091,12 @@ dockerd 一启动就按重启策略把容器拉起来,早于 zun-compute 核对�
 - **不等宽限期的路径**:`force` 删除、主机断电后的搬迁和回来后的清理、孤儿清理、创建失败的回收、已结束胶囊的释放。
 - **没做的**:主容器都结束后停 sidecar(`_stop_sidecars`)、创建期间 sidecar 重试的丢弃(`_discard_for_retry`)仍是写死的 10 秒;胶囊的"停止"操作不在这次范围内;preStop/postStart 钩子是接下来两步。
 - 数据库迁移 `e7f1b5d9c3a4`(`container` 加一列)。**上线要先跑 db sync。** RPC:`container_delete` 多一个可选参数 `grace_period`,只在有值时才发,所以先升 API、后升 compute 的那段时间里,不带宽限期的删除不受影响;带了的会被旧 compute 拒绝。
+
+## 胶囊容器的 preStop 钩子(接口 1.89 的第二部分,2026-12-31)
+
+- 模板里容器(和 `restartPolicy: Always` 的 init 容器,即 sidecar)可以写 `lifecycle.preStop`,恰好一种处理方式:`exec{command}`(在容器里执行)或 `sleep{seconds}`。普通 init 容器写了就 400。**不接受 `httpGet`**:胶囊的地址在租户网络里,宿主机到不了;和探针一样,由上层(kubezun)把 httpGet 改写成用探针辅助程序的 exec。所以只声明了钩子、没有探针的容器现在也会挂上探针辅助程序(`probe_helper_path`)。`postStart` 是下一步,现在写会被拒绝(400),不会被悄悄忽略。存在成员的 `healthcheck.k8s_hooks`。
+- 什么时候执行:删除胶囊(带宽限期且大于 0)、liveness/startup 探针失败停容器。容器自己退出、宽限期为 0、没有宽限期的删除不执行。
+- 时间:钩子耗时算在宽限期里;执行完再发 TERM,至少还留 2 秒。钩子最多跑到宽限期用完(exec 的超时就是剩余时间)。sidecar 的 preStop 和主容器的同时开始(和 kubelet 一样),只有它的 TERM 等到轮到它才发。删除中被要求更快结束时,正在跑钩子的容器同样会被提前停。
+- 失败不影响停止,只记数:成员 `healthcheck.k8s_lifecycle` 里的 `pre_stop_failures`(只增不减,容器重启也不清)、`pre_stop_failed_at`、`pre_stop_failure`(`exited` / `timeout` / `could-not-run`)。**钩子的输出不进记录也不进 `status_reason`**(可能含密钥,kubelet 也不给)。
+- 胶囊显示 `grace_period`:实际会给的秒数,即模板的值和 `[compute] capsule_grace_period_max` 取小(用的是 zun-api 自己读到的配置,各节点配置不同时以节点为准);模板没写为 null。上层据此告诉租户"被截断了"。
+- 文件:`zun/container/cri/driver.py`(`_run_hook`、`_stop_within`、`_stop_at_once`、`_before_it_is_stopped`、`_probe_helper_mount`)、`zun/api/controllers/v1/capsules.py`、`schemas/parameter_types.py`、`views/capsules_view.py`。没有新的迁移。

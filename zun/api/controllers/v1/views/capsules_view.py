@@ -20,8 +20,11 @@ from zun.api import servicegroup
 from zun.common import consts
 from zun.common.policies import capsule as policies
 from zun.compute import move
+import zun.conf
 from zun.db import api as dbapi
 
+
+CONF = zun.conf.CONF
 
 _basic_keys = (
     'uuid',
@@ -49,6 +52,7 @@ _basic_keys = (
     'move_status',
     'client_token',
     'failed_container',
+    'grace_period',
     # The tier this capsule actually runs under. Serialized so a caller can
     # verify the runtime it asked for is the one it got -- an asked-for tier
     # that silently fell back to the default is exactly the failure mode the
@@ -128,6 +132,13 @@ def format_capsule(url, capsule, context, legacy_api_version=False,
                 yield ('meta_labels', value)
             else:
                 yield (key, value)
+        elif key == 'grace_period':
+            # What it will be given: what it asked for, or the most that
+            # is allowed (capsule_grace_period_max, as this service has
+            # it). Who asked for more is to be told.
+            if value is not None:
+                value = min(value, CONF.compute.capsule_grace_period_max)
+            yield (key, value)
         elif key == 'restart_policy':
             if legacy_api_version:
                 if 'Name' in value:
