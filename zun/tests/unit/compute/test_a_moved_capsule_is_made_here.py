@@ -184,6 +184,49 @@ class TestAMovedCapsuleIsMadeHere(base.DbTestCase):
         self.driver.make_moved.assert_not_called()
         self.notify.assert_not_called()
 
+    def _named(self, name):
+        with sqlalchemy_api._session_for_write() as session:
+            session.query(models.Container).filter_by(uuid=self.uuid).update(
+                {'failed_container': name,
+                 'status_reason': reasons.NOT_REBUILT})
+
+    def test_the_container_it_failed_on_is_written(self):
+        self.driver.make_moved.side_effect = reasons.failed_on(
+            RuntimeError('will not start'), 'web')
+
+        self._told()
+
+        self.assertEqual('web', self._capsule().failed_container)
+
+    def test_the_name_goes_when_the_next_try_fails_on_none(self):
+        """With the same reason as before: the name is written all the same."""
+        self._named('web')
+        self.driver.make_moved.side_effect = RuntimeError('no address')
+
+        self._told()
+
+        capsule = self._capsule()
+        self.assertEqual(reasons.NOT_REBUILT, capsule.status_reason)
+        self.assertIsNone(capsule.failed_container)
+
+    def test_the_name_goes_once_it_is_made(self):
+        self._named('web')
+
+        self._told()
+
+        self.assertEqual('done', self._move()['status'])
+
+    def test_what_no_try_will_mend_names_its_container_too(self):
+        self._volume(host=HERE, connection_info='{"data": {}}')
+        self.driver.make_moved.side_effect = reasons.failed_on(
+            exception.ImageNotFound(image='gone:1'), 'web')
+
+        self._told()
+
+        capsule = self._capsule()
+        self.assertEqual(consts.ERROR, capsule.status)
+        self.assertEqual('web', capsule.failed_container)
+
     def test_what_no_try_will_mend_ends_the_move_as_an_error(self):
         self._volume(host=HERE, connection_info='{"data": {}}')
         self.driver.make_moved.side_effect = exception.ImageNotFound(

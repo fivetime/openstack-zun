@@ -852,3 +852,20 @@ user documentation.
   addresses are the first of each family over the capsule's networks by name,
   IPv4 before IPv6. Probes and hooks are left as given. The capsule's record
   keeps the marks, which are not shown.
+
+1.88
+----
+
+  Add ``failed_container`` to a capsule: the container or init container
+  the capsule failed on when it was created, rebuilt, or made on another
+  host after a move, by the ``name`` the template gave it. A container the
+  template did not name is given by the name Zun shows it under, as is any
+  container of a capsule made before this version. Null when what failed was
+  not one container's -- the sandbox, the network, a volume, the scheduling
+  -- and null again once the capsule runs. Each attempt writes what it found:
+  a name does not outlive a later attempt that failed on something else.
+  Containers are made in the order of the template, init containers first,
+  and the first failure ends the attempt, so the one named is the first that
+  failed and says nothing of those after it. While an init container or a
+  sidecar is being tried again the capsule is still ``Creating``, and names
+  it. ``status_reason`` is as before.

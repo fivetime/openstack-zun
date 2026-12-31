@@ -355,7 +355,9 @@ class Manager(periodic_task.PeriodicTasks):
             # asks again, and decides when to give it up. Its owner reads
             # why it is not there yet.
             reason = reasons.for_tenant(e, reasons.NOT_REBUILT)
+            named = reasons.failed_container_of(e)
             if reason in reasons.will_not_mend():
+                capsule.failed_container = named
                 # Trying again makes it no better, and whoever asked for
                 # the move would wait for nothing. Written off as a move
                 # given up is; if that fails, it is found here again.
@@ -366,8 +368,10 @@ class Manager(periodic_task.PeriodicTasks):
                                       code='move.cannot-be-made')
                 return
             LOG.exception("Capsule %s could not be made here yet", uuid)
-            if capsule.status_reason != reason:
+            if (capsule.status_reason != reason or
+                    capsule.failed_container != named):
                 capsule.status_reason = reason
+                capsule.failed_container = named
                 capsule.save(context)
             dbapi.update_move(context, move_uuid, {'detail': reason},
                               only_from=('rebuilding',))

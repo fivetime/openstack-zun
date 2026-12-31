@@ -48,6 +48,7 @@ _basic_keys = (
     'host_status',
     'move_status',
     'client_token',
+    'failed_container',
     # The tier this capsule actually runs under. Serialized so a caller can
     # verify the runtime it asked for is the one it got -- an asked-for tier
     # that silently fell back to the default is exactly the failure mode the

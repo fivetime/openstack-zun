@@ -111,6 +111,11 @@ class ContainerBase(base.ZunPersistentObject, base.ZunObject):
         'labels': fields.DictOfStringsField(nullable=True),
         # What its maker calls it (API 1.86). Same version: see Container.
         'client_token': fields.StringField(nullable=True),
+        # What a capsule's template called this member, and the member a
+        # capsule failed on by that name (API 1.88). Same version: see
+        # Container.
+        'given_name': fields.StringField(nullable=True),
+        'failed_container': fields.StringField(nullable=True),
         # A capsule's marks for its own addresses (API 1.87), filled as
         # its members are made. Same version: see Container.
         'address_placeholders': fields.DictOfStringsField(nullable=True),

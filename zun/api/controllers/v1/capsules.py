@@ -704,6 +704,8 @@ class CapsuleController(base.Controller):
             container_dict = container_spec
             container_dict['project_id'] = context.project_id
             container_dict['user_id'] = context.user_id
+            # Kept: a capsule that fails on this one says so by it.
+            container_dict['given_name'] = container_dict.get('name')
             name = self._generate_name_for_capsule_container(
                 new_capsule, container_names)
             container_dict['name'] = name

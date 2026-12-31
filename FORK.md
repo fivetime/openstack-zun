@@ -2058,3 +2058,18 @@ dockerd 一启动就按重启策略把容器拉起来,早于 zun-compute 核对�
 ## 按标签列表带 limit 时一页补满(2026-12-30)
 
 - 标签过滤是取出一页之后做的,所以以前带 `labels` 和 `limit` 时,一页可能少于 `limit` 甚至为空,而后面还有。现在 `list_containers` 会接着取下一页,直到凑满 `limit` 或取完(`zun/db/sqlalchemy/api.py`)。调用方按"不足一页就是最后一页"判断时不再漏。
+
+## 胶囊失败在哪个容器上:`failed_container`(接口 1.88,2026-12-31)
+
+- **起因**:胶囊的 `status_reason` 是整个胶囊的一句话,失败时所有还没跑过的成员又都标成同一句,上层(kubezun)只能猜是哪个容器。
+- **做法**:胶囊上加可空字段 `failed_container`。创建、重建(沙箱死后重做、停止后再启动)、搬迁到新主机这三条路径上,**正在处理某个成员时**出的错(它的镜像拉取、创建、启动、挂载路径准备、init 容器运行失败)记这个成员;沙箱、网络、调度、卷挂接等不属于某个容器的失败记空,不猜。
+  - 值是**模板里给的容器名**。Zun 给成员另起名字(`capsule-<胶囊名>-<随机>`,一台主机上不重名),模板里的名字以前直接丢了,现在存在成员的 `given_name` 列里(不在接口里显示)。模板没给名字、或这一版之前建的胶囊,退回成 Zun 起的名字(就是成员列表里显示的那个)。
+  - 每次尝试按这次的结果写:上次是某个容器、这次是沙箱失败,就变回空;成功后清空。重建反复失败时不会先清再写(否则每次尝试都闪一下,和 `status_reason` 同理)。
+  - 成员按模板顺序逐个处理(init 在前),第一个失败就中止,所以记的是**先失败的那个**,后面的没试过。
+  - init 容器或 sidecar 在重试期间(胶囊仍是 Creating,`status_reason` 是 "…; trying again in N seconds")也写上它的名字,init 全部通过后清空。
+  - 为删除而放弃的创建(`CapsuleCreateAbandoned`)不算失败,不记名。
+- **传递方式**:出错的地方把名字挂在异常对象上(`reasons.failed_on`),写胶囊状态的地方读出来(`reasons.failed_container_of`),所以管理器不需要知道驱动内部。
+- 不改的:`status_reason` 的句子、成员的状态(`_fail_unfinished_members`)。只有 CRI 驱动会写;Docker 的胶囊驱动不写,一直为空。postStart 钩子这个 fork 没有实现。
+- 和其它新增字段一样,不按请求的接口版本隐藏。
+- 数据库迁移 `d5e9a3c7b1f2`(`container` 加两列)。**上线要先跑 db sync。**
+- 文件:`zun/compute/reasons.py`、`zun/container/cri/driver.py`(`_failing_names`、`_name_given`、`create_capsule`、`_run_init_members`、`_wait_to_retry`、`_rebuild_under_lock`、`_rebuild_capsule`)、`zun/compute/manager.py`(`_do_capsule_move`)、`zun/api/controllers/v1/capsules.py`。

@@ -194,3 +194,25 @@ def for_tenant(error, fallback):
     if isinstance(error, exception.Invalid):
         return text
     return fallback
+
+
+def failed_on(error, name):
+    """Mark an error as one container's, by name, and give it back.
+
+    A capsule's reason is one sentence for the whole of it. Which of its
+    containers a failure was about is known only where that container was
+    being made, and is carried from there by the error itself to whoever
+    writes the capsule down as failed.
+    """
+    try:
+        error.zun_failed_container = name
+    except Exception:
+        # An error that takes no attribute names none, which is always
+        # allowed: it is never a guess.
+        pass
+    return error
+
+
+def failed_container_of(error):
+    """The name failed_on put on an error, or None."""
+    return getattr(error, 'zun_failed_container', None)

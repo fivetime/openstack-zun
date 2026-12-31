@@ -185,6 +185,10 @@ class Container(Base):
     uuid = Column(String(36))
     # What its maker calls it; one of each in a project.
     client_token = Column(String(255))
+    # What a capsule's template called this member; Zun names it itself.
+    given_name = Column(String(255))
+    # The member a capsule failed on, by the name its template gave.
+    failed_container = Column(String(255))
     # A capsule's marks for its own addresses: {mark: podIP or podIPs}.
     address_placeholders = Column(JSONEncodedDict)
     container_id = Column(String(36))

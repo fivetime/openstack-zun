@@ -215,6 +215,9 @@ REST_API_VERSION_HISTORY = """REST API Version History:
     * 1.87 - Add address_placeholders to a capsule's spec: marks the
              caller left where the pod's own addresses go, filled in the
              variables, commands and arguments its containers start with.
+    * 1.88 - Add failed_container to a capsule: the container it failed
+             on, by the name the template gave it; null when the failure
+             was not one container's.
 
     ⚠️ The fields this fork adds are served to every caller rather than
     gated on the requested version: a client asking for 1.40 still receives
@@ -227,7 +230,7 @@ REST_API_VERSION_HISTORY = """REST API Version History:
 """
 
 BASE_VER = '1.1'
-CURRENT_MAX_VER = '1.87'
+CURRENT_MAX_VER = '1.88'
 
 
 class Version(object):

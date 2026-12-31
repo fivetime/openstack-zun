@@ -11,6 +11,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import contextlib
 import datetime
 import functools
 import io
@@ -906,6 +907,31 @@ def _memory_limit(container):
     return int(limit * 1024 * 1024) if limit > 0 else None
 
 
+def _name_given(member):
+    """What a capsule's template called a member, or what Zun did.
+
+    Zun names the members itself, one name of each on a host. A caller
+    knows its container by the name it gave; one that gave none has only
+    the name it is shown.
+    """
+    return member.given_name or member.name
+
+
+@contextlib.contextmanager
+def _failing_names(member):
+    """What fails in here is this member's, and is said to be.
+
+    Not a create given up for a delete: nothing failed.
+    """
+    try:
+        yield
+    except exception.CapsuleCreateAbandoned:
+        raise
+    except Exception as e:
+        reasons.failed_on(e, _name_given(member))
+        raise
+
+
 class CriDriver(driver.BaseDriver, driver.ContainerDriver,
                 driver.CapsuleDriver):
     """Implementation of container drivers for CRI runtime.
@@ -1054,18 +1080,23 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
 
             for container in capsule.containers:
                 self._stop_if_abandoned(capsule)
-                self._create_container(context, capsule, container,
-                                       requested_volumes)
+                with _failing_names(container):
+                    self._create_container(context, capsule, container,
+                                           requested_volumes)
                 container.status = consts.RUNNING
                 # On the record before the next member can fail: kubezun
                 # reads a started_at to tell a member that ran, which a
                 # restartPolicy of Never must not run again.
                 self._record_start(container)
                 container.save(context)
-        except Exception:
+        except Exception as e:
             with excutils.save_and_reraise_exception():
+                # Whatever it says, an earlier name included: a sandbox that
+                # failed is no container's.
+                capsule.failed_container = reasons.failed_container_of(e)
                 self._undo_create(context, capsule)
 
+        capsule.failed_container = None
         capsule.status = consts.RUNNING
         return capsule
 
@@ -2553,19 +2584,23 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
         sidecars = []
         for member in capsule.init_containers:
             self._stop_if_abandoned(capsule)
-            if _is_sidecar(member):
-                self._start_sidecar(context, capsule, member, volumes_of,
-                                    sidecars)
-                sidecars.append(member)
-            else:
-                self._run_init_container(context, capsule, member,
-                                         volumes_of, sidecars)
-        if capsule.status_reason and capsule.status != consts.REBUILDING:
-            # What was said about a failure that has since been retried away.
-            # A rebuild has its containers still to make, and says so itself
-            # once they run: cleared here, the reason of a rebuild that fails
-            # there every time would go and come back with every attempt.
+            with _failing_names(member):
+                if _is_sidecar(member):
+                    self._start_sidecar(context, capsule, member, volumes_of,
+                                        sidecars)
+                    sidecars.append(member)
+                else:
+                    self._run_init_container(context, capsule, member,
+                                             volumes_of, sidecars)
+        if ((capsule.status_reason or capsule.failed_container) and
+                capsule.status != consts.REBUILDING):
+            # What was said about a failure that has since been retried away,
+            # and of which container. A rebuild has its containers still to
+            # make, and says so itself once they run: cleared here, the
+            # reason of a rebuild that fails there every time would go and
+            # come back with every attempt.
             capsule.status_reason = None
+            capsule.failed_container = None
             capsule.save(context)
 
     def _run_init_container(self, context, capsule, member, volumes_of,
@@ -2611,7 +2646,8 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
             failures += 1
             self._wait_to_retry(
                 context, capsule, sidecars, _init_backoff(failures),
-                _("Init container %(name)s failed with %(detail)s") % words)
+                _("Init container %(name)s failed with %(detail)s") % words,
+                member)
             self._discard_for_retry(member)
 
     def _start_sidecar(self, context, capsule, member, volumes_of, sidecars):
@@ -2640,7 +2676,8 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
             failures += 1
             self._wait_to_retry(
                 context, capsule, sidecars, _init_backoff(failures),
-                _("Sidecar container %s did not start") % member.name)
+                _("Sidecar container %s did not start") % member.name,
+                member)
             self._discard_for_retry(member, self._gave_up_probe(member))
 
     def _sidecar_started(self, context, capsule, member, sidecars):
@@ -2671,11 +2708,15 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
             self._tend_sidecars(context, capsule, sidecars)
             time.sleep(CONF.probe_check_interval)
 
-    def _wait_to_retry(self, context, capsule, sidecars, delay, why):
+    def _wait_to_retry(self, context, capsule, sidecars, delay, why,
+                       member):
         """Say why the capsule is still Creating, and wait out the back-off.
 
-        In short steps, so a delete does not have to wait for it.
+        And of which container: the capsule has not failed, but what it
+        says is about that one. In short steps, so a delete does not have
+        to wait for it.
         """
+        capsule.failed_container = _name_given(member)
         capsule.status_reason = (_("%(why)s; trying again in %(delay)d "
                                    "seconds") % {'why': why, 'delay': delay})
         capsule.save(context)
@@ -4618,6 +4659,10 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
                 return
             except Exception as e:
                 reason = reasons.for_tenant(e, reasons.NOT_REBUILT)
+                # Written with the reason, and not taken away before: it
+                # would go and come back with every attempt, as the reason
+                # would.
+                capsule.failed_container = reasons.failed_container_of(e)
                 if not on_done and capsule.status_reason == reason:
                     # The same failure as last sweep: a share that is gone
                     # stays gone, and its owner already has the reason. An
@@ -4697,7 +4742,8 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
                 _probe_history(healthcheck.get('k8s_probe_state')),
                 restarts=_restart_count(member) + 1)
             member.healthcheck = healthcheck
-            self._create_container(context, capsule, member, volumes)
+            with _failing_names(member):
+                self._create_container(context, capsule, member, volumes)
             member.status = consts.RUNNING
             member.status_detail = None
             self._record_start(member)
@@ -4707,6 +4753,7 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
         # What an earlier rebuild failed for is over. Not before this: an
         # owner would see the reason go and come back with every attempt.
         capsule.status_reason = None
+        capsule.failed_container = None
         if not capsule.started_at:
             capsule.started_at = timeutils.utcnow()
         capsule.save(context)
