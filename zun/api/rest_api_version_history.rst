@@ -905,3 +905,15 @@ user documentation.
   A capsule shows ``grace_period``: the seconds it will be given, which is
   what its template asked for or, where that is more,
   ``capsule_grace_period_max``; null for one that asked for none.
+
+  ``lifecycle`` takes ``postStart`` as well, in the same form: what is done
+  as soon as the container has started, before its start is reported and
+  before the next container is made. It has no time limit of its own, and
+  a delete does not wait for it. A container whose ``postStart`` fails is
+  stopped, its ``preStop`` first. A capsule whose ``restartPolicy`` is
+  ``Never`` then fails, with ``failed_container`` and the status reason
+  ``PostStart hook of container <name> failed: <why>``; under another
+  policy, and for a sidecar always, the container is restarted as one that
+  ended, with its back-off, and its ``postStart`` is run again. A failure is
+  counted as that of a ``preStop`` is: ``post_start_failures``,
+  ``post_start_failed_at`` and ``post_start_failure``.

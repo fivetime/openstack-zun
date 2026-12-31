@@ -1796,6 +1796,61 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
             )
         )
         LOG.debug("container is started: %s", response)
+        if is_member and _hook_of(container, 'postStart'):
+            self._after_it_started(context, capsule, container)
+
+    #: A postStart has no time of its own in a pod either; this is only
+    #: where a command that never ends is given up on.
+    POST_START_LONGEST = 3600
+
+    def _after_it_started(self, context, capsule, member):
+        """Do what a member asked to be done once it has started.
+
+        Here, before its start is put on record and before the next
+        member is made, as kubelet holds a container back until its
+        postStart is over. A delete does not wait for it: the sandbox's
+        stop ends what still runs.
+
+        One that fails has its container stopped, its preStop first, as
+        kubelet kills it. What then is the restart policy's: a capsule
+        that restarts, and any sidecar, has it run again as a container
+        that ended is, with its back-off, and its postStart with it; one
+        that does not has failed on this container.
+        """
+        done = {}
+
+        def given_up():
+            return 0 if capsule.uuid in self._abandoned else float('inf')
+
+        def run():
+            done['ok'] = self._run_hook(context, member, 'postStart',
+                                        self.POST_START_LONGEST,
+                                        until=given_up)
+        thread = threading.Thread(target=run, daemon=True)
+        thread.start()
+        while thread.is_alive():
+            thread.join(0.5)
+            self._stop_if_abandoned(capsule)
+        self._stop_if_abandoned(capsule)
+        if done.get('ok'):
+            return
+        grace = self._before_it_is_stopped(
+            context, member,
+            self._time_to_stop_for_probe(capsule, member, None))
+        try:
+            self.runtime_stub.StopContainer(
+                api_pb2.StopContainerRequest(
+                    container_id=member.container_id, timeout=grace))
+        except grpc.RpcError as e:
+            LOG.debug('Container %(id)s, whose postStart failed, did not '
+                      'need stopping: %(err)s',
+                      {'id': member.container_id, 'err': e})
+        if _is_sidecar(member) or self._capsule_restarts(capsule):
+            return
+        record = (member.healthcheck or {}).get('k8s_lifecycle') or {}
+        raise exception.PostStartHookFailed(
+            name=_name_given(member),
+            why=record.get('post_start_failure') or 'could-not-run')
 
     def _get_container_config(self, context, capsule, container,
                               requested_volumes, attempt=None,

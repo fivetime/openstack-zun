@@ -873,6 +873,7 @@ capsule_lifecycle = {
     'type': ['object', 'null'],
     'properties': {
         'preStop': capsule_lifecycle_handler,
+        'postStart': capsule_lifecycle_handler,
     },
     'additionalProperties': False,
 }

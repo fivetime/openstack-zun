@@ -689,6 +689,11 @@ class InitContainerFailed(ZunException):
     message = _("Init container %(name)s failed with %(detail)s")
 
 
+class PostStartHookFailed(ZunException):
+    # Read above for the name and the word after the colon: keep it.
+    message = _("PostStart hook of container %(name)s failed: %(why)s")
+
+
 class VolumeNotUsable(Invalid):
     message = _("Volume %(volume)s not usable for the container.")
 

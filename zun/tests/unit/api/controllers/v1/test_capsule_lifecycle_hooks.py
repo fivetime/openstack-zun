@@ -61,6 +61,14 @@ class TestAContainerSaysWhatIsDoneBeforeItIsStopped(
         self.assertEqual({'preStop': hook},
                          capsule.containers[0].healthcheck['k8s_hooks'])
 
+    def test_both_are_kept(self, mock_network, mock_create):
+        hooks = {'postStart': {'exec': {'command': ['register']}},
+                 'preStop': EXEC}
+        capsule = self._capsule(self._post(hooks))
+
+        self.assertEqual(hooks,
+                         capsule.containers[0].healthcheck['k8s_hooks'])
+
     def test_a_sidecar_may_have_one(self, mock_network, mock_create):
         capsule = self._capsule(self._post(None, init=[
             {'image': 'test', 'name': 'mesh', 'restartPolicy': 'Always',
@@ -84,7 +92,7 @@ class TestAContainerSaysWhatIsDoneBeforeItIsStopped(
                     {'preStop': {'sleep': {'seconds': -1}}},
                     {'preStop': {'httpGet': {'path': '/', 'port': 80}}},
                     {'preStop': {'tcpSocket': {'port': 80}}},
-                    {'postStart': EXEC},
+                    {'postStart': {'httpGet': {'path': '/', 'port': 80}}},
                     {'before': EXEC}):
             answer = self._post(bad)
             self.assertEqual(400, answer.status_int, bad)

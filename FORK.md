@@ -2100,3 +2100,12 @@ dockerd 一启动就按重启策略把容器拉起来,早于 zun-compute 核对�
 - 失败不影响停止,只记数:成员 `healthcheck.k8s_lifecycle` 里的 `pre_stop_failures`(只增不减,容器重启也不清)、`pre_stop_failed_at`、`pre_stop_failure`(`exited` / `timeout` / `could-not-run`)。**钩子的输出不进记录也不进 `status_reason`**(可能含密钥,kubelet 也不给)。
 - 胶囊显示 `grace_period`:实际会给的秒数,即模板的值和 `[compute] capsule_grace_period_max` 取小(用的是 zun-api 自己读到的配置,各节点配置不同时以节点为准);模板没写为 null。上层据此告诉租户"被截断了"。
 - 文件:`zun/container/cri/driver.py`(`_run_hook`、`_stop_within`、`_stop_at_once`、`_before_it_is_stopped`、`_probe_helper_mount`)、`zun/api/controllers/v1/capsules.py`、`schemas/parameter_types.py`、`views/capsules_view.py`。没有新的迁移。
+
+## 胶囊容器的 postStart 钩子(接口 1.89 的第三部分,2026-12-31)
+
+- `lifecycle.postStart`,形式同 preStop(`exec` 或 `sleep`,不接受 `httpGet`,由上层改写)。
+- 在 `StartContainer` 之后立即执行(`_create_container` → `_after_it_started`),此时还没记录启动时间、下一个容器还没创建——和 kubelet 一样,postStart 没结束容器不算启动完。首次创建、sidecar、重建、探针/退出后的重启都走这里,所以每次重启都会再跑。只对胶囊成员,Container API 的容器没有钩子。
+- 没有自己的超时(实现上 3600 秒放弃,`POST_START_LONGEST`);删除不等它:删除标记胶囊后 0.5 秒内中断,沙箱一停钩子也就结束。
+- 失败:先跑该容器的 preStop,再停容器(时间=胶囊宽限期,没有则 10 秒),记数 `post_start_failures` / `post_start_failed_at` / `post_start_failure`(同 preStop,只增不减、不含输出)。之后:
+  - 胶囊 `restartPolicy: Never` 且不是 sidecar:抛 `PostStartHookFailed`,胶囊 Error,`failed_container`=该容器的名字,`status_reason` 固定句式 **`PostStart hook of container <name> failed: <why>`**(`<name>` 是模板里的名字,`<why>` 是 exited / timeout / could-not-run)。⚠ kubezun 按这句话读,改之前先告诉 kubezun-dev。
+  - 其它策略、以及任何 sidecar:不抛错,后面的容器照常创建;被停掉的容器由原有的"容器退出后按退避重启"接手,重启时再跑 postStart。⚠ OnFailure 下如果容器收到 TERM 后以 0 退出,就不会再重启(和 kubelet 一致)。
