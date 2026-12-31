@@ -2177,7 +2177,7 @@ dockerd 一启动就按重启策略把容器拉起来,早于 zun-compute 核对�
 - 所以这些情况仍是 Stopped:没有重启策略;主人自己停的;`on-failure` 正常退出(0)或重试次数用完;退出码读不到。
 - 新的一次运行已创建但还没启动的那一瞬间,保持 Restarting,不显示 Created。
 - 胶囊的成员容器不变(按 Kubernetes 的说法报,没有这个状态)。
-- 接口规则:Restarting 的容器是已经退出的容器,Stopped 时允许的操作它都允许(带 stop 的删除、强制删除、reboot、commit、cp、update 等);两处例外:不带 force/stop 的删除返回 409(docker:先停止或强制删除);start 直接返回 202、什么都不做(docker 答"已经启动")。
+- 接口规则:Restarting 的容器是已经退出的容器,Stopped 时允许的操作它都允许(带 stop 的删除、强制删除、reboot、commit、cp、update 等);两处例外:不带 force/stop 的删除返回 409(docker:先停止或强制删除);start 直接返回 202、什么都不做(docker 答"已经启动")。kill 当作不等待的 stop:此时没有进程可发信号,docker 的结果是容器停下、不再重启。
 - 第一版(rev 240)只让它能 stop,结果 `docker rm -f` 一个不停崩溃的容器被 409 拒绝(portainer-test 当天发现),上面这条是修正(`zun/common/utils.py` 的 `validate_container_state`、`containers.py` 的 start;测试 `zun/tests/unit/common/test_between_two_runs_states.py`)。
 
 测试:`zun/tests/unit/container/cri/test_between_two_runs.py`(10 项)。测试床(node-04 临时切 CRI 驱动):`on-failure:2` 依次显示 Running→Restarting→Running→Restarting→Running→Stopped;`always` 在等待时显示 Restarting,此时 stop 返回 202 并保持 Stopped,再 start 后计数回到 0。

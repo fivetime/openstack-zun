@@ -1638,6 +1638,14 @@ class ContainersController(base.Controller):
         """
         container = api_utils.get_resource('Container', container_ident)
         check_policy_on_container(container.as_dict(), "container:kill")
+        if container.status == consts.RESTARTING:
+            # Between two runs nothing runs to be signalled. Docker's
+            # kill then leaves it exited and not started again, which
+            # is a stop with no time to wait.
+            pecan.request.compute_api.container_stop(
+                pecan.request.context, container, 0)
+            pecan.response.status = 202
+            return
         utils.validate_container_state(container, 'kill')
         LOG.debug('Calling compute.container_kill with %(uuid)s '
                   'signal %(signal)s',

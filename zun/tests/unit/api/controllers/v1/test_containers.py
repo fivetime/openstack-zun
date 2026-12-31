@@ -2145,6 +2145,32 @@ class TestContainerController(api_base.FunctionalTest):
         mock_container_kill.assert_called_once_with(
             mock.ANY, test_container_obj, cmd['signal'])
 
+    @patch('zun.compute.api.API.container_stop')
+    @patch('zun.compute.api.API.container_kill')
+    def test_a_kill_between_two_runs_stops_it_for_good(self, mock_kill,
+                                                       mock_stop):
+        # Nothing runs to be signalled; docker's kill of a restarting
+        # container leaves it exited, and not started again.
+        uuid = uuidutils.generate_uuid()
+        utils.create_test_container(context=self.context, uuid=uuid,
+                                    status='Restarting')
+        response = self.post('/v1/containers/%s/kill/' % uuid,
+                             {'signal': '9'})
+        self.assertEqual(202, response.status_int)
+        mock_stop.assert_called_once_with(mock.ANY, mock.ANY, 0)
+        self.assertEqual(uuid, mock_stop.call_args[0][1].uuid)
+        mock_kill.assert_not_called()
+
+    @patch('zun.compute.api.API.container_start')
+    def test_a_start_between_two_runs_is_answered_and_does_nothing(
+            self, mock_start):
+        uuid = uuidutils.generate_uuid()
+        utils.create_test_container(context=self.context, uuid=uuid,
+                                    status='Restarting')
+        response = self.post('/v1/containers/%s/start/' % uuid)
+        self.assertEqual(202, response.status_int)
+        mock_start.assert_not_called()
+
     def test_kill_by_uuid_invalid_state(self):
         uuid = uuidutils.generate_uuid()
         test_object = utils.create_test_container(context=self.context,
