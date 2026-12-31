@@ -2190,3 +2190,5 @@ dockerd 一启动就按重启策略把容器拉起来,早于 zun-compute 核对�
 2. **`docker kill` 一个带重启策略的容器,它又被拉起来。** dockerd 的 kill 会让容器的下一次退出不再触发重启策略;CRI 运行时只报"已退出、137",驱动自己保存的重启策略就把它拉起来了,kill 等于没做,等容器停下的客户端一直等不到。做法:普通容器收到会结束进程的信号(KILL、TERM、INT、QUIT)后等它退出(最多 `KILLED_WITHIN`=10 秒),退出了就像主人 stop 那样记:Stopped、退出码、"主人停的"标记。信号被进程处理掉、没有退出的,不动。HUP 这类不结束进程的信号不等。胶囊成员只发信号,不变。`stop` 带信号时走内部的 `_signal`,不经过这段。
 
 测试:`test_user_its_image_has_not.py` 的 `TestAStartOfTheOwners` 新增 3 项,`test_killed_by_its_owner.py` 6 项。测试床(node-04 临时切 CRI 驱动):`sleep 1; exit 3`+always,restart 或 stop 后 start 之后不查询 8 秒,修前停在 Stopped/'stopped',修后继续自动重启;`sleep 600`+always 被 kill -9 或 TERM 后 1 秒内 Stopped、退出码 137、35 秒内不再启动,之后 start 正常;HUP(被忽略)后仍 Running。
+
+补充(同日,`kill` 赶上这次运行自己结束):信号发出时进程刚好自己退出,containerd 的 task 服务报"没有这个进程",`kill` 抛异常,没打"主人停的"标记,重启策略照常把容器拉起,网关等不到停下(portainer-test 在 rev 242 上 10 次里 1–2 次;zun-compute 日志有 `_InactiveRpcError` 堆栈)。dockerd 是先标记"手工停止"再发信号,所以那次退出同样是最后一次。做法:结束进程的信号发不出去、而容器已是 EXITED 时,同样记为主人停的(退出码是它自己的那个);容器还在运行而信号发不出去仍然报错;HUP 这类信号发不出去仍然报错。`test_killed_by_its_owner.py` 新增 3 项。

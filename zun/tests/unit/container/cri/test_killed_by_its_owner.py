@@ -22,8 +22,11 @@ that lasted, and a client waiting for it to be gone waited for good
 
 from unittest import mock
 
+import grpc
+
 from zun.common import consts
 from zun.container.cri import driver as cri_driver
+from zun.criapi import api_pb2
 from zun.tests import base
 
 
@@ -54,6 +57,41 @@ class TestKilledByItsOwner(base.TestCase):
                          self.container.status_detail)
         self.assertEqual(137, self.container.exit_code)
         self.assertFalse(self.driver.brings_back(self.container))
+
+    def test_one_that_ended_as_the_signal_was_sent_is_the_owner_s_too(self):
+        # The run ended by itself in the moment before: the task service
+        # has no process to signal and says so. dockerd marks the
+        # container as stopped by hand before it sends anything, so the
+        # exit is the last there, and was not here (portainer-test,
+        # 2026-12-31: 3 kills in 25 did nothing and were never answered).
+        self.driver.task_stub.Kill.side_effect = grpc.RpcError('gone')
+        self.driver.runtime_stub.ContainerStatus.return_value = mock.Mock(
+            status=mock.Mock(state=api_pb2.CONTAINER_EXITED, exit_code=1))
+
+        self.driver.kill(self.context, self.container, 'KILL')
+
+        self.assertEqual(consts.STOPPED, self.container.status)
+        self.assertEqual(self.driver.STOPPED_BY_OWNER,
+                         self.container.status_detail)
+        self.assertEqual(1, self.container.exit_code)
+
+    def test_a_signal_that_fails_on_a_running_one_is_an_error(self):
+        self.driver.task_stub.Kill.side_effect = grpc.RpcError('broken')
+        self.driver.runtime_stub.ContainerStatus.return_value = mock.Mock(
+            status=mock.Mock(state=api_pb2.CONTAINER_RUNNING, exit_code=0))
+
+        self.assertRaises(grpc.RpcError, self.driver.kill,
+                          self.context, self.container, 'KILL')
+        self.assertIsNone(self.container.status_detail)
+
+    def test_a_signal_to_be_handled_that_fails_is_an_error(self):
+        self.driver.task_stub.Kill.side_effect = grpc.RpcError('gone')
+        self.driver.runtime_stub.ContainerStatus.return_value = mock.Mock(
+            status=mock.Mock(state=api_pb2.CONTAINER_EXITED, exit_code=1))
+
+        self.assertRaises(grpc.RpcError, self.driver.kill,
+                          self.context, self.container, 'HUP')
+        self.assertIsNone(self.container.status_detail)
 
     def test_no_signal_named_is_a_kill(self):
         self.driver.kill(self.context, self.container, None)

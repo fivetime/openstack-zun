@@ -6325,11 +6325,24 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
         call for this: StopContainer would answer a SIGHUP asking a server to
         reload its configuration by killing the workload.
         """
-        number = self._signal(container, signal)
-        if (number in self.ENDS_A_PROCESS
-                and getattr(container, 'container_type', None) ==
-                consts.TYPE_CONTAINER
-                and self._exited_within(container, self.KILLED_WITHIN)):
+        owners = (_signal_number(signal) in self.ENDS_A_PROCESS
+                  and getattr(container, 'container_type', None) ==
+                  consts.TYPE_CONTAINER)
+        try:
+            self._signal(container, signal)
+        except grpc.RpcError:
+            # No process to signal: the run ended by itself in the
+            # moment before. dockerd marks the container as stopped by
+            # hand before it sends anything, so that exit is the last
+            # one there too; here the policy brought the container back
+            # and the kill was never answered.
+            if not (owners and self._has_exited(container)):
+                raise
+            ended = True
+        else:
+            ended = owners and self._exited_within(container,
+                                                   self.KILLED_WITHIN)
+        if ended:
             # dockerd's kill tells the container's monitor to let the
             # next exit be the last, whatever its restart policy. The
             # runtime here reports that exit like any other, and the
@@ -6353,6 +6366,15 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
     #: Seconds a kill waits for that exit. One that takes longer is seen
     #: by the sweep, as an exit of the container's own.
     KILLED_WITHIN = 10
+
+    def _has_exited(self, container):
+        try:
+            resp = self.runtime_stub.ContainerStatus(
+                api_pb2.ContainerStatusRequest(
+                    container_id=container.container_id))
+        except grpc.RpcError:
+            return False
+        return resp.status.state == api_pb2.CONTAINER_EXITED
 
     def _signal(self, container, signal_name):
         number = _signal_number(signal_name)
