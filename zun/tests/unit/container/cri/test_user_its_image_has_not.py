@@ -298,6 +298,38 @@ class TestAStartOfTheOwners(base.TestCase):
                           'k8s_probe_state': {'restarts': 0, 'kept': 1}},
                          self.container.healthcheck)
 
+    def test_the_mark_of_its_stop_does_not_outlive_the_start(self):
+        # The mark was cleared by the next look that found the container
+        # running. One that ended within a second of its start was never
+        # found so, still read as stopped by its owner, and its restart
+        # policy let it lie (openstack-test, zun-worker4).
+        self.container.status_detail = self.driver.STOPPED_BY_OWNER
+        with mock.patch.object(self.driver, '_record_start') as started:
+            self.driver.start(self.context, self.container)
+
+        self.assertIsNone(self.container.status_detail)
+        started.assert_called_once_with(self.container)
+
+    def test_the_last_run_s_exit_does_not_outlive_the_start(self):
+        self.container.status_detail = 'exit:3'
+        with mock.patch.object(self.driver, '_record_start'):
+            self.driver.start(self.context, self.container)
+
+        self.assertIsNone(self.container.status_detail)
+
+    def test_a_start_that_fails_keeps_the_mark(self):
+        self.container.status_detail = self.driver.STOPPED_BY_OWNER
+        self.driver.runtime_stub.StartContainer.side_effect = (
+            cri_driver.grpc.RpcError())
+        with mock.patch.object(self.driver, '_record_start'):
+            try:
+                self.driver.start(self.context, self.container)
+            except Exception:
+                pass
+
+        self.assertEqual(self.driver.STOPPED_BY_OWNER,
+                         self.container.status_detail)
+
     def test_one_never_restarted_is_left_as_it_is(self):
         self.container.restart_count = 0
         self.container.healthcheck = None

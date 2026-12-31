@@ -5362,7 +5362,26 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
             # describes the container that is running now.
             container.status_reason = None
         self._count_restarts_again(container)
+        self._begins_a_run(container)
         return container
+
+    def _begins_a_run(self, container):
+        """Forget how the run before this start ended.
+
+        The owner's stop, or an exit, is marked on the record, and the
+        mark was taken off by the next look that found the container
+        running. A container that ended within a second of its start was
+        never found so: it still read as stopped by its owner, and its
+        restart policy let it lie.
+        """
+        detail = container.status_detail
+        if not isinstance(detail, str) or not (
+                detail == self.STOPPED_BY_OWNER
+                or detail.startswith('exit:')):
+            return
+        container.status_detail = None
+        # What the look that took the mark off did too.
+        self._record_start(container)
 
     @staticmethod
     def _count_restarts_again(container):
@@ -6306,12 +6325,42 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
         call for this: StopContainer would answer a SIGHUP asking a server to
         reload its configuration by killing the workload.
         """
-        number = _signal_number(signal)
+        number = self._signal(container, signal)
+        if (number in self.ENDS_A_PROCESS
+                and getattr(container, 'container_type', None) ==
+                consts.TYPE_CONTAINER
+                and self._exited_within(container, self.KILLED_WITHIN)):
+            # dockerd's kill tells the container's monitor to let the
+            # next exit be the last, whatever its restart policy. The
+            # runtime here reports that exit like any other, and the
+            # policy kept in this driver brought the container back:
+            # a kill did nothing that lasted, and a client waiting for
+            # the container to be gone waited for good. Marked as a stop
+            # of the owner's is, while this operation still holds the
+            # container and the sweep leaves it alone.
+            container.status = consts.STOPPED
+            container.status_reason = None
+            self._record_exit_code(container)
+            container.status_detail = self.STOPPED_BY_OWNER
+        return container
+
+    #: The signals a process is ended with, whose exit a kill waits for:
+    #: one sent to be handled (HUP to read a configuration again) ends
+    #: nothing, and waiting on it would hold the container for nothing.
+    ENDS_A_PROCESS = frozenset(int(s) for s in (
+        signal.SIGKILL, signal.SIGTERM, signal.SIGINT, signal.SIGQUIT))
+
+    #: Seconds a kill waits for that exit. One that takes longer is seen
+    #: by the sweep, as an exit of the container's own.
+    KILLED_WITHIN = 10
+
+    def _signal(self, container, signal_name):
+        number = _signal_number(signal_name)
         self.task_stub.Kill(
             tasks_pb2.KillRequest(container_id=container.container_id,
                                   signal=number, all=False),
             metadata=self._CTRD_NS)
-        return container
+        return number
 
     def resize(self, context, container, height, weight):
         """Leave the size for the container's session to pass on.
@@ -7001,7 +7050,7 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
             # has no field for another, so the asked-for signal goes
             # through the task service first, the grace is waited out
             # here, and the stop that follows has nothing left to wait for.
-            self.kill(context, container, signal)
+            self._signal(container, signal)
             if self._exited_within(container, grace):
                 grace = 0
         self.runtime_stub.StopContainer(api_pb2.StopContainerRequest(

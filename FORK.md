@@ -2181,3 +2181,12 @@ dockerd 一启动就按重启策略把容器拉起来,早于 zun-compute 核对�
 - 第一版(rev 240)只让它能 stop,结果 `docker rm -f` 一个不停崩溃的容器被 409 拒绝(portainer-test 当天发现),上面这条是修正(`zun/common/utils.py` 的 `validate_container_state`、`containers.py` 的 start;测试 `zun/tests/unit/common/test_between_two_runs_states.py`)。
 
 测试:`zun/tests/unit/container/cri/test_between_two_runs.py`(10 项)。测试床(node-04 临时切 CRI 驱动):`on-failure:2` 依次显示 Running→Restarting→Running→Restarting→Running→Stopped;`always` 在等待时显示 Restarting,此时 stop 返回 202 并保持 Stopped,再 start 后计数回到 0。
+
+## CRI 驱动:主人 start 时去掉"主人停的"标记;主人 kill 的容器不再被策略拉起(2026-12-31)
+
+两处都是老缺陷,由 openstack-test 和 portainer-test 在 zun-worker4 上测 Restarting 时发现,和 Restarting 状态本身无关。
+
+1. **start/restart 后很快退出的容器不再自动重启。** 主人 stop 时记录上打"主人停的"标记(`status_detail = 'stopped'`,restart 也是先 stop 再 start),这个标记原来要等下一次有人查到容器在运行时才去掉。容器 0–1 秒就退出时没人赶得上查到它在运行,标记还在,重启策略就当它是主人停的。做法:`driver.start` 成功后立刻去掉标记(和上一次运行留下的 `exit:<code>`),并读一次这次运行的开始时间(`_begins_a_run`)。
+2. **`docker kill` 一个带重启策略的容器,它又被拉起来。** dockerd 的 kill 会让容器的下一次退出不再触发重启策略;CRI 运行时只报"已退出、137",驱动自己保存的重启策略就把它拉起来了,kill 等于没做,等容器停下的客户端一直等不到。做法:普通容器收到会结束进程的信号(KILL、TERM、INT、QUIT)后等它退出(最多 `KILLED_WITHIN`=10 秒),退出了就像主人 stop 那样记:Stopped、退出码、"主人停的"标记。信号被进程处理掉、没有退出的,不动。HUP 这类不结束进程的信号不等。胶囊成员只发信号,不变。`stop` 带信号时走内部的 `_signal`,不经过这段。
+
+测试:`test_user_its_image_has_not.py` 的 `TestAStartOfTheOwners` 新增 3 项,`test_killed_by_its_owner.py` 6 项。测试床(node-04 临时切 CRI 驱动):`sleep 1; exit 3`+always,restart 或 stop 后 start 之后不查询 8 秒,修前停在 Stopped/'stopped',修后继续自动重启;`sleep 600`+always 被 kill -9 或 TERM 后 1 秒内 Stopped、退出码 137、35 秒内不再启动,之后 start 正常;HUP(被忽略)后仍 Running。
