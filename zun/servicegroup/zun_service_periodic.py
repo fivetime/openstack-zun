@@ -36,6 +36,11 @@ class ZunServicePeriodicTasks(periodic_task.PeriodicTasks):
         self.binary = binary
         self.availability_zone = conf.default_availability_zone
         super(ZunServicePeriodicTasks, self).__init__(conf)
+        # Its own copy: the decorator's spacing is fixed when the class is
+        # made, before any configuration is read.
+        self._periodic_spacing = dict(
+            self._periodic_spacing,
+            update_zun_service=conf.service_heartbeat_interval)
 
     def say_started(self):
         """The first heartbeat of this start, written before it returns.
@@ -91,5 +96,6 @@ def setup(conf, binary, tg, say_started=False):
         pt.say_started()
     tg.add_dynamic_timer(
         pt.run_periodic_tasks,
-        periodic_interval_max=conf.periodic_interval_max,
+        periodic_interval_max=min(conf.periodic_interval_max,
+                                  conf.service_heartbeat_interval),
         context=None)

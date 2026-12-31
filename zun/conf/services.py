@@ -26,6 +26,18 @@ periodic_opts = [
                default=180,
                help='Max interval size between periodic tasks execution in '
                     'seconds.'),
+    cfg.IntOpt('service_heartbeat_interval',
+               default=60,
+               min=1,
+               help="""
+Seconds between two heartbeats of a service.
+
+A service is taken to be down when it has been silent for
+``service_down_time``, which is read by whoever judges it and has to be
+the same on every one of them, and a few heartbeats long: at three, a
+single late heartbeat calls no healthy host down. The heartbeat is one
+update of one row, on a timer of its own.
+"""),
     cfg.IntOpt('host_down_after',
                default=120,
                min=70,

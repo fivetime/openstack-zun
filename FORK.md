@@ -2111,3 +2111,10 @@ dockerd 一启动就按重启策略把容器拉起来,早于 zun-compute 核对�
   - 其它策略、以及任何 sidecar:不抛错,后面的容器照常创建;被停掉的容器由原有的"容器退出后按退避重启"接手,重启时再跑 postStart。⚠ OnFailure 下如果容器收到 TERM 后以 0 退出,就不会再重启(和 kubelet 一致)。
 
 - 补充(同日):①带宽限期删除一个**还在创建中**的胶囊时,正在运行的普通 init 容器也先收到 TERM、得到宽限期(以前创建被删除打断后直接拆沙箱,init 容器被直接杀掉)。做法:删除先把时间告诉驱动(`hurry_stop` 记在 `_asked` 里),再打断创建;创建在 `_undo_create` 之前调 `_stop_what_runs_of_abandoned`。重建(rebuild)被打断的路径没有改。②`restartPolicy: Never` 的胶囊因 postStart 失败时,先把该容器的启动时间、结束时间和退出码写到成员记录上再报错。
+
+## 心跳间隔可配置(2026-12-31)
+
+- `[DEFAULT] service_heartbeat_interval`(默认 60,和以前一样):服务写心跳的间隔。以前写死在 oslo 周期任务的默认间隔上(60 秒),`periodic_interval_max` 调不动它。
+- 实现:`zun/servicegroup/zun_service_periodic.py` 在实例上覆盖 `update_zun_service` 的 spacing(装饰器的 spacing 在类定义时就定了,那时还没读配置),并让定时器最长睡眠不超过心跳间隔。心跳仍是独立的定时器、一行一条 UPDATE,不并入 manager 的周期任务(kubezun-dev 12-31 压测:manager 的周期任务忙时会晚 17–21 秒,心跳不会)。
+- 配套:`service_down_time` 是"判定方"读的(zun-api、调度、选主机、搬迁选目标都走 `zun/api/servicegroup.py`),每个服务要配成一样,取心跳的 3 倍。`host_down_after`(120,下限 70)没有动:它决定何时可以把容器在别处重建,是另一个决定。
+- 测试床:心跳 20、`service_down_time` 60。生产未改。
