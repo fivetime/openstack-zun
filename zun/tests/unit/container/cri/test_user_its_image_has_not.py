@@ -212,3 +212,42 @@ class TestWhatTheNodeLogs(base.TestCase):
     def test_what_may_be_the_node_keeps_its_stack(self):
         self.assertEqual((1, 0), self._logged(_Runtime('no room on device')))
         self.assertEqual((1, 0), self._logged(exception.ZunException('x')))
+
+    def test_a_refusal_of_what_was_asked_too(self):
+        self.assertEqual((0, 1), self._logged(exception.Invalid(
+            'A group has to be given by number here')))
+
+    def test_the_decorator_of_an_operation_says_it_the_same_way(self):
+        from zun.common import utils
+
+        class Operations(object):
+            @utils.wrap_exception()
+            def start(self, context, container):
+                raise _Runtime(NO_USER)
+
+            @utils.wrap_exception()
+            def broke(self, context, container):
+                raise _Runtime('no room on device')
+
+        with mock.patch.object(utils.LOG, 'exception') as stack, \
+                mock.patch.object(utils.LOG, 'info') as info:
+            Operations().start(None, mock.Mock())
+            self.assertEqual((0, 1), (stack.call_count, info.call_count))
+            Operations().broke(None, mock.Mock())
+            self.assertEqual((1, 1), (stack.call_count, info.call_count))
+
+    def test_and_a_task_in_the_background(self):
+        from zun.common import utils
+
+        def start():
+            raise _Runtime(NO_USER)
+
+        def broke():
+            raise _Runtime('no room on device')
+
+        with mock.patch.object(utils.LOG, 'exception') as stack, \
+                mock.patch.object(utils.LOG, 'info') as info:
+            utils.say_what_a_task_raised(start, _Runtime(NO_USER))
+            self.assertEqual((0, 1), (stack.call_count, info.call_count))
+            utils.say_what_a_task_raised(broke, _Runtime('no room'))
+            self.assertEqual((1, 1), (stack.call_count, info.call_count))

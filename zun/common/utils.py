@@ -293,11 +293,10 @@ def spawn_n(func, *args, **kwargs):
             return
         try:
             func(*args, **kwargs)
-        except Exception:
+        except Exception as e:
             # eventlet's hub prints what a green thread raises; a pool
             # keeps it in a future nobody reads, so say it here.
-            LOG.exception('Unhandled error in background task %s',
-                          getattr(func, '__qualname__', func))
+            say_what_a_task_raised(func, e)
         finally:
             # A green thread died with its task; a pool thread goes on to
             # the next one, which would log under this one's request id.
@@ -336,9 +335,8 @@ def spawn_worker(func, *args, **kwargs):
             _context.update_store()
         try:
             func(*args, **kwargs)
-        except Exception:
-            LOG.exception('Unhandled error in background task %s',
-                          getattr(func, '__qualname__', func))
+        except Exception as e:
+            say_what_a_task_raised(func, e)
 
     threading.Thread(target=context_wrapper, daemon=True).start()
 
@@ -826,6 +824,26 @@ def wrap_container_event(prefix, finish_action=None):
     return helper
 
 
+def _of_the_asking(error):
+    # Imported here: the reasons are the compute service's.
+    from zun.compute import reasons
+    return reasons.of_the_asking(error)
+
+
+def say_what_a_task_raised(func, error):
+    """Log what ended a task nobody waits for.
+
+    With its stack, unless it is of what was asked for -- a user its image
+    has not -- which the caller is told and the node is not at fault for.
+    """
+    name = getattr(func, '__qualname__', func)
+    if _of_the_asking(error):
+        LOG.info('Background task %(task)s was refused: %(why)s',
+                 {'task': name, 'why': error})
+    else:
+        LOG.exception('Unhandled error in background task %s', name)
+
+
 def wrap_exception():
     def helper(function):
 
@@ -839,7 +857,10 @@ def wrap_exception():
                               str(e))
             except Exception as e:
                 with excutils.save_and_reraise_exception(reraise=False):
-                    LOG.exception("Unexpected exception: %s", str(e))
+                    if _of_the_asking(e):
+                        LOG.info("The operation was refused: %s", str(e))
+                    else:
+                        LOG.exception("Unexpected exception: %s", str(e))
         return decorated_function
     return helper
 

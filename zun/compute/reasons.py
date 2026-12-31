@@ -159,6 +159,17 @@ def will_not_mend():
         CERTIFICATE_REFUSED, SHARE_TAKES_NO_CERTIFICATE))
 
 
+def of_the_asking(error):
+    """Whether this failure is of what was asked for, and not of the node.
+
+    A user or a command its image has not, a group named where only a
+    number can be given: the caller is told, and the node's log need not
+    carry a stack for it as it does for what may be its own fault.
+    """
+    return (isinstance(error, exception.Invalid) or
+            for_tenant(error, None) in will_not_mend())
+
+
 def _of_a_pull(text):
     if _DENIED.search(text):
         return IMAGE_DENIED
