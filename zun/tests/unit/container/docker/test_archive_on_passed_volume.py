@@ -76,6 +76,29 @@ class TestArchiveOnPassedVolume(base.TestCase):
     def _get(self, path):
         return self.drv.get_archive(mock.Mock(), self.container, path)
 
+    def test_what_stands_for_a_volume_let_go_is_there_for_the_copy(self):
+        # Production, 2027-01-01: a stopped container lets go of its
+        # volume, and what stood for it on the node went with that.
+        # dockerd mounts all of a container to copy into any of it, and
+        # answered every copy with "Could not find the file /".
+        waits = {'/data': True}
+        volumes = mock.Mock()
+        with mock.patch.object(
+                driver.at_start, 'waiting',
+                side_effect=lambda v: waits.get(v.container_path, False)), \
+                mock.patch.object(driver.DockerDriver, '_get_volume_driver',
+                                  return_value=volumes):
+            self._put('/etc')
+            volumes.passthrough_source.assert_called_once_with(
+                mock.ANY, self.volmaps[0])
+            self._get('/etc/hosts')
+            self.assertEqual(2, volumes.passthrough_source.call_count)
+            # One that is attached has the volume's own, left as it is.
+            waits['/data'] = False
+            self._put('/etc')
+            self.assertEqual(2, volumes.passthrough_source.call_count)
+        self.assertEqual(2, self.docker.put_archive.call_count)
+
     def test_a_put_onto_the_volume_is_refused(self):
         for path in ('/data', '/data/', '/data/sub', 'data',
                      '/tmp/../data/sub'):

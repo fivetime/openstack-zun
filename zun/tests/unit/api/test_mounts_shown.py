@@ -88,7 +88,7 @@ class TestAContainerShowsItsMounts(api_base.FunctionalTest):
 
     def test_the_version_that_says_it_is_there(self):
         said = self.get_json('/', path_prefix='')
-        self.assertEqual('1.92', said['versions'][0]['max_version'])
+        self.assertEqual('1.93', said['versions'][0]['max_version'])
 
 
 class TestTheListingShowsThemToo(TestAContainerShowsItsMounts):

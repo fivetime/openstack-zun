@@ -927,6 +927,46 @@ class TestContainerController(api_base.FunctionalTest):
             self.assertEqual(400, response.status_int, mount)
             made.assert_not_called()
 
+    def test_a_volume_made_for_the_container_can_wait_for_its_start(self):
+        # Production, 2027-01-01: attached as it was made, a volume made
+        # for a container was held by it for good -- stopped, it kept the
+        # volume from the container that was to take its place.
+        def create(version):
+            params = jsonutils.dumps({
+                'name': 'MyDocker', 'image': 'ubuntu', 'command': ['env'],
+                'memory': '512', 'mounts': [
+                    {'size': '5', 'attach_at_start': True,
+                     'destination': 'd'}]})
+            with patch('zun.volume.cinder_api.CinderAPI.create_volume',
+                       return_value=mock.Mock(id='made', attachments=[],
+                                              spec_set=['id', 'attachments',
+                                                        'multiattach'])), \
+                    patch('zun.volume.cinder_api.CinderAPI.'
+                          'delete_unused_volumes'), \
+                    patch('zun.compute.api.API.image_search'), \
+                    patch('zun.common.context.RequestContext.can'), \
+                    patch('zun.compute.api.API.container_create') as made, \
+                    patch('zun.network.neutron.NeutronAPI.'
+                          'get_available_network',
+                          return_value={'id': 'foo'}):
+                response = self.post(
+                    '/v1/containers/', params=params,
+                    content_type='application/json', expect_errors=True,
+                    headers={'OpenStack-API-Version':
+                             'container %s' % version})
+            return response, made
+
+        response, made = create('1.93')
+        self.assertEqual(202, response.status_int, response.text)
+        volmap, = list(made.call_args[1]['requested_volumes'].values())[0]
+        self.assertTrue(at_start.asked(volmap))
+        self.assertTrue(volmap.auto_remove)
+        self.assertEqual('made', volmap.cinder_volume_id)
+
+        response, made = create('1.92')
+        self.assertEqual(400, response.status_int)
+        made.assert_not_called()
+
     def test_a_volume_type_is_refused_below_1_64(self):
         response, made = self._create_with_mount(
             {'size': '5', 'volume_type': 'nvme-rep3'}, version='1.63',
@@ -1621,6 +1661,27 @@ class TestContainerController(api_base.FunctionalTest):
                                                **utils.get_test_container())
         self._action_test(test_container_obj, 'start', 'uuid',
                           mock_container_start, 202)
+
+    def test_a_start_refused_removes_one_that_goes_with_its_failure(self):
+        # Refused here, before the node hears of it: see the node's
+        # test_one_that_goes_with_its_failure_does_not_wait_to_start.
+        for auto_remove, removed in ((True, 1), (False, 0)):
+            test_object = utils.create_test_container(
+                context=self.context, uuid=uuidutils.generate_uuid(),
+                name=None, status='Created', auto_remove=auto_remove)
+            with patch('zun.volume.at_start.refuse_if_held',
+                       side_effect=exception.VolumeInUse(volume='v')), \
+                    patch('zun.compute.api.API.container_delete') as gone, \
+                    patch('zun.compute.api.API.container_start') as started:
+                response = self.post(
+                    '/v1/containers/%s/start/' % test_object.uuid,
+                    expect_errors=True)
+            self.assertIn('is still in use', response.text)
+            started.assert_not_called()
+            self.assertEqual(removed, gone.call_count)
+            if removed:
+                self.assertEqual(test_object.uuid, gone.call_args[0][1].uuid)
+                self.assertTrue(gone.call_args[0][2])
 
     def test_start_by_uuid_invalid_state(self):
         uuid = uuidutils.generate_uuid()

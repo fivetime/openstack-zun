@@ -997,10 +997,19 @@ class ContainersController(base.Controller):
             at_start = bool(mount.get('attach_at_start'))
             if at_start:
                 api_utils.version_check('attach_at_start', '1.72')
-                if volume_type != 'volume' or not mount.get('source'):
+                if volume_type != 'volume' or not (
+                        mount.get('source') or mount.get('size')):
                     raise exception.InvalidValue(_(
                         'attach_at_start applies to a volume given as '
-                        'source only'))
+                        'source, or made from a size, only'))
+                if not mount.get('source'):
+                    # One made for the container (1.93): attached as it
+                    # was made, it was the container's for good, and a
+                    # stopped one kept it from the container that was to
+                    # take its place.
+                    api_utils.version_check(
+                        'attach_at_start of a volume made from a size',
+                        '1.93')
                 volume_dict['contents'] = at_start_volumes.options()
             if volume_type == 'volume':
                 if mount.get('source'):
@@ -1401,8 +1410,16 @@ class ContainersController(base.Controller):
         LOG.debug('Calling compute.container_start with %s',
                   container.uuid)
         context = pecan.request.context
-        at_start_volumes.refuse_if_held(context, container)
         compute_api = pecan.request.compute_api
+        try:
+            at_start_volumes.refuse_if_held(context, container)
+        except exception.VolumeInUse:
+            with excutils.save_and_reraise_exception():
+                if container.auto_remove:
+                    # It goes with a start that failed, as docker has it:
+                    # the client of `docker run --rm` waits for it to be
+                    # gone, and nothing else would remove it.
+                    compute_api.container_delete(context, container, True)
         compute_api.container_start(context, container)
         pecan.response.status = 202
 

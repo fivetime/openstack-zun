@@ -60,6 +60,7 @@ from zun.image import guard as image_guard
 from zun.network import network as zun_network
 from zun.network import neutron
 from zun import objects
+from zun.volume import at_start
 
 CONF = zun.conf.CONF
 LOG = logging.getLogger(__name__)
@@ -1408,6 +1409,28 @@ class DockerDriver(driver.BaseDriver, driver.ContainerDriver,
         return any(self.uses_block_passthrough(container, volmap)
                    for volmap in objects.VolumeMapping.list_by_container(
                        context, container.uuid))
+
+    def _stand_in_for_volumes_let_go(self, context, container):
+        """Have what stands for a volume that waits for a start be there.
+
+        dockerd mounts all of a container to copy into any of it, and a
+        bind source that is missing fails the copy, wherever it was to
+        go. A stopped container has let go of its volume, and what stood
+        for it on the node went with that (or with a reboot, for one not
+        started yet). It is the sealed, empty directory a container is
+        created on: nothing can be written to it, a copy that names it
+        was refused before this, and the attach before the next start
+        makes it the volume again.
+        """
+        if (self._runtime_of(container) not in
+                CONF.volume.block_passthrough_runtimes):
+            return
+        for volmap in objects.VolumeMapping.list_by_container(
+                context, container.uuid):
+            if (at_start.waiting(volmap) and
+                    self.uses_block_passthrough(container, volmap)):
+                self._get_volume_driver(volmap).passthrough_source(
+                    context, volmap)
 
     def _refuse_archive_on_passed_volume(self, context, container, path,
                                          data=None):
@@ -3022,6 +3045,7 @@ class DockerDriver(driver.BaseDriver, driver.ContainerDriver,
     @wrap_docker_error
     def get_archive(self, context, container, path, stat_only=False):
         self._refuse_archive_on_passed_volume(context, container, path)
+        self._stand_in_for_volumes_let_go(context, container)
         with docker_utils.docker_client() as docker:
             try:
                 stream, stat = docker.get_archive(
@@ -3042,6 +3066,7 @@ class DockerDriver(driver.BaseDriver, driver.ContainerDriver,
                     copy_uidgid=False, no_overwrite_dir_non_dir=False):
         self._refuse_archive_on_passed_volume(context, container, path,
                                               data)
+        self._stand_in_for_volumes_let_go(context, container)
         with docker_utils.docker_client() as docker:
             try:
                 if copy_uidgid or no_overwrite_dir_non_dir:

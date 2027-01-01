@@ -229,6 +229,9 @@ REST_API_VERSION_HISTORY = """REST API Version History:
     * 1.92 - Add mounts to the listing of containers; a volume made for
              a container and given as source to another is handed on,
              and deleted with the last container that has it.
+    * 1.93 - attach_at_start applies to a volume made from a size too:
+             a stopped container lets go of it as of one given as
+             source.
 
     ⚠️ The fields this fork adds are served to every caller rather than
     gated on the requested version: a client asking for 1.40 still receives
@@ -241,7 +244,7 @@ REST_API_VERSION_HISTORY = """REST API Version History:
 """
 
 BASE_VER = '1.1'
-CURRENT_MAX_VER = '1.92'
+CURRENT_MAX_VER = '1.93'
 
 
 class Version(object):

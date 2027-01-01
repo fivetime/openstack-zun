@@ -188,6 +188,23 @@ class TestOnTheNode(base.TestCase):
         self.assertIn('is still in use', self.container.status_reason)
         self.attach_volume.assert_not_called()
 
+    def test_one_that_goes_with_its_failure_does_not_wait_to_start(self):
+        # Production, 2027-01-01: `docker run --rm` on a volume another
+        # container had was refused and left its container behind, and
+        # the client, which waits for an auto-remove container to be
+        # gone, waited for good.
+        self._waiting(_volmap())
+        self.is_volume_available.return_value = (False, False)
+        self.config(timeout_wait_volume_available=0, group='volume')
+        self.container.auto_remove = True
+        with mock.patch.object(self.manager, '_fail_container') as failed:
+            self.assertRaises(exception.VolumeInUse,
+                              self.manager._attach_volumes_at_start,
+                              self.context, self.container)
+        failed.assert_called_once_with(self.context, self.container,
+                                       mock.ANY)
+        self.assertIn('is still in use', failed.call_args[0][2])
+
     def test_one_that_another_took_first_is_told_at_once(self):
         # Two started together both see it free, and one of them reserves
         # it: that one runs with it now, and a wait would be for nothing.

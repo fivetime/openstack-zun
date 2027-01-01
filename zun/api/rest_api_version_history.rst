@@ -970,3 +970,14 @@ user documentation.
   to nobody: it stays a volume made for a container.
 
   As with the other fields this fork adds, it is served to every version.
+
+1.93
+----
+
+  ``attach_at_start`` of a mount applies to a volume made from a ``size``
+  as well as to one given as ``source``. Such a volume is attached when
+  its container starts and let go of when it stops, and so can be mounted
+  by the container that takes the place of a stopped one. It stays the
+  container's on record, and is deleted with the last container that has
+  it.
+

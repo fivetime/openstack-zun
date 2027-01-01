@@ -1833,6 +1833,12 @@ class Manager(periodic_task.PeriodicTasks):
                 container.status_reason = reasons.for_tenant(
                     e, reasons.VOLUME_NOT_ATTACHED)
                 container.save(context)
+                if container.auto_remove:
+                    # It goes with a start that failed, as docker has
+                    # it, whatever kept it from starting: the client of
+                    # `docker run --rm` waits for it to be gone.
+                    self._fail_container(context, container,
+                                         container.status_reason)
 
     def _attach_volume_at_start(self, context, container, volmap):
         driver = self._get_driver(container)
