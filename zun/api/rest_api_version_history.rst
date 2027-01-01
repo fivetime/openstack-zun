@@ -937,3 +937,18 @@ user documentation.
   count. A listing asked for with ``fields`` does not carry it.
 
   As with the other fields this fork adds, it is served to every version.
+
+1.91
+----
+
+  Add ``mounts`` to a container shown by itself (``GET
+  /v1/containers/{id}``): which volume it has at which path. One entry for
+  each volume, with ``type`` (the volume provider), ``source`` (the id of
+  the volume), ``destination`` (the path in the container), ``read_only``
+  and ``auto_remove`` (whether the volume was made for the container and
+  goes with it). A volume asked for by size alone is in the project's
+  volumes under an id nothing else connected to its container. Files
+  written into a container are not volumes and are not listed. The listing
+  of containers does not carry it.
+
+  As with the other fields this fork adds, it is served to every version.

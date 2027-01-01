@@ -16,6 +16,7 @@ import itertools
 from zun.api.controllers import link
 from zun.api import servicegroup
 from zun.common.policies import container as policies
+from zun import objects
 
 _basic_keys = (
     'uuid',
@@ -86,6 +87,7 @@ _basic_keys = (
     'started_at',
     'size_rw',
     'size_measured_at',
+    'mounts',
 )
 
 
@@ -110,7 +112,26 @@ def hosts_and_their_heartbeat(
         context, [record.host for record in records])
 
 
-def format_container(context, url, container, usage=None, hosts=None):
+def mounts_of(context, container):
+    """Which volume this container has at which path (1.91).
+
+    A volume made for the container -- asked for by size alone -- is in
+    the project's volumes under an id nothing else connects to the
+    container: this is what does. Files written into a container are
+    kept as mappings too and are no volumes; they are left out.
+    """
+    return [{'type': volmap.volume_provider,
+             'source': volmap.cinder_volume_id,
+             'destination': volmap.container_path,
+             'read_only': bool(volmap.read_only),
+             'auto_remove': bool(volmap.auto_remove)}
+            for volmap in objects.VolumeMapping.list_by_container(
+                context, container.uuid)
+            if volmap.cinder_volume_id]
+
+
+def format_container(context, url, container, usage=None, hosts=None,
+                     mounts=None):
     """One container as the API shows it.
 
     `usage` is the writable-layer size the node running it measured for
@@ -121,6 +142,9 @@ def format_container(context, url, container, usage=None, hosts=None):
 
     `hosts` is what host_statuses() said of a list this container is in.
     A member of a capsule has none: the capsule has it.
+
+    `mounts` is what mounts_of() said of this container (1.91), for the
+    one request that shows a single container; left out elsewhere.
     """
     def transform(key, value):
         if key not in _basic_keys:
@@ -151,6 +175,8 @@ def format_container(context, url, container, usage=None, hosts=None):
     usage = usage or {}
     fields['size_rw'] = usage.get('size_rw')
     fields['size_measured_at'] = usage.get('measured_at')
+    if mounts is not None:
+        fields['mounts'] = mounts
     if hosts is None and url is not None:
         hosts = host_statuses(context, [container])
     if hosts is not None:

@@ -548,7 +548,8 @@ class ContainersController(base.Controller):
         usage = (_sizes(context, [container]).get(container.uuid)
                  if wants_size else None)
         return view.format_container(context, pecan.request.host_url,
-                                     container, usage=usage)
+                                     container, usage=usage,
+                                     mounts=view.mounts_of(context, container))
 
     def _generate_name_for_container(self):
         """Generate a random name like: zeta-22-container."""

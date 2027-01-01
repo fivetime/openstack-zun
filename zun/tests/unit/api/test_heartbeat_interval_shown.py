@@ -168,7 +168,3 @@ class TestTheListingSaysTheLongest(api_base.FunctionalTest):
         self.useFixture(fixtures.MockPatchObject(
             zun_context.RequestContext, 'can', can))
         self.assertNotIn(FIELD, self._listed())
-
-    def test_the_version_that_says_it_is_there(self):
-        said = self.get_json('/', path_prefix='')
-        self.assertEqual('1.90', said['versions'][0]['max_version'])

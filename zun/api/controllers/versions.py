@@ -224,6 +224,8 @@ REST_API_VERSION_HISTORY = """REST API Version History:
     * 1.90 - Add host_heartbeat_interval to the listing of capsules: the
              seconds between two heartbeats of the hosts of the capsules
              listed, the longest of them.
+    * 1.91 - Add mounts to a container shown by itself: which volume it
+             has at which path.
 
     ⚠️ The fields this fork adds are served to every caller rather than
     gated on the requested version: a client asking for 1.40 still receives
@@ -236,7 +238,7 @@ REST_API_VERSION_HISTORY = """REST API Version History:
 """
 
 BASE_VER = '1.1'
-CURRENT_MAX_VER = '1.90'
+CURRENT_MAX_VER = '1.91'
 
 
 class Version(object):

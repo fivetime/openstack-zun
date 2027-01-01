@@ -2243,3 +2243,11 @@ Kata(fivetime/kata-containers #5,未合并)在"上一次挂盘超时、虚拟机
 - `CinderWorkflow.delete_volume` 的 except 改成捕获真正的异常。
 
 **测试床 node-06(间隔临时调到 30 秒)**:卷设备用一个进程占住,强制删除容器——修前容器停在 Deleting、放开占用后卷仍"使用中"且仍映射(手工清理);修后容器 35 秒删掉,占用期间卷"使用中"、记录保留、日志每轮一条 WARNING,放开后下一轮自动断开、解除映射、删除卷。单测 `test_a_volume_that_could_not_be_let_go.py` 9 项(真实数据库行),`test_cinder_workflow.py` +1。⚠ 单测用 SQLite 不检查外键,外键问题是测试床上才发现的。
+
+## 单个容器显示它的挂载(接口 1.91,2027-01-01)
+
+**问题(portainer-test、openstack-test 都提到)**:按大小自动创建的卷(docker 的匿名卷 `-v /data`)在项目的卷列表里,但没有任何地方说它属于哪个容器、挂在哪个路径——Cinder 的 attachment 只记容器和设备路径。DaaS 网关因此在 `docker inspect` 的 Mounts 里把名字留空;原生 dockerd 会显示名字,且与 `docker volume ls` 一致。
+
+**改法**:`GET /v1/containers/{id}` 多一个 `mounts`,每块卷一项:`type`(卷的提供者)、`source`(卷的 id)、`destination`(容器里的路径)、`read_only`、`auto_remove`(是否为这个容器创建、随它删除)。写进容器的文件也存成映射但不是卷,不列出。容器列表不带这个字段(每个容器多一次查询)。和 fork 其它字段一样,任何版本都给。
+
+只读数据库,不动 zun-compute,没有迁移。单测 `zun/tests/unit/api/test_mounts_shown.py` 6 项。测试床:经网关创建带两块匿名卷的容器,inspect 里各显示自己的卷 id,与卷列表一致;只创建没启动时也有。
