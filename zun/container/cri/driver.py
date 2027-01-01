@@ -452,6 +452,11 @@ STANDS_IN = 'zun.openstack.org/stands-in-without'
 _NOT_IN_ITS_IMAGE = (reasons.USER_NOT_FOUND, reasons.GROUP_NOT_FOUND)
 
 
+#: docker's exit codes of a container whose command could not be run.
+_EXIT_OF_A_COMMAND_NOT_RUN = {reasons.COMMAND_NOT_FOUND: 127,
+                              reasons.COMMAND_DENIED: 126}
+
+
 def _names_what_its_image_has_not(error):
     """Whether the runtime refused a user or a group the image has not."""
     return reasons.for_tenant(error, None) in _NOT_IN_ITS_IMAGE
@@ -5629,9 +5634,30 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
             self.runtime_stub.StartContainer(
                 api_pb2.StartContainerRequest(
                     container_id=container.container_id))
-        except Exception:
+        except Exception as e:
             with excutils.save_and_reraise_exception():
+                unstarted = container.container_id
                 container.container_id = dead
+                # What docker has of a container whose command it could
+                # not run. Left as it was it read as the 0 of the run
+                # before, and a start that failed as a run that ended well.
+                code = _EXIT_OF_A_COMMAND_NOT_RUN.get(
+                    reasons.for_tenant(e, None))
+                if code:
+                    container.exit_code = code
+                # Not left in the sandbox: it holds the name and the
+                # attempt the next start asks for, which was then refused
+                # -- "failed to reserve container name" -- with nothing a
+                # tenant could read. The one that had exited has all it
+                # wrote: the layer was copied, not moved.
+                try:
+                    self._remove_container(unstarted)
+                except Exception as gone:
+                    LOG.warning('The replacement %(new)s of container '
+                                '%(uuid)s did not start and could not be '
+                                'removed: %(err)s',
+                                {'new': unstarted, 'uuid': container.uuid,
+                                 'err': gone})
         self._remove_container(dead)
         if carried:
             LOG.info('Container %(uuid)s had exited and was restarted as '

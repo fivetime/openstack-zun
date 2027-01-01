@@ -1134,6 +1134,9 @@ class Manager(periodic_task.PeriodicTasks):
         if unset_host:
             container.host = None
         container.save(context)
+        if keeps_volumes:
+            self._release_volumes_of_stopped(context, container,
+                                             not_started=True)
         if isinstance(container, objects.Capsule):
             self._fail_unfinished_members(context, container, error,
                                           lost_sandbox=unset_host)
@@ -1858,10 +1861,16 @@ class Manager(periodic_task.PeriodicTasks):
                     volmap.connection_info = None
                     volmap.save(context)
 
-    def _release_volumes_of_stopped(self, context, container):
+    def _release_volumes_of_stopped(self, context, container,
+                                    not_started=False):
         """Let go of what a start attached, until the next start.
 
         And of the machine it ran in, where that goes on without it.
+
+        not_started: it is one whose start failed, which is not running
+        either, whatever its status says: its volumes stay its own on
+        record (_fail_container) and are let go here in the same way, or
+        no other container could mount them for as long as it is there.
 
         Never raises: the container has stopped whether or not its volume
         could be let go, and one that could not is held as it was -- the
@@ -1869,7 +1878,7 @@ class Manager(periodic_task.PeriodicTasks):
         """
         if not isinstance(container, objects.Container):
             return
-        if container.status != consts.STOPPED:
+        if container.status != consts.STOPPED and not not_started:
             return
         driver = self._get_driver(container)
         if not driver.releases_volumes_of_stopped:

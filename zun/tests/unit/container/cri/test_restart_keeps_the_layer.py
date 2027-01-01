@@ -180,6 +180,38 @@ class RestartKeepsTheLayerTest(base.TestCase):
                                   return_value=[]):
             self.driver._restart_exited({}, self.container)
 
+    def test_a_replacement_that_would_not_start_is_not_left_behind(self):
+        # Production, 2027-01-01: the replacement stayed in the sandbox
+        # under its name and attempt, and the next start of the container
+        # was refused for that -- "failed to reserve container name" --
+        # with no reason a tenant could read.
+        self.driver.runtime_stub.StartContainer.side_effect = RuntimeError(
+            'exec: "/go": stat /go: no such file or directory')
+        with mock.patch.object(self.driver, '_carry_writable_layer',
+                               return_value=True), \
+                mock.patch.object(self.driver, '_create_container',
+                                  side_effect=self._made_as_new_id), \
+                mock.patch.object(self.driver, '_sandbox_of',
+                                  return_value='sandbox-1'), \
+                mock.patch.object(self.driver, '_attempt_of',
+                                  return_value=0), \
+                mock.patch.object(self.driver,
+                                  '_remove_container') as remove, \
+                mock.patch.object(objects.VolumeMapping, 'list_by_container',
+                                  return_value=[]):
+            self.assertRaises(RuntimeError, self.driver._restart_exited,
+                              {}, self.container)
+
+        remove.assert_called_once_with('new-id')
+        self.assertEqual('old-id', self.container.container_id)
+        # docker's exit code of a container whose command is not there.
+        self.assertEqual(127, self.container.exit_code)
+
+    @staticmethod
+    def _made_as_new_id(context, capsule, container, volmaps, start,
+                        **kwargs):
+        container.container_id = 'new-id'
+
     def test_a_failed_carry_falls_back_and_says_so(self):
         carry, remove = self._restart(carried=False)
 

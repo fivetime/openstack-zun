@@ -2274,3 +2274,10 @@ Kata(fivetime/kata-containers #5,未合并)在"上一次挂盘超时、虚拟机
 
 单测 `zun/tests/unit/compute/test_a_start_that_failed_keeps_the_volumes.py`(先在旧代码上失败)。测试床(Docker 驱动,真实 docker 客户端经网关):具名卷+匿名卷的容器首次启动失败→两块卷都在;修复后启动→写入;停止后再次启动失败→两块卷都在;再修复启动→两块卷里前后两次写入的数据都在;删除容器后匿名卷删除、具名卷保留;`--rm` 启动失败不留容器和卷。
 
+**上线当天的两处补充(rev 250 之后)**:
+
+- **启动失败的容器放开卷的设备、保留记录**。rev 250 把卷连设备一起留在启动失败的容器上,结果这块具名卷别的容器一直挂不上(生产:用户不存在的容器占着卷,4 分钟后仍是"still attached to another container";Portainer 的 Recreate 先启动新容器,报的是"卷被占用"而不是真正的原因)。停止的容器本来就会放开设备、下次启动再挂(`_release_volumes_of_stopped`),启动失败的容器状态不是 Stopped 所以没走到。现在 `_fail_container(keeps_volumes=True)` 之后按同一套放开(`not_started=True`):记录留着(卷仍是它的、匿名卷不删),设备放开,下次启动再挂上。
+- **CRI:没启动起来的替身容器不留在沙箱里**。`_restart_exited` 先建新容器再启动,启动失败时只把记录指回旧容器,新容器留在沙箱里占着"名字+第 N 次"——第三次启动起 CreateContainer 报 `failed to reserve container name`,租户看到的是没有原因的"The container could not be started"(生产 zun-worker4,测试床三次启动复现)。现在启动失败就删掉这个替身(旧容器写过的内容都在,层是复制不是移动),并按 docker 的约定写退出码:命令不存在 127、无权执行 126(原来停在上一次运行的退出码,看起来像正常结束)。
+
+测试床:①启动失败的容器 A(用户不存在)带具名卷,另一个容器 B 挂同一块卷 14–15 秒启动成功(两组),A 的详情里两块卷仍在;②运行过的容器再次启动失败后,别的容器能读到具名卷里的数据,匿名卷修好再启动后两次写入都在;③CRI 节点连续四次启动失败,每次都给出"命令不存在"、退出码 127,沙箱里只剩一个旧容器,日志无 reserve 报错。**原有限制(未改)**:`docker cp` 进"停止的、带具名卷的容器"报 `Could not find the file /`(正常停止的也一样)。
+

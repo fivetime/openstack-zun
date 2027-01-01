@@ -34,6 +34,9 @@ from zun.tests.unit.db import utils
 
 class _Driver(object):
 
+    #: What is asked of the driver there is asked in a test of its own.
+    releases_volumes_of_stopped = False
+
     def __init__(self):
         self.detached = []
         self.deleted = []
@@ -110,6 +113,19 @@ class AStartThatFailedKeepsTheVolumesTest(base.DbTestCase):
             self.context, container.uuid)))
         self.assertEqual('Error', objects.Container.get_by_uuid(
             self.context, container.uuid).status)
+
+    def test_but_not_the_devices_another_container_waits_for(self):
+        # Production, 2027-01-01: kept attached as well as on record, a
+        # volume of a container that would not start could be mounted by
+        # no other, for as long as the container was there. Released as
+        # those of a stopped container are, and attached at its next
+        # start.
+        container = self._container()
+        with mock.patch.object(
+                self.manager, '_release_volumes_of_stopped') as release:
+            self._start(container)
+        release.assert_called_once_with(self.context, container,
+                                        not_started=True)
 
     def test_one_that_goes_with_its_failure_lets_them_go(self):
         # `docker run --rm`: the record is collected, with nothing
