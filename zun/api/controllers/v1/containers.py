@@ -102,9 +102,7 @@ def _made_for_a_container(context, cinder_volume_id):
     container that has it, so the old one leaves it, and it is then the
     new one's as it was the old one's -- never a volume left to nobody.
     """
-    return any(volmap.auto_remove
-               for volmap in objects.VolumeMapping.list_by_cinder_volume(
-                   context, cinder_volume_id))
+    return dbapi.is_volume_made_for_a_container(context, cinder_volume_id)
 
 
 class ContainerCollection(collection.Collection):

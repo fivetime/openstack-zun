@@ -2263,3 +2263,6 @@ Kata(fivetime/kata-containers #5,未合并)在"上一次挂盘超时、虚拟机
 - 租户自己的卷(auto_remove=False)被指名使用不受影响;胶囊创建走 `capsules.py`,没有动。
 
 单测 `zun/tests/unit/api/test_mounts_shown.py` 共 17 项。测试床(真实 compose 2.40.3 经网关):连续更新服务两次,同一块匿名卷跟着新容器、数据都在;`down` 后卷和容器清空;新容器建了没启动就删,卷仍归旧容器,旧容器删除后卷删除;`up -V` 换新卷、旧卷删除。
+
+**1.92 上线当天的修复**:列表和"是否为容器创建的卷"最初是先查映射、再逐条读各自的卷记录(`VolumeMapping` 对象读 `cinder_volume_id`/`auto_remove` 时各自再查一次 `Volume`)。同项目里别的容器和它的卷正好在两次查询之间被删,整次列表就报 `Volume <id> could not be found`(生产 16:05 UTC,compose 更新时列容器失败一次,重试即好);而且每条映射多一次查询,并不是"一次查询"。改为一条联表查询直接取列(`list_volume_mappings_of` 返回行,`is_volume_made_for_a_container`),不再经过对象。单测用"读单条卷记录就报错"复现。
+

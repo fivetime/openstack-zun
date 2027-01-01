@@ -146,17 +146,6 @@ class VolumeMapping(base.ZunPersistentObject, base.ZunObject):
         return VolumeMapping._from_db_object_list(db_volumes, cls, context)
 
     @classmethod
-    def list_of_containers(cls, context, container_uuids):
-        """Those of the containers named, in one question.
-
-        Asked by the API of the database it reads, for a listing: not a
-        call another service makes, and so not part of the object's
-        version.
-        """
-        db_volumes = dbapi.list_volume_mappings_of(context, container_uuids)
-        return VolumeMapping._from_db_object_list(db_volumes, cls, context)
-
-    @classmethod
     def list_left_on(cls, context, host):
         """Those `host` attached whose container has no record any more.
 

@@ -710,15 +710,38 @@ class Connection(object):
                                    sort_key, sort_dir, query)
 
     def list_volume_mappings_of(self, context, container_uuids):
-        """Those of the containers named, in one query."""
+        """The mounts of the containers named, in one query.
+
+        Each with what its volume says, read in the same query: read one
+        by one afterwards, a volume deleted meanwhile -- with another
+        container of the project -- failed the listing of all of them.
+        """
         if not container_uuids:
             return []
         with _session_for_read() as session:
-            query = session.query(models.VolumeMapping).join(models.Volume)
+            query = session.query(
+                models.VolumeMapping.container_uuid,
+                models.VolumeMapping.container_path,
+                models.VolumeMapping.read_only,
+                models.Volume.volume_provider,
+                models.Volume.cinder_volume_id,
+                models.Volume.auto_remove).join(models.Volume)
             query = self._add_project_filters(context, query)
             query = query.filter(
                 models.VolumeMapping.container_uuid.in_(container_uuids))
-            return query.all()
+            query = query.order_by(models.VolumeMapping.id)
+            return [dict(row._mapping) for row in query.all()]
+
+    def is_volume_made_for_a_container(self, context, cinder_volume_id):
+        """Whether a container has this volume as one made for it."""
+        with _session_for_read() as session:
+            query = session.query(models.VolumeMapping.id).join(
+                models.Volume)
+            query = self._add_project_filters(context, query)
+            query = query.filter(
+                models.Volume.cinder_volume_id == cinder_volume_id,
+                models.Volume.auto_remove.is_(True))
+            return query.first() is not None
 
     def list_volume_mappings_left(self, context, host):
         """Those `host` attached whose container has no record any more."""

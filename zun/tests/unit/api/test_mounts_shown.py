@@ -23,6 +23,7 @@ from oslo_utils import uuidutils
 
 from zun.api.controllers.v1 import containers
 from zun.common import context as zun_context
+from zun.common import exception
 from zun.db import api as dbapi
 from zun import objects
 from zun.tests.unit.api import base as api_base
@@ -116,6 +117,17 @@ class TestTheListingShowsThemToo(TestAContainerShowsItsMounts):
             [0, 1, 1, 1],
             sorted(len(c['mounts']) for c in listed))
 
+    def test_a_volume_deleted_meanwhile_fails_nobodys_listing(self):
+        # Production, 2027-01-01: "Volume 4903 could not be found" to a
+        # client that listed containers while another container of the
+        # project, and the volume made for it, were being deleted. Each
+        # mapping's volume was read by itself, after the mappings.
+        self._mount('/data')
+        with mock.patch.object(
+                objects.Volume, 'get_by_id',
+                side_effect=exception.VolumeNotFound(volume=4903)):
+            self.assertEqual(1, len(self._shown()['mounts']))
+
     def test_a_listing_of_chosen_fields_has_none(self):
         listed = self.get_json(
             '/containers/?fields=uuid,name',
@@ -178,3 +190,11 @@ class TestAVolumeMadeForOneIsHandedToTheNext(api_base.FunctionalTest):
     def test_one_nobody_has_stays_the_tenants(self):
         volume = self._asked_for(uuidutils.generate_uuid())
         self.assertFalse(volume.auto_remove)
+
+    def test_asked_without_reading_each_volume_by_itself(self):
+        cinder_volume_id = self._held_by_the_old(made_for_it=True)
+        with mock.patch.object(
+                objects.Volume, 'get_by_id',
+                side_effect=exception.VolumeNotFound(volume=4903)):
+            self.assertTrue(containers._made_for_a_container(
+                self.ctx, cinder_volume_id))

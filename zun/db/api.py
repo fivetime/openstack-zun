@@ -438,9 +438,16 @@ def keep_move_volumes(context, move_uuid, volumes):
 
 @profiler.trace("db")
 def list_volume_mappings_of(context, container_uuids):
-    """Volume mappings of the containers named, in one query."""
+    """The mounts of the containers named, as rows, in one query."""
     return _get_dbdriver_instance().list_volume_mappings_of(
         context, container_uuids)
+
+
+@profiler.trace("db")
+def is_volume_made_for_a_container(context, cinder_volume_id):
+    """Whether a container has this volume as one made for it."""
+    return _get_dbdriver_instance().is_volume_made_for_a_container(
+        context, cinder_volume_id)
 
 
 @profiler.trace("db")

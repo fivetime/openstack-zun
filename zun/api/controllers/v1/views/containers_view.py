@@ -16,7 +16,7 @@ import itertools
 from zun.api.controllers import link
 from zun.api import servicegroup
 from zun.common.policies import container as policies
-from zun import objects
+from zun.db import api as dbapi
 
 _basic_keys = (
     'uuid',
@@ -129,15 +129,17 @@ def mounts_of_each(context, containers):
     One question for all of them.
     """
     found = {container.uuid: [] for container in containers}
-    for volmap in objects.VolumeMapping.list_of_containers(
-            context, list(found)):
-        if volmap.cinder_volume_id and volmap.container_uuid in found:
-            found[volmap.container_uuid].append(
-                {'type': volmap.volume_provider,
-                 'source': volmap.cinder_volume_id,
-                 'destination': volmap.container_path,
-                 'read_only': bool(volmap.read_only),
-                 'auto_remove': bool(volmap.auto_remove)})
+    # Rows, not objects: an object reads its volume by itself when it is
+    # asked about it, one query each, and one deleted meanwhile failed
+    # the whole listing.
+    for row in dbapi.list_volume_mappings_of(context, list(found)):
+        if row['cinder_volume_id'] and row['container_uuid'] in found:
+            found[row['container_uuid']].append(
+                {'type': row['volume_provider'],
+                 'source': row['cinder_volume_id'],
+                 'destination': row['container_path'],
+                 'read_only': bool(row['read_only']),
+                 'auto_remove': bool(row['auto_remove'])})
     return found
 
 
