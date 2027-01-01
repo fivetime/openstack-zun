@@ -2227,3 +2227,19 @@ CRI 路径上容器 stop 之后,它的 Kata 虚拟机一起收掉(卷插在虚�
 ## 挂卷失败原因:认得 `volume_update_pending`(2027-01-01)
 
 Kata(fivetime/kata-containers #5,未合并)在"上一次挂盘超时、虚拟机还没答复"时对同一块盘再挂会报 `failed to create device: volume_update_pending: the hypervisor has not settled the last attach of <path>`。租户看到的失败原因归到已有的"卷没能进到容器里,可以再试"(`VOLUME_NOT_GIVEN`),不带路径。Zun 不按报错文字解除映射,这条只影响显示。
+
+## 断不开的卷保留记录、周期重试(2027-01-01,带数据库迁移 `a3d7c9e1f5b2`)
+
+**问题(测试床复现)**:强制删除容器时卷的设备还被占着(虚拟机进程刚结束、磁盘还没放开——Nova-Kata-Driver 实测 Cloud Hypervisor 和 Dragonball 在进程消失后约一分钟 `rbd unmap` 仍报 busy),断开失败。强制删除会继续往下走,原来的代码把卷记录一起删掉:
+
+- 为容器创建的卷:接着去删一个仍"使用中"的 Cinder 卷,被拒;`CinderWorkflow.delete_volume` 的 `except cinder_exception`(捕获的是模块不是异常)自己抛 TypeError,删除半途中止,容器停在 Deleting。
+- 无论哪种:卷在 Cinder 里仍"使用中"、设备仍映射在宿主机上、Zun 里已没有任何记录,要人去找、去清。
+
+**改法**:
+
+- `_detach_volume`:断开失败而调用方不要求抛错(强制删除、运行时自己删掉容器后的释放)时,**不删卷记录**,也不去删这块卷。
+- 迁移 `a3d7c9e1f5b2`:去掉 `volume_mapping.container_uuid` 到 `container.uuid` 的外键——有这条外键,卷记录在就删不掉容器记录(测试床实测 1451)。只删约束,列和索引不动,旧代码照常工作。
+- 新周期任务 `let_go_of_volumes_left`(间隔同 `reclaim_node_resources_interval`,默认 600 秒):找"本机挂的、有连接信息、容器记录已不存在"的卷记录,重试断开(从不强制);成功后删记录,为容器创建的卷一并删除。别的主机挂的、容器还在的、从没挂上的都不碰。
+- `CinderWorkflow.delete_volume` 的 except 改成捕获真正的异常。
+
+**测试床 node-06(间隔临时调到 30 秒)**:卷设备用一个进程占住,强制删除容器——修前容器停在 Deleting、放开占用后卷仍"使用中"且仍映射(手工清理);修后容器 35 秒删掉,占用期间卷"使用中"、记录保留、日志每轮一条 WARNING,放开后下一轮自动断开、解除映射、删除卷。单测 `test_a_volume_that_could_not_be_let_go.py` 9 项(真实数据库行),`test_cinder_workflow.py` +1。⚠ 单测用 SQLite 不检查外键,外键问题是测试床上才发现的。

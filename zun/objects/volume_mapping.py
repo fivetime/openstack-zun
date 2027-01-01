@@ -145,6 +145,17 @@ class VolumeMapping(base.ZunPersistentObject, base.ZunObject):
         db_volumes = dbapi.list_volume_mappings(context, filters=filters)
         return VolumeMapping._from_db_object_list(db_volumes, cls, context)
 
+    @classmethod
+    def list_left_on(cls, context, host):
+        """Those `host` attached whose container has no record any more.
+
+        Left by a delete that went on past a disconnect that failed.
+        Asked by the host itself, of the database it reads: not a call
+        another service makes, and so not part of the object's version.
+        """
+        db_volumes = dbapi.list_volume_mappings_left(context, host)
+        return VolumeMapping._from_db_object_list(db_volumes, cls, context)
+
     @base.remotable_classmethod
     def count(cls, context, **filters):
         return dbapi.count_volume_mappings(context, **filters)

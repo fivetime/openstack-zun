@@ -709,6 +709,18 @@ class Connection(object):
             return _paginate_query(models.VolumeMapping, limit, marker,
                                    sort_key, sort_dir, query)
 
+    def list_volume_mappings_left(self, context, host):
+        """Those `host` attached whose container has no record any more."""
+        with _session_for_read() as session:
+            held = session.query(models.Container.uuid)
+            query = session.query(models.VolumeMapping).join(models.Volume)
+            query = query.filter(
+                models.Volume.host == host,
+                models.Volume.connection_info.isnot(None),
+                models.VolumeMapping.container_uuid.isnot(None),
+                models.VolumeMapping.container_uuid.notin_(held))
+            return query.all()
+
     def count_volume_mappings(self, context, **filters):
         with _session_for_read() as session:
             query = session.query(models.VolumeMapping)

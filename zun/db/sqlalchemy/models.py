@@ -323,7 +323,9 @@ class VolumeMapping(Base):
     file_mode = Column(Integer, nullable=True)
     file_uid = Column(BigInteger, nullable=True)
     file_gid = Column(BigInteger, nullable=True)
-    container_uuid = Column(String(36), ForeignKey('container.uuid'))
+    # Not a foreign key (migration a3d7c9e1f5b2): a mapping whose volume
+    # could not be disconnected outlives its container, until it is.
+    container_uuid = Column(String(36))
     container = orm.relationship(
         Container,
         backref=orm.backref('volume'),

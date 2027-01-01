@@ -263,6 +263,7 @@ class CinderWorkflow(object):
         volume_id = volmap.cinder_volume_id
         try:
             self.cinder_api.delete_volume(volume_id)
-        except cinder_exception as e:
+        except (cinder_exception.ClientException,
+                exception.VolumeDeleteFailed) as e:
             raise exception.Invalid(_("Delete Volume failed: %s") %
                                     str(e))

@@ -437,6 +437,12 @@ def keep_move_volumes(context, move_uuid, volumes):
 
 
 @profiler.trace("db")
+def list_volume_mappings_left(context, host):
+    """Volume mappings `host` attached whose container is gone."""
+    return _get_dbdriver_instance().list_volume_mappings_left(context, host)
+
+
+@profiler.trace("db")
 def volumes_of_moves(context, ids):
     """What the hosts those moves were from had connected."""
     return _get_dbdriver_instance().volumes_of_moves(context, ids)

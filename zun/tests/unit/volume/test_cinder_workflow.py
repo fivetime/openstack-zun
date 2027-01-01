@@ -307,3 +307,21 @@ class CinderWorkflowTestCase(base.TestCase):
 
         mock_cinder_api.delete_volume.assert_called_once_with(
             self.fake_volume_id)
+
+    @mock.patch('zun.volume.cinder_api.CinderAPI')
+    def test_a_delete_cinder_refuses_is_said_as_one(self,
+                                                   mock_cinder_api_cls):
+        # The clause caught the module, not an exception of it: a
+        # refusal ended in a TypeError about the clause itself, and the
+        # delete of a container whose volume was still in use stopped
+        # half way (testbed, 2027-01-01).
+        volume = mock.MagicMock()
+        volume.cinder_volume_id = self.fake_volume_id
+        mock_cinder_api = mock.MagicMock()
+        mock_cinder_api_cls.return_value = mock_cinder_api
+        mock_cinder_api.delete_volume.side_effect = (
+            exception.VolumeDeleteFailed(deletion_failed='in use'))
+
+        cinder = cinder_workflow.CinderWorkflow(self.context)
+
+        self.assertRaises(exception.Invalid, cinder.delete_volume, volume)

@@ -1787,7 +1787,12 @@ class Manager(periodic_task.PeriodicTasks):
                 volmap.cinder_volume_id and
                 len(objects.VolumeMapping.list_by_cinder_volume(
                     context, volmap.cinder_volume_id)) == 1)
-            self._detach_volume(context, container, volmap, reraise=reraise)
+            kept = self._detach_volume(context, container, volmap,
+                                       reraise=reraise) is False
+            if kept:
+                # Still connected: not one to delete yet. The sweep that
+                # lets it go deletes it.
+                continue
             if volmap.auto_remove and last_of_cinder_volume:
                 self._get_driver(container).delete_volume(context, volmap)
                 auto_remove_volmaps.append(volmap)
@@ -2089,7 +2094,15 @@ class Manager(periodic_task.PeriodicTasks):
                               "container %(container_id)s",
                               {'volume_id': volmap.cinder_volume_id,
                                'container_id': volmap.container_uuid})
+                # Whoever asked goes on; the record stays. It is all that
+                # knows the volume is still connected here and in use in
+                # Cinder, and it went with the container: a device a
+                # virtual machine had not let go of yet was left mapped,
+                # for a person to find. let_go_of_volumes_left tries it
+                # again.
+                return False
         volmap.destroy()
+        return True
 
     @wrap_container_event(prefix='compute')
     def _do_container_start(self, context, container,
@@ -4352,6 +4365,64 @@ class Manager(periodic_task.PeriodicTasks):
             return
 
         self._reclaim_orphan_mounts(volume_dir, live)
+
+    @periodic_task.periodic_task(
+        spacing=CONF.compute.reclaim_node_resources_interval)
+    @context.set_context
+    def let_go_of_volumes_left(self, ctx):
+        """Disconnect what a delete could not, now that it may be free.
+
+        A forced delete, and the release of one its runtime removed, go
+        on past a disconnect that failed: the device was open still, in
+        a virtual machine that was slow to let its disk go. The record
+        stays (see _detach_volume), and is tried here until the volume
+        is let go -- by nobody's hand. Only what this host attached and
+        only of containers that have no record left: one that has is
+        its own delete's to detach.
+        """
+        try:
+            left = objects.VolumeMapping.list_left_on(ctx, self.host)
+        except Exception as e:
+            LOG.warning('Could not look for volumes left connected: %s', e)
+            return
+        for volmap in left:
+            try:
+                self._let_go_of_one_left(ctx.elevated(), volmap)
+            except Exception as e:
+                LOG.warning('Volume %(volume)s, of container %(container)s '
+                            'which is gone, is still connected here and '
+                            'is tried again: %(err)s',
+                            {'volume': volmap.cinder_volume_id,
+                             'container': volmap.container_uuid, 'err': e})
+
+    def _let_go_of_one_left(self, ctx, volmap):
+        # Read before the record goes: they are read off it.
+        said = {'volume': volmap.cinder_volume_id,
+                'container': volmap.container_uuid}
+        last = objects.VolumeMapping.count(
+            ctx, volume_id=volmap.volume_id) == 1
+        made_for_it = bool(volmap.auto_remove)
+        drivers = [self.driver]
+        if self.capsule_driver is not self.driver:
+            drivers.append(self.capsule_driver)
+        driver = drivers[0]
+        if last:
+            for n, driver in enumerate(drivers):
+                try:
+                    driver.detach_volume(ctx, volmap)
+                    break
+                except exception.VolumeNotPrepared:
+                    # Not a kind this driver attaches: the other's.
+                    if n == len(drivers) - 1:
+                        raise
+        volmap.destroy()
+        LOG.info('Let go of volume %(volume)s, left connected by container '
+                 '%(container)s which is gone', said)
+        if last and made_for_it:
+            # Made for the container and to go with it, as its delete
+            # would have had it: or it is left in the tenant's project,
+            # a volume of theirs that they never asked to keep.
+            driver.delete_volume(ctx, volmap)
 
     @periodic_task.periodic_task(
         spacing=CONF.compute.reclaim_node_resources_interval)
