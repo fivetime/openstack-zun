@@ -38,8 +38,18 @@ VOLUME_MAPPING = 'volume_mapping'
 CONTAINER = 'container'
 
 
+#: How long the drop waits for the table, in seconds. It needs the table
+#: to itself for an instant, and waiting for that behind a transaction
+#: that stays open keeps everybody who comes after waiting as well:
+#: given up instead, and the migration run again.
+LOCK_WAIT = 30
+
+
 def upgrade():
-    inspector = sa.inspect(op.get_bind())
+    bind = op.get_bind()
+    if bind.dialect.name == 'mysql':
+        op.execute('SET SESSION lock_wait_timeout = %d' % LOCK_WAIT)
+    inspector = sa.inspect(bind)
     for foreign_key in inspector.get_foreign_keys(VOLUME_MAPPING):
         if foreign_key.get('referred_table') == CONTAINER:
             op.drop_constraint(foreign_key.get('name'), VOLUME_MAPPING,
