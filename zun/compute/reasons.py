@@ -97,8 +97,11 @@ _EXPORT = re.compile(r'could not mount the NFS export')
 # The runtime's, of a block volume it could not plug into the VM of a
 # container that was being made: the volume was attached to the node, and
 # was slow or busy when the VM was to take it.
+# Or one it is still taking: a try before timed out, and the hypervisor
+# has not said how that went (kata-containers, volume_update_pending).
 _VOLUME_INTO_VM = re.compile(r'handle direct volume.{0,2000}?'
-                             r'(hotplug block device|failed to add device)',
+                             r'(hotplug block device|failed to add device)'
+                             r'|volume_update_pending',
                              re.S)
 _SANDBOX = re.compile(r'failed to start sandbox'
                       r'|failed to setup network for sandbox')

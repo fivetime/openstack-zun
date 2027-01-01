@@ -191,6 +191,24 @@ class WhatKubezunReadsTest(test_base.BaseTestCase):
         self.assertIn('again', reason)
         self.assertNotIn(reason, reasons.will_not_mend())
 
+    def test_a_volume_the_vm_has_not_answered_about(self):
+        """The runtime's words for a second try at one it is still taking.
+
+        As Nova-Kata-Driver has them (kata-containers #5, 2027-01-01):
+        the attach before timed out and the hypervisor has not said how
+        it went.
+        """
+        error = Exception(
+            'failed to create containerd task: failed to create shim task: '
+            'failed to create device: volume_update_pending: the '
+            'hypervisor has not settled the last attach of '
+            '/run/zun/block-volumes/d0aa.mounts/55ca')
+
+        reason = reasons.for_tenant(error, self.FALLBACK)
+
+        self.assertEqual(reasons.VOLUME_NOT_GIVEN, reason)
+        self.assertNotIn('/run/zun', reason)
+
     def test_failed_post_start_sentence(self):
         """kubezun reads it, and it has nothing of what the hook printed."""
         self.assertEqual(

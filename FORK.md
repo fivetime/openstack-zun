@@ -2223,3 +2223,7 @@ CRI 路径上容器 stop 之后,它的 Kata 虚拟机一起收掉(卷插在虚�
 - **CRI 驱动**:原来根本不往容器记录写 `finished_at`(已停止的容器网关用记录最后修改时间顶替)。现在记录退出码的两处(自己退出、主人 stop/kill)同时写入运行时报告的结束时间。测试床 node-04 临时切 CRI 实测:手动 restart 后、崩溃循环的 running 和 restarting 都正确。
 
 测试:`test_runtime_facts.py` +2,新 `test_when_a_run_ended.py` 3 项。
+
+## 挂卷失败原因:认得 `volume_update_pending`(2027-01-01)
+
+Kata(fivetime/kata-containers #5,未合并)在"上一次挂盘超时、虚拟机还没答复"时对同一块盘再挂会报 `failed to create device: volume_update_pending: the hypervisor has not settled the last attach of <path>`。租户看到的失败原因归到已有的"卷没能进到容器里,可以再试"(`VOLUME_NOT_GIVEN`),不带路径。Zun 不按报错文字解除映射,这条只影响显示。
