@@ -1040,13 +1040,16 @@ class SchedulerReportClient(object):
             'status_code': resp.status_code,
             'err_text': resp.text,
         }
-        LOG.error(msg, args)
-
-        # If a conflict, raise special conflict exception
+        # If a conflict, raise special conflict exception. Said without
+        # alarm: somebody else updated the provider first -- a container
+        # claimed or let go while the node was being disabled -- and the
+        # caller reads it again and retries.
         if resp.status_code == 409:
+            LOG.info(msg, args)
             raise exception.ResourceProviderUpdateConflict(
                 uuid=rp_uuid, generation=generation, error=resp.text)
 
+        LOG.error(msg, args)
         # Otherwise, raise generic exception
         raise exception.ResourceProviderUpdateFailed(url=url, error=resp.text)
 

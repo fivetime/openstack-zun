@@ -13,6 +13,7 @@
 
 import calendar
 import collections
+from concurrent import futures
 import contextlib
 import datetime
 import errno
@@ -1831,35 +1832,64 @@ class DockerDriver(driver.BaseDriver, driver.ContainerDriver,
                                             filters={'uuid': uuids})
         return containers
 
+    #: Containers asked about at a time. The runtime answers for a steady
+    #: one in milliseconds; the figure is for the ones it is slow about.
+    _SAMPLED_TOGETHER = 16
+
     def sample_counters(self, context, containers):
         wanted = {c.container_id: c.uuid for c in containers
                   if c.container_id}
         if not wanted:
             return {}
+
+        def read(container_id):
+            # A client of its own: one is not shared between threads.
+            with docker_utils.docker_client() as docker:
+                # one_shot: take the reading and return. Without it
+                # docker waits for a second sample so it can fill in
+                # precpu, which costs a second per container and is
+                # work we do not need -- the caller compares its own
+                # readings, or asks compute for two taken an
+                # interval apart for every container at once.
+                return docker.stats(container_id, decode=False,
+                                    stream=False, one_shot=True)
+
+        # Together, and for so long only. dockerd answers in seconds for
+        # a container that is being restarted, and asked one after the
+        # other a handful of those took the node past the time the API
+        # waits for it: every container on it went without a reading.
+        pool = futures.ThreadPoolExecutor(
+            max_workers=min(self._SAMPLED_TOGETHER, len(wanted)),
+            thread_name_prefix='zun-sample')
+        asked = {pool.submit(read, container_id): uuid
+                 for container_id, uuid in wanted.items()}
+        done, late = futures.wait(asked,
+                                  timeout=CONF.docker.sample_deadline)
+        # Not waited for: what is still out ends by itself, at the
+        # client's own timeout at the latest.
+        pool.shutdown(wait=False, cancel_futures=True)
+        if late:
+            LOG.debug('no reading of %(n)d containers within %(s)d '
+                      'seconds: %(uuids)s',
+                      {'n': len(late), 's': CONF.docker.sample_deadline,
+                       'uuids': sorted(asked[f] for f in late)})
         found = {}
-        with docker_utils.docker_client() as docker:
-            for container_id, uuid in wanted.items():
-                try:
-                    # one_shot: take the reading and return. Without it
-                    # docker waits for a second sample so it can fill in
-                    # precpu, which costs a second per container and is
-                    # work we do not need -- the caller compares its own
-                    # readings, or asks compute for two taken an
-                    # interval apart for every container at once.
-                    res = docker.stats(container_id, decode=False,
-                                       stream=False, one_shot=True)
-                except Exception as exc:                    # noqa: BLE001
-                    # One container the runtime would not answer about
-                    # must not cost the others their reading.
-                    LOG.debug('could not sample %s: %s', uuid, exc)
-                    continue
-                reading = _counters(res)
-                if reading['timestamp'] is None:
-                    # docker's zero time: a stopped container, which it
-                    # answers with zeros. Not a reading -- a zero cpu
-                    # counter would claim the counter went back to nothing.
-                    continue
-                found[uuid] = reading
+        for future in done:
+            uuid = asked[future]
+            try:
+                res = future.result()
+            except Exception as exc:                        # noqa: BLE001
+                # One container the runtime would not answer about
+                # must not cost the others their reading.
+                LOG.debug('could not sample %s: %s', uuid, exc)
+                continue
+            reading = _counters(res)
+            if reading['timestamp'] is None:
+                # docker's zero time: a stopped container, which it
+                # answers with zeros. Not a reading -- a zero cpu
+                # counter would claim the counter went back to nothing.
+                continue
+            found[uuid] = reading
         return found
 
     def list_local_images(self):

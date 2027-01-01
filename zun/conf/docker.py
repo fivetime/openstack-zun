@@ -65,6 +65,14 @@ docker_opts = [
                default='1.40',
                help='Docker remote API version. Override it according to '
                     'specific docker API version in your environment.'),
+    cfg.IntOpt('sample_deadline',
+               default=5, min=1,
+               help='Seconds a node spends reading the counters of its '
+                    'containers for one request. They are read together; '
+                    'one the runtime has not answered about by then goes '
+                    'without a reading this time and the others are '
+                    'answered. Keep it below [compute] stats_rpc_timeout, '
+                    'or the whole node is listed as failed instead.'),
     cfg.IntOpt('default_timeout',
                default=45,
                help='Seconds a call to the container runtime may take '

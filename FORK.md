@@ -2200,3 +2200,17 @@ dockerd 一启动就按重启策略把容器拉起来,早于 zun-compute 核对�
 CRI 路径上容器 stop 之后,它的 Kata 虚拟机一起收掉(卷插在虚拟机上,不收虚拟机卷放不开;见上文"容器停止就放开卷")。所以 stop 后的 start 要重新起虚拟机、接回网络和卷,生产 zun-worker4 实测 13–15 秒,和首次创建一个量级;restart 是在原虚拟机里换容器,约 2.5 秒。Docker 节点上 start 是 11–20 秒,restart 也要 13 秒以上。
 
 没有做"停止后保留虚拟机一段时间再收"的原因:保留期内卷仍被占住(带卷的容器会退回 Compose/Portainer 重建时卷被占的问题,最多只能用于不带卷的容器);停止的容器继续占虚拟机内存;多出"已停止但虚拟机还在"的状态,要在删除、搬迁、主机重启、计量各条路径上处理。这是要写进用户差异说明的一条:要快就用 restart。
+
+## Docker 驱动:一台主机的用量读数并发读、限时(2027-01-01)
+
+`host_sample`(`GET /v1/hosts/{host}/stats`)原来向 dockerd 一个一个要 `stats(one_shot)`。正在被重启策略反复重启的容器,dockerd 一次要答 0.2–10 秒(常驻容器 5–16 毫秒),几个这样的容器就让整台主机超过 `[compute] stats_rpc_timeout`(10 秒),这台主机上所有容器这一轮都没有读数(Ceilometer 告警 `CeilometerZunHostReadStalled`)。做法:最多 16 个一起读,每个读数用自己的 docker 客户端;整轮最多等 `[docker] sample_deadline`(新配置,默认 5 秒,要小于 `stats_rpc_timeout`),到时还没答的容器这一轮记为"没有读数",其余照常返回。测试床 node-06(6 个 `sleep 5; exit 1`+always 加 1 个常驻):修前 8 次读取全部 10 秒超时 504;修后 8 次全部 200、约 5 秒,每次 4–6 个读数。测试 `test_sampling_a_host.py` 4 项。
+
+顺带确认(没有改代码):Docker 节点上查询崩溃循环的容器慢(经 Zun 2–8 秒),慢在 dockerd 自己——它在(重新)启动 Kata 容器期间持有该容器的锁,inspect 被挡住(直接调 dockerd 的 inspect,45 秒里 6 次超过 1 秒,最长 9.6 秒)。⚠ 测试床 04/06 的 zun.conf 原来没写 `[docker] docker_remote_api_version`(默认 1.40,`one_shot` 要 1.41),所以测试床 Docker 节点一直读不到用量;已补成和生产一样的 1.44。
+
+## placement 标记更新冲突不再记 ERROR(2027-01-01)
+
+停用节点时更新 `CUSTOM_ZUN_COMPUTE_STATUS_DISABLED`,如果同一时刻有容器在占用或释放资源,placement 答 409(generation 变了),调用方会重读再试并成功;原来这一下记成 ERROR。现在 409 记 INFO,其它失败仍记 ERROR。
+
+## 对照原生 Docker:Restarting 时 kill 的退出码(2027-01-01,没有改代码)
+
+测试床上直接用 dockerd 建 `--restart always` 的 `sleep 1; exit 1`,在 restarting 时 `docker kill`:容器变 exited,退出码仍是 1,不是 137。所以 CRI 驱动现在"保留上一次退出码"的行为和原生 Docker 一致;之前计划的"补成 137"取消。

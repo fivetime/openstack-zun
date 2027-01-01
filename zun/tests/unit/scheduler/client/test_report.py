@@ -2973,12 +2973,16 @@ class TestTraits(SchedulerReportClientTestCase):
         get_mock.status_code = 200
         get_mock.json.return_value = {'traits': traits}
 
-        # Conflict
+        # Conflict: somebody else updated the provider first, and the
+        # caller reads it again and retries. Not an error in the log,
+        # where it read as one at every disable of a busy node.
         self.ks_adap_mock.put.return_value = mock.Mock(status_code=409)
-        self.assertRaises(
-            exception.ResourceProviderUpdateConflict,
-            self.client.set_traits_for_provider,
-            self.context, uuids.rp, traits)
+        with mock.patch.object(report.LOG, 'error') as said:
+            self.assertRaises(
+                exception.ResourceProviderUpdateConflict,
+                self.client.set_traits_for_provider,
+                self.context, uuids.rp, traits)
+        said.assert_not_called()
 
         # Other error
         self.ks_adap_mock.put.return_value = mock.Mock(status_code=503)
