@@ -2266,3 +2266,11 @@ Kata(fivetime/kata-containers #5,未合并)在"上一次挂盘超时、虚拟机
 
 **1.92 上线当天的修复**:列表和"是否为容器创建的卷"最初是先查映射、再逐条读各自的卷记录(`VolumeMapping` 对象读 `cinder_volume_id`/`auto_remove` 时各自再查一次 `Volume`)。同项目里别的容器和它的卷正好在两次查询之间被删,整次列表就报 `Volume <id> could not be found`(生产 16:05 UTC,compose 更新时列容器失败一次,重试即好);而且每条映射多一次查询,并不是"一次查询"。改为一条联表查询直接取列(`list_volume_mappings_of` 返回行,`is_volume_made_for_a_container`),不再经过对象。单测用"读单条卷记录就报错"复现。
 
+## 启动失败的容器保留它的卷(2027-01-01)
+
+**问题(上游就有)**:`_do_container_start` 失败时走 `_fail_container`,和创建失败同一段:断开容器的全部卷、去掉挂载记录,为容器创建的卷(auto_remove)连数据一起删。测试床实测:运行过、写过数据的容器停止后再启动失败一次,匿名卷被删、具名卷从容器上摘掉(Zun 的 mounts 变空),之后即使启动成功也一块卷都没有;首次启动失败同样。主机恢复后自动拉起容器(to_be_tried_again)失败也走这段。原生 Docker 把容器的卷保留到容器被删除。
+
+**改法**:`_fail_container(..., keeps_volumes=True)`——启动失败时不断开、不删记录;容器删除时照常清理。自动删除的容器(`--rm`)启动失败后记录直接回收,没有后续清理机会,所以仍然当场放开卷。创建失败、重建失败的路径没动。
+
+单测 `zun/tests/unit/compute/test_a_start_that_failed_keeps_the_volumes.py`(先在旧代码上失败)。测试床(Docker 驱动,真实 docker 客户端经网关):具名卷+匿名卷的容器首次启动失败→两块卷都在;修复后启动→写入;停止后再次启动失败→两块卷都在;再修复启动→两块卷里前后两次写入的数据都在;删除容器后匿名卷删除、具名卷保留;`--rm` 启动失败不留容器和卷。
+

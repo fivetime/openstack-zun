@@ -1087,11 +1087,24 @@ class Manager(periodic_task.PeriodicTasks):
                 msg = _("Internal error on recovering container volume")
                 self._fail_container(context, container, msg, unset_host=False)
 
-    def _fail_container(self, context, container, error, unset_host=False):
-        try:
-            self._detach_volumes(context, container)
-        except Exception as e:
-            LOG.exception("Failed to detach volumes: %s", str(e))
+    def _fail_container(self, context, container, error, unset_host=False,
+                        keeps_volumes=False):
+        """Write a container down as failed.
+
+        keeps_volumes: it is one that was there before what failed, and is
+        there after it -- a start that failed. Its volumes stay its own,
+        attached and on record, as docker keeps a container's volumes
+        until the container is removed: letting them go here took what
+        the container had written to a volume made for it, and left it
+        with no volume at all the next time it started. Not kept by one
+        that goes with its failure (auto-remove): nothing comes after
+        that would let them go.
+        """
+        if not keeps_volumes or container.auto_remove:
+            try:
+                self._detach_volumes(context, container)
+            except Exception as e:
+                LOG.exception("Failed to detach volumes: %s", str(e))
 
         if unset_host:
             self._release_allocation(context, container)
@@ -2143,14 +2156,16 @@ class Manager(periodic_task.PeriodicTasks):
                                   "start API: %s", str(e))
                     self._fail_container(
                         context, container,
-                        reasons.for_tenant(e, reasons.NOT_STARTED))
+                        reasons.for_tenant(e, reasons.NOT_STARTED),
+                        keeps_volumes=True)
             except Exception as e:
                 with excutils.save_and_reraise_exception():
                     if not to_be_tried_again:
                         self._say_not_created("Unexpected exception: %s", e)
                     self._fail_container(
                         context, container,
-                        reasons.for_tenant(e, reasons.NOT_STARTED))
+                        reasons.for_tenant(e, reasons.NOT_STARTED),
+                        keeps_volumes=True)
 
     @translate_exception
     def container_delete(self, context, container, force=False,

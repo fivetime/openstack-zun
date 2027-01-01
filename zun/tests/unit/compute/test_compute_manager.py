@@ -1512,7 +1512,8 @@ class TestManager(base.TestCase):
                           self.context, container)
         mock_save.assert_called_with(self.context)
         mock_fail.assert_called_with(self.context,
-                                     container, reasons.NOT_STARTED)
+                                     container, reasons.NOT_STARTED,
+                                     keeps_volumes=True)
         mock_event_start.assert_called_once()
         mock_event_finish.assert_called_once()
         self.assertEqual(
