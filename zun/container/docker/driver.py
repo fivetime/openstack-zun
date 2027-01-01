@@ -2317,14 +2317,19 @@ class DockerDriver(driver.BaseDriver, driver.ContainerDriver,
                     container.started_at = started
             if count != held('restart_count'):
                 container.restart_count = count
-        ended = state.get('Restarting') or not state.get('Running')
-        if not ended:
-            return
+        # When the run before ended, of one that runs too: docker keeps
+        # it through the run after. Read only of one found between runs,
+        # it was whatever the last look at such a moment had left -- no
+        # end, or an old one -- and after a restart by its owner the end
+        # of whatever came before. To the second, as the record keeps
+        # it, or it would be written at every look.
         finished = self._when(state.get('FinishedAt'))
-        if finished is None:
-            return
-        if finished != held('finished_at'):
+        if finished is not None and not self._same_second(
+                finished, held('finished_at')):
             container.finished_at = finished
+        ended = state.get('Restarting') or not state.get('Running')
+        if not ended or finished is None:
+            return
         # The runtime is believed when it says yes. Its no is a no only
         # where it can see: a container in its own virtual machine runs
         # out of memory inside it, and the runtime here reports 137 and

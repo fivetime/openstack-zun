@@ -64,6 +64,35 @@ class TestWhatTheRuntimeDid(base.DriverTestCase):
         self.assertIsNone(container.finished_at)
         self.assertIsNone(container.oom_killed)
 
+    def test_when_the_run_before_ended_is_read_of_one_that_runs(self):
+        # docker keeps it through the run after. Read only of one found
+        # between runs, a container nobody looked at just then showed no
+        # end, or the end of a run some rounds back, and one restarted
+        # by its owner the end of whatever came before (production,
+        # 2027-01-01).
+        container = _populate({'State': {
+            'Status': 'running', 'Running': True,
+            'StartedAt': '2026-12-11T01:40:24.093Z',
+            'FinishedAt': '2026-12-11T01:40:12.5Z'}, 'RestartCount': 0},
+            finished_at=datetime.datetime(2026, 12, 11, 1, 39, 36))
+
+        self.assertEqual(
+            datetime.datetime(2026, 12, 11, 1, 40, 12, 500000),
+            container.finished_at)
+        self.assertIsNone(container.oom_killed)
+
+    def test_an_end_the_record_has_is_not_written_again(self):
+        # As the record gives it back: whole seconds, with a zone.
+        held = datetime.datetime(2026, 12, 11, 1, 40, 12,
+                                 tzinfo=datetime.timezone.utc)
+        container = _populate({'State': {
+            'Status': 'running', 'Running': True,
+            'StartedAt': '2026-12-11T01:40:24.093Z',
+            'FinishedAt': '2026-12-11T01:40:12.5Z'}, 'RestartCount': 0},
+            finished_at=held)
+
+        self.assertIs(held, container.finished_at)
+
     def test_dockers_yes_to_out_of_memory_is_believed(self):
         container = _populate({
             'State': dict(EXITED, ExitCode=137, OOMKilled=True),

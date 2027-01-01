@@ -3110,6 +3110,7 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
         # for docker, a yes may be of a process the container started.
         container.oom_killed = (st.reason == 'OOMKilled' if st.reason
                                 else None)
+        self._note_when_it_ended(container, st)
         if st.started_at:
             # Nanoseconds since the epoch; kubezun reports it as the
             # container's startedAt, which was null for every capsule
@@ -7091,6 +7092,26 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
         container.status_detail = self.STOPPED_BY_OWNER
         return container
 
+    @staticmethod
+    def _note_when_it_ended(container, said):
+        """When the run ended, as the runtime has it, onto the record.
+
+        The docker driver's finished_at. Nothing was recorded here, so a
+        stopped container was shown the moment it was last looked at,
+        and one its policy had brought back no end at all, where docker
+        keeps the end of the run before through the run after. Left as
+        it is where the runtime does not say.
+        """
+        try:
+            ended = int(said.finished_at)
+        except (TypeError, ValueError):
+            return
+        if ended <= 0:
+            return
+        container.finished_at = (
+            datetime.datetime(1970, 1, 1)
+            + datetime.timedelta(microseconds=ended // 1000))
+
     def _record_exit_code(self, container):
         """The code the container exited with, read as soon as it stopped.
 
@@ -7106,6 +7127,7 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
                 api_pb2.ContainerStatusRequest(
                     container_id=container.container_id))
             container.exit_code = int(resp.status.exit_code)
+            self._note_when_it_ended(container, resp.status)
         except (grpc.RpcError, TypeError, ValueError) as e:
             LOG.debug('No exit code for %(id)s yet: %(err)s',
                       {'id': container.container_id, 'err': e})

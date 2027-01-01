@@ -2214,3 +2214,12 @@ CRI 路径上容器 stop 之后,它的 Kata 虚拟机一起收掉(卷插在虚�
 ## 对照原生 Docker:Restarting 时 kill 的退出码(2027-01-01,没有改代码)
 
 测试床上直接用 dockerd 建 `--restart always` 的 `sleep 1; exit 1`,在 restarting 时 `docker kill`:容器变 exited,退出码仍是 1,不是 137。所以 CRI 驱动现在"保留上一次退出码"的行为和原生 Docker 一致;之前计划的"补成 137"取消。
+
+## 运行中的容器也记录上一次结束时间 `finished_at`(2027-01-01)
+
+原生 dockerd 实测:容器被重启策略拉起后(restarting 和之后的 running),以及主人手动 restart 之后,`FinishedAt` 都保留上一次的结束时间;只有第一次运行期间是零值。
+
+- **Docker 驱动**:原来只在查询正好碰到 restarting 或已停止时才读 `FinishedAt`,所以没人在那一刻查询就一直是空或旧值,手动 restart 后也不更新(portainer-test 在 tk-001-002 上按 9 秒间隔查询 23 次里 10 次不对)。现在运行中也读,按秒比较,相同不重写。测试床 node-06:修前手动 restart 后和崩溃循环(20 秒查一次)全是空;修后每次都是上一次结束时间。
+- **CRI 驱动**:原来根本不往容器记录写 `finished_at`(已停止的容器网关用记录最后修改时间顶替)。现在记录退出码的两处(自己退出、主人 stop/kill)同时写入运行时报告的结束时间。测试床 node-04 临时切 CRI 实测:手动 restart 后、崩溃循环的 running 和 restarting 都正确。
+
+测试:`test_runtime_facts.py` +2,新 `test_when_a_run_ended.py` 3 项。
