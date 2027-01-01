@@ -952,3 +952,21 @@ user documentation.
   of containers does not carry it.
 
   As with the other fields this fork adds, it is served to every version.
+
+1.92
+----
+
+  Add ``mounts`` to the listing of containers (``GET /v1/containers``), as
+  1.91 added it to a container shown by itself. One query for the page. A
+  listing asked for with ``fields`` does not carry it.
+
+  A volume made for a container -- asked for by size alone, deleted with
+  it -- may be given as ``source`` to another container, with
+  ``attach_at_start``. It is then handed on: deleted with the last
+  container that has it, and so not with the first. This is what a client
+  does that replaces a container and keeps its data: it creates the new
+  container with the old one's volume, deletes the old one and starts the
+  new one. Before, the volume went with the old container. It is never left
+  to nobody: it stays a volume made for a container.
+
+  As with the other fields this fork adds, it is served to every version.

@@ -226,6 +226,9 @@ REST_API_VERSION_HISTORY = """REST API Version History:
              listed, the longest of them.
     * 1.91 - Add mounts to a container shown by itself: which volume it
              has at which path.
+    * 1.92 - Add mounts to the listing of containers; a volume made for
+             a container and given as source to another is handed on,
+             and deleted with the last container that has it.
 
     ⚠️ The fields this fork adds are served to every caller rather than
     gated on the requested version: a client asking for 1.40 still receives
@@ -238,7 +241,7 @@ REST_API_VERSION_HISTORY = """REST API Version History:
 """
 
 BASE_VER = '1.1'
-CURRENT_MAX_VER = '1.91'
+CURRENT_MAX_VER = '1.92'
 
 
 class Version(object):

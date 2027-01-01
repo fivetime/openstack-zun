@@ -120,14 +120,25 @@ def mounts_of(context, container):
     container: this is what does. Files written into a container are
     kept as mappings too and are no volumes; they are left out.
     """
-    return [{'type': volmap.volume_provider,
-             'source': volmap.cinder_volume_id,
-             'destination': volmap.container_path,
-             'read_only': bool(volmap.read_only),
-             'auto_remove': bool(volmap.auto_remove)}
-            for volmap in objects.VolumeMapping.list_by_container(
-                context, container.uuid)
-            if volmap.cinder_volume_id]
+    return mounts_of_each(context, [container])[container.uuid]
+
+
+def mounts_of_each(context, containers):
+    """mounts_of() every container of a listing, by uuid (1.92).
+
+    One question for all of them.
+    """
+    found = {container.uuid: [] for container in containers}
+    for volmap in objects.VolumeMapping.list_of_containers(
+            context, list(found)):
+        if volmap.cinder_volume_id and volmap.container_uuid in found:
+            found[volmap.container_uuid].append(
+                {'type': volmap.volume_provider,
+                 'source': volmap.cinder_volume_id,
+                 'destination': volmap.container_path,
+                 'read_only': bool(volmap.read_only),
+                 'auto_remove': bool(volmap.auto_remove)})
+    return found
 
 
 def format_container(context, url, container, usage=None, hosts=None,
@@ -143,8 +154,8 @@ def format_container(context, url, container, usage=None, hosts=None,
     `hosts` is what host_statuses() said of a list this container is in.
     A member of a capsule has none: the capsule has it.
 
-    `mounts` is what mounts_of() said of this container (1.91), for the
-    one request that shows a single container; left out elsewhere.
+    `mounts` is what mounts_of() said of this container (1.91), or
+    mounts_of_each() of a listing it is in (1.92); left out elsewhere.
     """
     def transform(key, value):
         if key not in _basic_keys:

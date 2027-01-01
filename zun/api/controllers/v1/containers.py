@@ -93,6 +93,20 @@ def drop_unplaced(context, *records):
             "moment; try again shortly") % records[-1].uuid)
 
 
+def _made_for_a_container(context, cinder_volume_id):
+    """Whether this volume was made for a container that still has it.
+
+    Then it is handed on (1.92): a client that replaces a container and
+    keeps its data creates the new one with the old one's volume, deletes
+    the old one, starts the new one. The volume is deleted with the last
+    container that has it, so the old one leaves it, and it is then the
+    new one's as it was the old one's -- never a volume left to nobody.
+    """
+    return any(volmap.auto_remove
+               for volmap in objects.VolumeMapping.list_by_cinder_volume(
+                   context, cinder_volume_id))
+
+
 class ContainerCollection(collection.Collection):
     """API representation of a collection of containers."""
 
@@ -114,9 +128,11 @@ class ContainerCollection(collection.Collection):
         collection = ContainerCollection()
         sizes = sizes or {}
         hosts = view.host_statuses(context, rpc_containers)
+        mounts = view.mounts_of_each(context, rpc_containers)
         collection.containers = \
             [view.format_container(context, url, p,
-                                   usage=sizes.get(p.uuid), hosts=hosts)
+                                   usage=sizes.get(p.uuid), hosts=hosts,
+                                   mounts=mounts[p.uuid])
              for p in rpc_containers]
         collection.next = collection.get_next(limit, url=url, **kwargs)
         return collection
@@ -995,6 +1011,8 @@ class ContainersController(base.Controller):
                                                     may_be_held=at_start)
                     volume_dict['cinder_volume_id'] = volume.id
                     volume_dict['volume_provider'] = 'cinder'
+                    volume_dict['auto_remove'] = _made_for_a_container(
+                        context, volume.id)
                 elif mount.get('size'):
                     volume = cinder_api.create_volume(
                         mount['size'], volume_type=cinder_type)

@@ -2251,3 +2251,15 @@ Kata(fivetime/kata-containers #5,未合并)在"上一次挂盘超时、虚拟机
 **改法**:`GET /v1/containers/{id}` 多一个 `mounts`,每块卷一项:`type`(卷的提供者)、`source`(卷的 id)、`destination`(容器里的路径)、`read_only`、`auto_remove`(是否为这个容器创建、随它删除)。写进容器的文件也存成映射但不是卷,不列出。容器列表不带这个字段(每个容器多一次查询)。和 fork 其它字段一样,任何版本都给。
 
 只读数据库,不动 zun-compute,没有迁移。单测 `zun/tests/unit/api/test_mounts_shown.py` 6 项。测试床:经网关创建带两块匿名卷的容器,inspect 里各显示自己的卷 id,与卷列表一致;只创建没启动时也有。
+
+## 容器列表带挂载、匿名卷随新容器交接(接口 1.92,2027-01-01)
+
+**问题**:compose 更新服务时,从**容器列表**的 Mounts 读旧容器的卷名(Type=volume 用 Name),把同一块卷挂给新容器(`pkg/compose/create.go` 的 `buildContainerMountOptions`),顺序是建新→停旧→删旧→改名→启动新。这里列表不带卷名,而且为容器创建的卷随旧容器删除,所以更新后匿名卷是空的(12-12 生产实测;当时的处理是创建时警告)。
+
+**改法**:
+
+- `GET /v1/containers` 也带 `mounts`(1.91 只给单个容器),整页一次查询(`list_volume_mappings_of`);按 `fields` 取的列表不带。
+- 交接:创建容器时以 `source` 指名一块"当前有 auto_remove 映射"的卷(即 Zun 为别的容器按大小创建的),新容器的卷记录也标 auto_remove。删除一侧没有改——本来就是"auto_remove 且是这块卷的最后一条映射才删卷",所以旧容器删除时卷留下,之后随新容器删除。卷始终有主人,不会留下没人知道的计费卷。
+- 租户自己的卷(auto_remove=False)被指名使用不受影响;胶囊创建走 `capsules.py`,没有动。
+
+单测 `zun/tests/unit/api/test_mounts_shown.py` 共 17 项。测试床(真实 compose 2.40.3 经网关):连续更新服务两次,同一块匿名卷跟着新容器、数据都在;`down` 后卷和容器清空;新容器建了没启动就删,卷仍归旧容器,旧容器删除后卷删除;`up -V` 换新卷、旧卷删除。

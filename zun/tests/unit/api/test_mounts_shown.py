@@ -17,9 +17,14 @@ a volume made for it -- one asked for by size alone -- was in the
 project's volumes and nothing said which container had it, or where.
 """
 
+from unittest import mock
+
 from oslo_utils import uuidutils
 
+from zun.api.controllers.v1 import containers
 from zun.common import context as zun_context
+from zun.db import api as dbapi
+from zun import objects
 from zun.tests.unit.api import base as api_base
 from zun.tests.unit.db import utils
 
@@ -82,4 +87,94 @@ class TestAContainerShowsItsMounts(api_base.FunctionalTest):
 
     def test_the_version_that_says_it_is_there(self):
         said = self.get_json('/', path_prefix='')
-        self.assertEqual('1.91', said['versions'][0]['max_version'])
+        self.assertEqual('1.92', said['versions'][0]['max_version'])
+
+
+class TestTheListingShowsThemToo(TestAContainerShowsItsMounts):
+    """Of every container listed, with one question to the database.
+
+    A client that replaces a container reads the listing for the volumes
+    the old one had, by their names, to give them to the new one.
+    """
+
+    def _shown(self):
+        listed = self.get_json('/containers/')['containers']
+        return next(c for c in listed if c['uuid'] == self.container.uuid)
+
+    def test_one_question_for_all_that_are_listed(self):
+        for number in range(3):
+            other = utils.create_test_container(
+                context=self.ctx, uuid=uuidutils.generate_uuid(),
+                host=None, name='more-%d' % number)
+            self._mount('/d', of=other.uuid)
+        real = dbapi.list_volume_mappings_of
+        with mock.patch.object(dbapi, 'list_volume_mappings_of',
+                               side_effect=real) as asked:
+            listed = self.get_json('/containers/')['containers']
+        self.assertEqual(1, asked.call_count)
+        self.assertEqual(
+            [0, 1, 1, 1],
+            sorted(len(c['mounts']) for c in listed))
+
+    def test_a_listing_of_chosen_fields_has_none(self):
+        listed = self.get_json(
+            '/containers/?fields=uuid,name',
+            headers={'OpenStack-API-Version': 'container 1.92'})['containers']
+        self.assertNotIn('mounts', listed[0])
+
+
+class TestAVolumeMadeForOneIsHandedToTheNext(api_base.FunctionalTest):
+    """A container made with the volume that was made for another.
+
+    What a client does that replaces a container and keeps its data: the
+    new one is created with the old one's volume, the old one is deleted,
+    the new one is started. The volume went with the old container then,
+    or, kept, would have been nobody's. It stays one made for a
+    container: the new one's, deleted with it.
+    """
+
+    def setUp(self):
+        super(TestAVolumeMadeForOneIsHandedToTheNext, self).setUp()
+        self.ctx = zun_context.get_admin_context(all_projects=True)
+        self.old = utils.create_test_container(
+            context=self.ctx, uuid=uuidutils.generate_uuid(), host=None,
+            name='old')
+        self.new = utils.create_test_container(
+            context=self.ctx, uuid=uuidutils.generate_uuid(), host=None,
+            name='new')
+
+    def _held_by_the_old(self, made_for_it):
+        cinder_volume_id = uuidutils.generate_uuid()
+        volume = utils.create_test_volume(
+            context=self.ctx, uuid=uuidutils.generate_uuid(),
+            cinder_volume_id=cinder_volume_id, volume_provider='cinder',
+            auto_remove=made_for_it)
+        utils.create_test_volume_mapping(
+            context=self.ctx, uuid=uuidutils.generate_uuid(),
+            container_uuid=self.old.uuid, volume_id=volume.id,
+            container_path='/data')
+        return cinder_volume_id
+
+    def _asked_for(self, cinder_volume_id):
+        cinder = mock.Mock()
+        cinder.search_volume.return_value = mock.Mock(id=cinder_volume_id)
+        controller = containers.ContainersController()
+        with mock.patch.object(containers.api_utils, 'version_check'):
+            asked = controller._build_requested_volumes_into(
+                self.ctx, self.new,
+                [{'source': cinder_volume_id, 'destination': '/data',
+                  'attach_at_start': True}], cinder, [])
+        volmap, = asked[self.new.uuid]
+        return objects.Volume.get_by_id(self.ctx, volmap.volume_id)
+
+    def test_it_is_the_new_ones_as_it_was_the_old_ones(self):
+        volume = self._asked_for(self._held_by_the_old(made_for_it=True))
+        self.assertTrue(volume.auto_remove)
+
+    def test_a_volume_of_the_tenants_own_stays_theirs(self):
+        volume = self._asked_for(self._held_by_the_old(made_for_it=False))
+        self.assertFalse(volume.auto_remove)
+
+    def test_one_nobody_has_stays_the_tenants(self):
+        volume = self._asked_for(uuidutils.generate_uuid())
+        self.assertFalse(volume.auto_remove)
