@@ -2941,13 +2941,13 @@ class Manager(periodic_task.PeriodicTasks):
                                         consts.CONTAINER_KILLING):
             # NOTE(hongbin): capsule shouldn't reach here
             container = self.driver.kill(context, container, signal)
-        if (getattr(container, 'status', None) == consts.STOPPED and
-                not self._may_be_started_by_the_runtime(container)):
+        if getattr(container, 'status', None) == consts.STOPPED:
             # Ended by the kill, which the driver says: it lets go of its
             # volumes as one that was stopped does. Left to the next look
             # at what runs here, it kept them for up to a minute, in which
-            # another container was refused them. One that a restart
-            # policy may bring back keeps them, as one that exited does.
+            # another container was refused them. Whatever its restart
+            # policy, as after a stop: a kill that ends a container is its
+            # owner's, and no runtime brings back what its owner ended.
             self._release_volumes_of_stopped(context, container)
         return container
 

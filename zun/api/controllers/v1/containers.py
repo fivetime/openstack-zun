@@ -557,7 +557,11 @@ class ContainersController(base.Controller):
             try:
                 container = compute_api.container_show(context, container)
             except exception.ContainerHostNotUp as e:
-                LOG.error("Failed to get container details: %s", str(e))
+                # Answered from the record, which is an answer: not an
+                # error of this service, and said of every look at a
+                # container dockerd is slow to tell of.
+                LOG.warning("Container %s is shown as its record has it: "
+                            "%s", container.uuid, e)
 
         usage = (_sizes(context, [container]).get(container.uuid)
                  if wants_size else None)

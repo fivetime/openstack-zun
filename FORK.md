@@ -2295,3 +2295,7 @@ Kata(fivetime/kata-containers #5,未合并)在"上一次挂盘超时、虚拟机
 
 **查单个容器不再为不应答的主机等一分钟(`[compute] show_rpc_timeout`,默认 10 秒)**。`GET /v1/containers/<id>` 向容器所在主机发同步 RPC `container_show`;主机只有在服务已被判为 down 时才跳过。主机崩溃到判 down 之间(service_down_time,生产 180 秒),这次 RPC 等满 rpc_response_timeout(默认 60 秒)后请求报 504,而只读数据库的列表立刻回答(masakari-dev 2027-01-02 的 zun-worker5 崩溃演练中发现)。现在这次 RPC 有自己的期限,超时抛 `ContainerHostDidNotAnswer`(`ContainerHostNotUp` 的子类),控制器原有的处理就用数据库记录回答。测试床(暂停 node-04 的 zun-compute 进程):旧代码 60.06 秒后 504;修复后 10.1 秒返回 200、状态取自记录,经网关 `docker inspect` 10.3 秒;主机恢复后 0.09 秒。
 
+**带重启策略的容器被 kill 后也当场放开卷(rev 254 复测)**。512c5a18 里 kill 之后放卷有一个限制:重启策略可能把容器带回来的不放。这个限制保护的是不会发生的情况——dockerd 的 kill(KILL 或容器的停止信号)调 `ExitOnNext` 并记 `HasBeenManuallyStopped`,重启策略不再把它带回来(moby `daemon/kill.go`);CRI 驱动把被 kill 的容器记为主人停止,本来就放;stop 在两种驱动上都不看重启策略。只有 Docker 驱动上被 kill 的 `always` 容器一直占着卷到被删除(生产:75 秒内别的容器都挂不上)。现在驱动说容器已被这次 kill 结束就放,和 stop 一样。测试床(Docker 驱动,真实客户端):always、unless-stopped、on-failure:3 各一次,别的容器第一次就挂上并读到数据,55 秒后被 kill 的容器仍是 exited、RestartCount 0,之后再启动数据都在;被 kill 的 always 容器在两台 zun-compute 重启后仍是 exited,借走卷的容器照常运行(测试床 dockerd 带 --restart=false,由 Zun 按记录的状态拉起容器;记录为 Stopped 的不拉)。没有测的:由 dockerd 自己按策略拉起容器的部署(不带 --restart=false)里 dockerd 重启会把手动停止的 always 容器带回来,那时卷没有挂——stop 之后的容器在这种部署里早就如此,这次没有改变它。
+
+同一提交:查单个容器用记录回答时的日志从 ERROR 降为 WARNING(rev 255 之后 Docker 节点上反复重启的容器每次被查看都会打一条)。
+

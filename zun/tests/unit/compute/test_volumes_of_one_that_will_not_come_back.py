@@ -169,9 +169,14 @@ class TestOneThatWasKilledLetsGoAtOnce(base.TestCase):
     def test_not_one_that_took_the_signal_and_runs_on(self):
         self._killed(ends=False).assert_not_called()
 
-    def test_not_one_that_may_be_brought_back(self):
-        self._killed(ends=True,
-                     policy={'Name': 'always'}).assert_not_called()
+    def test_one_with_a_restart_policy_too(self):
+        # A kill that ended it is its owner's, as a stop is: dockerd lets
+        # the next exit be the last whatever the policy (moby,
+        # daemon/kill.go), and the CRI driver marks it stopped by its
+        # owner. Held back for the policy's sake, the volume of a killed
+        # `always` container was no other's until it was deleted.
+        self._killed(ends=True, policy={'Name': 'always'}
+                     ).assert_called_once_with(self.context, self.container)
 
 
 class TestOneThatMayComeBackIsLookedAtAgain(base.TestCase):
