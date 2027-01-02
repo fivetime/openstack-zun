@@ -100,13 +100,46 @@ class TestKilledByItsOwner(base.TestCase):
                          self.container.status_detail)
 
     def test_one_that_lives_on_is_left_running(self):
-        # A signal it handles: a server told to read its configuration.
+        # It has not ended within the wait, and is not said to have.
         self.waited.return_value = False
 
         self.driver.kill(self.context, self.container, 'TERM')
 
         self.assertEqual(consts.RUNNING, self.container.status)
+        self.assertNotEqual(self.driver.STOPPED_BY_OWNER,
+                            self.container.status_detail)
+
+    def test_one_that_takes_its_time_to_end_ends_for_good(self):
+        # dockerd lets the next exit be the last however long it is in
+        # coming. Here the kill waited ten seconds, and an exit after
+        # those was one of the container's own: an `always` container
+        # that took twenty to obey a TERM was started again, and kept
+        # its volumes (production, zun-worker4, 2027-01-02, 2 of 2).
+        self.waited.return_value = False
+
+        self.driver.kill(self.context, self.container, 'TERM')
+
+        self.assertEqual(consts.RUNNING, self.container.status)
+        self.assertEqual(self.driver.ENDS_WITH_ITS_NEXT_EXIT,
+                         self.container.status_detail)
+        self.assertFalse(self.driver.brings_back(self.container))
+
+        # The exit, when the sync finds it, is its owner's.
+        self.driver.runtime_stub.ContainerStatus.return_value = mock.Mock(
+            status=mock.Mock(exit_code=0))
+        self.driver._record_exit(self.container)
+
+        self.assertEqual(self.driver.STOPPED_BY_OWNER,
+                         self.container.status_detail)
+        self.assertEqual(0, self.container.exit_code)
+
+    def test_a_start_forgets_that_it_was_to_end(self):
+        self.container.status_detail = self.driver.ENDS_WITH_ITS_NEXT_EXIT
+        with mock.patch.object(self.driver, '_record_start'):
+            self.driver._begins_a_run(self.container)
+
         self.assertIsNone(self.container.status_detail)
+        self.assertTrue(self.driver.brings_back(self.container))
 
     def test_a_signal_that_does_not_end_a_process_is_not_waited_on(self):
         for name in ('HUP', 'USR1', '28'):

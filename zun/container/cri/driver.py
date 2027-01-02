@@ -3095,6 +3095,12 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
         consumer falls back to its status-name heuristic, which is the honest
         remainder.
         """
+        if container.status_detail == self.ENDS_WITH_ITS_NEXT_EXIT:
+            # The exit its owner's signal was sent for, come after the
+            # kill had stopped waiting for it: a stop of the owner's.
+            self._record_exit_code(container)
+            container.status_detail = self.STOPPED_BY_OWNER
+            return
         if container.status_detail:
             # Already recorded for this run -- an exit code, or the owner's
             # stop, which must not be overwritten by the code the runtime
@@ -4592,6 +4598,13 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
     #: container runs again, like an exit marker.
     STOPPED_BY_OWNER = 'stopped'
 
+    #: On a running container its owner has sent a signal that ends a
+    #: process to, and that had not ended when the kill stopped waiting:
+    #: its next exit is its owner's, as dockerd has it (the monitor is
+    #: told to let the next exit be the last when the signal is sent,
+    #: however long the process takes to obey).
+    ENDS_WITH_ITS_NEXT_EXIT = 'ending'
+
     #: Why a container with `on-failure` stays down once its retries are
     #: spent. Recorded on the container so inspect can say so; docker itself
     #: leaves no trace, and a container that just stops coming back with no
@@ -4608,7 +4621,8 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
         name = policy.get('Name')
         if name not in self.RESTARTING_POLICIES:
             return False
-        if container.status_detail == self.STOPPED_BY_OWNER:
+        if container.status_detail in (self.STOPPED_BY_OWNER,
+                                       self.ENDS_WITH_ITS_NEXT_EXIT):
             return False
         if name != 'on-failure':
             return True
@@ -4702,7 +4716,8 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
             except exception.ContainerNotFound:
                 return False
             if (fresh.task_state is not None
-                    or fresh.status_detail == self.STOPPED_BY_OWNER
+                    or fresh.status_detail in (
+                        self.STOPPED_BY_OWNER, self.ENDS_WITH_ITS_NEXT_EXIT)
                     or fresh.status in (consts.DELETING, consts.DELETED,
                                         consts.RUNNING)):
                 # The owner got there first -- a stop, a delete, or a start
@@ -5400,7 +5415,8 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
         """
         detail = container.status_detail
         if not isinstance(detail, str) or not (
-                detail == self.STOPPED_BY_OWNER
+                detail in (self.STOPPED_BY_OWNER,
+                           self.ENDS_WITH_ITS_NEXT_EXIT)
                 or detail.startswith('exit:')):
             return
         container.status_detail = None
@@ -6397,6 +6413,12 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
             container.status_reason = None
             self._record_exit_code(container)
             container.status_detail = self.STOPPED_BY_OWNER
+        elif owners:
+            # Still running: a process may take longer to obey than a
+            # kill can wait. Its exit was taken for one of its own, and
+            # an `always` container that took twenty seconds over a TERM
+            # was started again.
+            container.status_detail = self.ENDS_WITH_ITS_NEXT_EXIT
         return container
 
     #: The signals a process is ended with, whose exit a kill waits for:
