@@ -932,14 +932,54 @@ class TestDockerDriver(base.DriverTestCase):
             self.driver.kill(self.context, container, signal=signal)
             self.assertEqual(consts.STOPPED, container.status, signal)
 
+    def _killed_with_term(self, *states, signal='TERM'):
+        self.mock_docker.kill = mock.Mock()
+        self.mock_docker.inspect_container.side_effect = [
+            {'State': state} for state in states]
+        container = mock.MagicMock(status=consts.RUNNING)
+        with mock.patch('time.sleep'):
+            self.driver.kill(self.context, container, signal=signal)
+        return container
+
+    def test_one_that_ended_on_a_signal_that_ends_has_stopped(self):
+        # `docker kill -s TERM`: an end like any other to the runtime,
+        # and read as one of the container's own it kept the volumes of
+        # one with a restart policy until it was deleted (production,
+        # 2027-01-02, 14 of 14).
+        for signal in ('TERM', 'SIGTERM', '15', 'INT', 'QUIT'):
+            container = self._killed_with_term(
+                {'Running': True, 'Restarting': False},
+                {'Running': False, 'Restarting': False, 'Status': 'exited'},
+                signal=signal)
+            self.assertEqual(consts.STOPPED, container.status, signal)
+
+    def test_not_one_the_runtime_is_bringing_back(self):
+        # Its stop signal is another, so dockerd's restart was not called
+        # off: it ends and is started again, and is not stopped.
+        container = self._killed_with_term(
+            {'Running': False, 'Restarting': True, 'Status': 'restarting'})
+        self.assertEqual(consts.RUNNING, container.status)
+
+    def test_not_one_that_runs_on_past_the_wait(self):
+        self.mock_docker.kill = mock.Mock()
+        self.mock_docker.inspect_container.return_value = {
+            'State': {'Running': True, 'Restarting': False}}
+        container = mock.MagicMock(status=consts.RUNNING)
+        with mock.patch('time.sleep'), \
+                mock.patch.object(DockerDriver, 'KILLED_WITHIN', 0):
+            self.driver.kill(self.context, container, signal='TERM')
+        self.assertEqual(consts.RUNNING, container.status)
+
     def test_a_signal_the_process_may_handle_has_not(self):
         # `docker kill -s USR1`: still running, and marked stopped it
         # was told of as restarted at the next look.
         self.mock_docker.kill = mock.Mock()
-        for signal in ('USR1', 'SIGHUP', 'TERM', '15'):
+        for signal in ('USR1', 'SIGHUP', 'HUP', '1'):
             container = mock.MagicMock(status=consts.RUNNING)
             self.driver.kill(self.context, container, signal=signal)
             self.assertEqual(consts.RUNNING, container.status, signal)
+        # Nor is it waited for: it is the process's to handle.
+        self.mock_docker.inspect_container.assert_not_called()
 
     def test_resize(self):
         self.mock_docker.resize = mock.Mock()

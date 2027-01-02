@@ -2878,7 +2878,10 @@ class DockerDriver(driver.BaseDriver, driver.ContainerDriver,
                 docker.kill(container.container_id)
             else:
                 docker.kill(container.container_id, signal)
-            if str(signal).upper() in self._FATAL_SIGNALS:
+            if (str(signal).upper() in self._FATAL_SIGNALS or
+                    (str(signal).upper() in self._ENDS_A_PROCESS and
+                     self._ended_for_good_within(docker, container,
+                                                 self.KILLED_WITHIN))):
                 container.status = consts.STOPPED
                 container.status_reason = None
             # Any other signal is the process's to handle, and one that
@@ -2888,6 +2891,44 @@ class DockerDriver(driver.BaseDriver, driver.ContainerDriver,
             # kill -s USR1` left a die and a start in `docker events`).
             # If it does end, the runtime says so and the record follows.
             return container
+
+    #: The signals a process is ended with, as the CRI driver has them:
+    #: after one of these the container is looked at for a while, and one
+    #: found ended was ended by this kill. Left to be found later, it was
+    #: one that had ended by itself, and with a restart policy it kept
+    #: its volumes until it was deleted.
+    _ENDS_A_PROCESS = frozenset(
+        form for name, number in (('TERM', 15), ('INT', 2), ('QUIT', 3))
+        for form in (name, 'SIG' + name, str(number)))
+
+    #: Seconds a kill waits for that end. One that takes longer is found
+    #: by the next look, as an end of the container's own.
+    KILLED_WITHIN = 10
+
+    def _ended_for_good_within(self, docker, container, seconds):
+        """Whether the container ends in `seconds` and is not brought back.
+
+        dockerd decides at the exit, under the container's lock, whether
+        its restart policy applies: one it will start again is restarting
+        from then on, never merely exited. It calls a restart off for the
+        container's own stop signal, or for any signal where it has none
+        (moby daemon/kill.go), so a TERM may end an `always` container
+        for good or for a moment; what dockerd says after tells which.
+        """
+        deadline = time.monotonic() + seconds
+        while True:
+            try:
+                state = docker.inspect_container(
+                    container.container_id).get('State') or {}
+            except errors.APIError:
+                return False
+            if state.get('Restarting'):
+                return False
+            if not state.get('Running'):
+                return True
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(0.5)
 
     @check_container_id
     @wrap_docker_error

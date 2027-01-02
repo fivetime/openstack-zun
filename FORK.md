@@ -2299,3 +2299,5 @@ Kata(fivetime/kata-containers #5,未合并)在"上一次挂盘超时、虚拟机
 
 同一提交:查单个容器用记录回答时的日志从 ERROR 降为 WARNING(rev 255 之后 Docker 节点上反复重启的容器每次被查看都会打一条)。
 
+**Docker 驱动:被 TERM/INT/QUIT 结束的容器也算被这次 kill 结束(rev 256 复测)**。Docker 驱动的 kill 只把 KILL 当作"结束容器"的信号;`docker kill -s TERM` 只发信号就返回,容器随后退出被当成自己退出,带重启策略的就一直不放卷(生产 Docker 节点:openstack-test 14/14、portainer-test 8/8,等 150 秒仍被占;不带策略的约 6 秒后由周期检查放开;CRI 驱动一直是对的——它发完信号等 10 秒看容器是否退出)。现在 Docker 驱动对 TERM、INT、QUIT(名字、带 SIG 前缀、数字三种写法)也等最多 10 秒(`KILLED_WITHIN`):dockerd 说容器已退出且不是 restarting,就记为 Stopped,由 `_do_container_kill` 当场放卷;dockerd 说 restarting(它的停止信号是别的,重启没被取消)或 10 秒内还在运行,就不动。依据:dockerd 在容器退出时持锁决定是否重启,要重启的从那一刻起就是 restarting,不会只是 exited(moby `daemon/monitor.go` handleContainerExit)。测试床(真实客户端,进程 trap TERM 后 exit 7):旧代码 always、on-failure:3 各试 6 次约 55 秒都被拒;修复后 always、on-failure:3、unless-stopped、无策略、always+`--stop-signal QUIT` 五种都是第一次就挂上并读到数据,被 kill 的容器 25 秒后仍 exited、RestartCount 0,再启动数据都在。没有在测试床实测到的:dockerd 真的把容器重启的那条分支(只有单测)、10 秒内没退出的容器(仍按自己退出处理,带策略的不放卷)。
+
