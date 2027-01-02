@@ -2293,3 +2293,5 @@ Kata(fivetime/kata-containers #5,未合并)在"上一次挂盘超时、虚拟机
 
 **kill 结束的容器当场放开卷(rev 252 复测)**。stop 在停止流程里当场放开卷;kill 只发信号,容器算"自己退出",卷要等节点下一次周期检查(约 60 秒一轮)发现它停了才放开,这期间别的容器挂同一块卷报 still attached(生产 Docker 节点 5 次:3.6–60.2 秒;测试床最长 67 秒)。现在 `_do_container_kill` 在驱动说容器已被这次 kill 结束(状态 Stopped)时,和 stop 一样调 `_release_volumes_of_stopped`;还在运行的(信号被进程自己处理)不动,重启策略可能把它带回来的不放(与自己退出的规则相同)。测试床真实 docker 客户端:Docker 驱动 5 次(4 次 KILL、1 次 TERM)、CRI 驱动 2 次,另一个容器都是第一次就挂上并读到数据(14–19 秒,即一次启动的时间),被 kill 的容器之后再启动数据都在。
 
+**查单个容器不再为不应答的主机等一分钟(`[compute] show_rpc_timeout`,默认 10 秒)**。`GET /v1/containers/<id>` 向容器所在主机发同步 RPC `container_show`;主机只有在服务已被判为 down 时才跳过。主机崩溃到判 down 之间(service_down_time,生产 180 秒),这次 RPC 等满 rpc_response_timeout(默认 60 秒)后请求报 504,而只读数据库的列表立刻回答(masakari-dev 2027-01-02 的 zun-worker5 崩溃演练中发现)。现在这次 RPC 有自己的期限,超时抛 `ContainerHostDidNotAnswer`(`ContainerHostNotUp` 的子类),控制器原有的处理就用数据库记录回答。测试床(暂停 node-04 的 zun-compute 进程):旧代码 60.06 秒后 504;修复后 10.1 秒返回 200、状态取自记录,经网关 `docker inspect` 10.3 秒;主机恢复后 0.09 秒。
+

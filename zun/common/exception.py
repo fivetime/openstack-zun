@@ -522,6 +522,10 @@ class ContainerHostNotUp(ZunException):
     message = _("Container %(container)s host %(host)s is not up.")
 
 
+class ContainerHostDidNotAnswer(ContainerHostNotUp):
+    message = _("Container %(container)s host %(host)s did not answer.")
+
+
 class HostIdentityMismatch(ZunException):
     message = _("This machine is not the compute node the records know as "
                 "%(host)s: %(path)s says %(kept)s, the records say "

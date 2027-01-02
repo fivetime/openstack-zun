@@ -279,6 +279,17 @@ Possible values:
              'not answer in time is listed as failed and the others are '
              'answered as usual.'),
     cfg.IntOpt(
+        'show_rpc_timeout',
+        default=10, min=1,
+        help='Seconds the API waits for a compute node to say what the '
+             'runtime says of one container that is asked after. A node '
+             'that does not answer in time is taken as one that is not '
+             'up, and the container is shown as its record has it. A '
+             'node is asked for as long as its service is not counted as '
+             'down, which is some minutes after it died: without a time '
+             'of its own each look at one of its containers waited the '
+             'whole rpc_response_timeout in those, and then failed.'),
+    cfg.IntOpt(
         'exec_output_limit',
         default=65536, min=1024, max=2097152,
         help='Bytes of stdout, and as many of stderr, kept from a command '

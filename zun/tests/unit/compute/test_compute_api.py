@@ -197,7 +197,7 @@ class TestAPI(base.TestCase):
             container.host, "container_delete",
             container=container, force=False)
 
-    @mock.patch('zun.compute.rpcapi.API._call')
+    @mock.patch('zun.compute.rpcapi.API._call_bounded')
     @mock.patch('zun.api.servicegroup.ServiceGroup.service_is_up')
     @mock.patch('zun.objects.ZunService.list_by_binary')
     def test_container_show(self, mock_srv_list,
@@ -212,7 +212,7 @@ class TestAPI(base.TestCase):
             self.context, container)
         mock_call.assert_called_once_with(
             container.host, "container_show",
-            container=container)
+            CONF.compute.show_rpc_timeout, container=container)
 
     @mock.patch('zun.compute.rpcapi.API._cast')
     @mock.patch.object(objects.ContainerAction, 'action_start')

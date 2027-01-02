@@ -14,6 +14,8 @@
 
 import functools
 
+import oslo_messaging as messaging
+
 from zun.api import servicegroup
 from zun.common import exception
 from zun.common import profiler
@@ -112,8 +114,18 @@ class API(rpc_service.API):
 
     @check_container_host
     def container_show(self, context, container):
-        return self._call(container.host, 'container_show',
-                          container=container)
+        # With a time of its own: a host that died is asked until its
+        # service is counted as down, and each look at one of its
+        # containers would wait the whole rpc_response_timeout and fail,
+        # where a list, which reads the records, answers at once.
+        try:
+            return self._call_bounded(
+                container.host, 'container_show',
+                zun.conf.CONF.compute.show_rpc_timeout,
+                container=container)
+        except messaging.MessagingTimeout:
+            raise exception.ContainerHostDidNotAnswer(
+                container=container.uuid, host=container.host)
 
     def container_rebuild(self, context, container, run):
         self._cast(container.host, 'container_rebuild', container=container,
