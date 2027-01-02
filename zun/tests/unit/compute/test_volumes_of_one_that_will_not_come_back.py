@@ -121,6 +121,59 @@ class TestTheManagerAsksTheDriver(base.TestCase):
         self.assertIsNot(True, again)
 
 
+class TestOneThatWasKilledLetsGoAtOnce(base.TestCase):
+    """As one that was stopped does.
+
+    Production, 2027-01-02: killed, a container was one that had ended by
+    itself, whose volume is let go when the node next looks at what runs
+    on it -- up to a minute later, in which another container was
+    refused the volume.
+    """
+
+    def setUp(self):
+        super().setUp()
+        zun.conf.CONF.set_override('container_driver', 'fake')
+        zun.conf.CONF.set_override('capsule_driver', 'fake')
+        p = mock.patch('zun.scheduler.client.report.SchedulerReportClient')
+        p.start()
+        self.addCleanup(p.stop)
+        self.manager = manager.Manager()
+        self.container = objects.Container(
+            self.context, **utils.get_test_container(status=consts.RUNNING))
+
+    def _killed(self, ends, policy=None):
+        self.container.restart_policy = policy or {}
+
+        def kill(context, container, signal):
+            if ends:
+                container.status = consts.STOPPED
+            return container
+
+        with mock.patch.object(FakeDriver, 'kill', side_effect=kill), \
+                mock.patch.object(objects.Container, 'save'), \
+                mock.patch.object(manager.notifications, 'lifecycle'), \
+                mock.patch.object(objects.ContainerActionEvent,
+                                  'event_start'), \
+                mock.patch.object(objects.ContainerActionEvent,
+                                  'event_finish'), \
+                mock.patch.object(self.manager,
+                                  '_release_volumes_of_stopped') as released:
+            self.manager._do_container_kill(self.context, self.container,
+                                            'SIGKILL')
+        return released
+
+    def test_one_the_kill_ended(self):
+        self._killed(ends=True).assert_called_once_with(self.context,
+                                                        self.container)
+
+    def test_not_one_that_took_the_signal_and_runs_on(self):
+        self._killed(ends=False).assert_not_called()
+
+    def test_not_one_that_may_be_brought_back(self):
+        self._killed(ends=True,
+                     policy={'Name': 'always'}).assert_not_called()
+
+
 class TestOneThatMayComeBackIsLookedAtAgain(base.TestCase):
     """It may be found stopped twice running with a whole life between."""
 
