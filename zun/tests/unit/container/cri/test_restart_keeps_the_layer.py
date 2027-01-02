@@ -24,6 +24,8 @@ so in the status reason.
 import json
 from unittest import mock
 
+import grpc
+
 from zun.container.cri import driver as cri_driver
 from zun import objects
 from zun.tests import base
@@ -206,6 +208,37 @@ class RestartKeepsTheLayerTest(base.TestCase):
         self.assertEqual('old-id', self.container.container_id)
         # docker's exit code of a container whose command is not there.
         self.assertEqual(127, self.container.exit_code)
+
+    def test_one_not_started_in_a_new_sandbox_says_how_it_ended(self):
+        # Production, 2027-01-02: a stopped container's sandbox is put
+        # away, and its next start is of a container made anew, which is
+        # not one that exited. Nothing wrote the exit code there but the
+        # sync, and the sync leaves alone one that has a code already:
+        # after a run that ended well it read "exited 0" four failed
+        # starts long.
+        class _Refused(grpc.RpcError):
+            def details(self):
+                return ('failed to start: exec: "/go": stat /go: '
+                        'no such file or directory')
+
+            __str__ = details
+
+        self.container.status_detail = 'exit:0'
+        self.container.exit_code = 0
+        self.driver.runtime_stub.StartContainer.side_effect = _Refused()
+        with mock.patch.object(self.driver, '_sandbox_is_behind',
+                               return_value=False), \
+                mock.patch.object(self.driver, '_sandbox_was_put_away',
+                                  return_value=False), \
+                mock.patch.object(self.driver, '_stands_in',
+                                  return_value=False), \
+                mock.patch.object(self.driver, '_left_for_the_start',
+                                  return_value=False):
+            self.assertRaises(grpc.RpcError, self.driver.start, {},
+                              self.container)
+
+        self.assertEqual(127, self.container.exit_code)
+        self.assertEqual('exit:127', self.container.status_detail)
 
     @staticmethod
     def _made_as_new_id(context, capsule, container, volmaps, start,

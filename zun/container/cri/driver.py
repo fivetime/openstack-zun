@@ -457,6 +457,15 @@ _EXIT_OF_A_COMMAND_NOT_RUN = {reasons.COMMAND_NOT_FOUND: 127,
                               reasons.COMMAND_DENIED: 126}
 
 
+def _says_how_it_was_not_run(container, error):
+    """Write docker's exit code of a command that could not be run."""
+    code = _EXIT_OF_A_COMMAND_NOT_RUN.get(reasons.for_tenant(error, None))
+    if code:
+        container.exit_code = code
+        # What the sync reads to know this run's end is written down.
+        container.status_detail = 'exit:%d' % code
+
+
 def _names_what_its_image_has_not(error):
     """Whether the runtime refused a user or a group the image has not."""
     return reasons.for_tenant(error, None) in _NOT_IN_ITS_IMAGE
@@ -5351,6 +5360,11 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
                     container_id=container.container_id))
         except grpc.RpcError as e:
             if 'CONTAINER_EXITED' not in (e.details() or ''):
+                # One made anew for this start (its sandbox was put away
+                # when it stopped) and not started. The sync would say
+                # how, but leaves one alone that has a code from the run
+                # before: it read "exited 0" however often it failed.
+                _says_how_it_was_not_run(container, e)
                 raise
             # A CRI container is not a docker container. Once it has exited the
             # runtime will not start it again and offers no flag that makes it
@@ -5641,10 +5655,7 @@ class CriDriver(driver.BaseDriver, driver.ContainerDriver,
                 # What docker has of a container whose command it could
                 # not run. Left as it was it read as the 0 of the run
                 # before, and a start that failed as a run that ended well.
-                code = _EXIT_OF_A_COMMAND_NOT_RUN.get(
-                    reasons.for_tenant(e, None))
-                if code:
-                    container.exit_code = code
+                _says_how_it_was_not_run(container, e)
                 # Not left in the sandbox: it holds the name and the
                 # attempt the next start asks for, which was then refused
                 # -- "failed to reserve container name" -- with nothing a
