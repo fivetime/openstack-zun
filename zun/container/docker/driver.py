@@ -2892,6 +2892,38 @@ class DockerDriver(driver.BaseDriver, driver.ContainerDriver,
             # If it does end, the runtime says so and the record follows.
             return container
 
+    def brings_back(self, container):
+        """Whether dockerd will start again a container that has ended.
+
+        Asked by what lets go of a stopped container's volumes, which must
+        not while a restart is to come: dockerd makes it without a word
+        to this service, which could not attach them first.
+
+        dockerd knows, and says: it decides at the exit, under the
+        container's lock, and what it will start again is restarting
+        from then on (moby daemon/monitor.go, handleContainerExit). One
+        with a policy that is merely exited ended well under
+        `on-failure`, has spent its retries, or was ended by its owner.
+        Taken by its policy alone, such a one kept its volumes until it
+        was deleted: stopped already, a stop of it never reached this
+        host. One dockerd cannot be asked about keeps them.
+
+        Not said of a restart of dockerd itself, which starts an
+        `always` container again whoever ended it: a host where dockerd
+        is left to do that (no --restart=false) has that of a container
+        that was stopped as well.
+        """
+        policy = container.restart_policy or {}
+        if (policy.get('Name') or 'no') == 'no':
+            return False
+        try:
+            with docker_utils.docker_client() as docker:
+                state = docker.inspect_container(
+                    container.container_id).get('State') or {}
+        except Exception:
+            return True
+        return bool(state.get('Running') or state.get('Restarting'))
+
     #: The signals a process is ended with, as the CRI driver has them:
     #: after one of these the container is looked at for a while, and one
     #: found ended was ended by this kill. Left to be found later, it was

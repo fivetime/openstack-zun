@@ -932,6 +932,35 @@ class TestDockerDriver(base.DriverTestCase):
             self.driver.kill(self.context, container, signal=signal)
             self.assertEqual(consts.STOPPED, container.status, signal)
 
+    def _brings_back(self, state):
+        if isinstance(state, Exception):
+            self.mock_docker.inspect_container.side_effect = state
+        else:
+            self.mock_docker.inspect_container.return_value = {
+                'State': state}
+        container = mock.MagicMock(
+            status=consts.STOPPED, restart_policy={'Name': 'always'})
+        return self.driver.brings_back(container)
+
+    def test_one_dockerd_has_left_exited_is_not_brought_back(self):
+        # dockerd decides at the exit: what it will start again is
+        # restarting from then on. One with a policy that is only exited
+        # ended well under on-failure, spent its retries, or was ended by
+        # its owner -- and kept its volumes until it was deleted.
+        self.assertFalse(self._brings_back(
+            {'Running': False, 'Restarting': False, 'Status': 'exited'}))
+
+    def test_one_dockerd_is_restarting_is(self):
+        self.assertTrue(self._brings_back(
+            {'Running': True, 'Restarting': True, 'Status': 'restarting'}))
+
+    def test_one_that_runs_again_is(self):
+        self.assertTrue(self._brings_back(
+            {'Running': True, 'Restarting': False, 'Status': 'running'}))
+
+    def test_one_dockerd_cannot_be_asked_about_keeps_its_volumes(self):
+        self.assertTrue(self._brings_back(errors.APIError('busy')))
+
     def _killed_with_term(self, *states, signal='TERM'):
         self.mock_docker.kill = mock.Mock()
         self.mock_docker.inspect_container.side_effect = [
